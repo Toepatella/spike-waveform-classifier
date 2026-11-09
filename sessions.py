@@ -18,19 +18,11 @@ SESSIONS = {
 }
 
 
-def get_session(name):
-    """The entry for one session. Stops the run, listing the known sessions, if the name is unknown."""
-    if name not in SESSIONS:
-        known = ", ".join(sorted(SESSIONS))
-        raise SystemExit(f"Unknown session '{name}'. Known sessions: {known}")
-    return SESSIONS[name]
-
-
 def session_from_command_line():
-    """The session named as the only command-line argument, checked against SESSIONS."""
-    if len(sys.argv) != 2:  # sys.argv[0] is the script's own name, so one argument makes 2
+    """The session named as the only command-line argument. Stops the run, listing the known
+    sessions, unless exactly one known session is named."""
+    # sys.argv[0] is the script's own name, so one argument makes 2
+    if len(sys.argv) != 2 or sys.argv[1] not in SESSIONS:
         known = ", ".join(sorted(SESSIONS))
-        raise SystemExit(f"Name one session. Known sessions: {known}")
-    name = sys.argv[1]
-    get_session(name)  # stops the run if the name is unknown
-    return name
+        raise SystemExit(f"Name one known session. Known sessions: {known}")
+    return sys.argv[1]

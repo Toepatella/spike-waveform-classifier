@@ -10,6 +10,7 @@ from sessions import session_from_command_line
 
 
 def main(session):
+    """Run every step for one session, in order."""
     print(f"--- Processing steps recorded for {session} ---")
     provenance.main(session)
     print("--- Task 0: picking good cells ---")

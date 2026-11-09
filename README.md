@@ -10,17 +10,19 @@ steps before it, and also runs on its own with the same argument:
 
 1. `uv run provenance.py <session>`: every processing step recorded in the data files, saved as `outputs/processing_<session>.txt`.
 2. `uv run good_cells.py <session>`: Task 0. Picks good cells, saves `outputs/good_cells_<session>.csv` and metric histograms.
-3. `uv run plot_waveforms.py <session>`: Task 1. Sparse waveform plots of good, rejected and flagged units, plus review sheets for the units listed for manual review.
+3. `uv run plot_waveforms.py <session>`: Task 1. Sparse waveform plots of good, upward, rejected and flagged units.
 4. `uv run features.py <session>`: Task 2. Waveform features of every unit, saved as `outputs/features_<session>.csv`, with waveform vectors and QC figures.
 5. `uv run firing.py <session>`: firing rate and LvR outside the artifact windows, saved as `outputs/firing_<session>.csv`.
 6. `uv run report.py <session>`: Task 2. Narrow shares per area for every version, saved as `outputs/narrow_shares_<session>.csv`.
 
-`uv run checks.py <session>` checks the outputs and the measurement code, printing PASS, FAIL or
-SKIP for each check. Rules fixed before later analyses are in `analysis_plan.md`.
+`uv run pytest` runs the tests of the measurement code in `tests/` on synthetic waveforms and
+spike trains; they need no recordings. `uv run checks.py <session>` checks a session's outputs
+against the reference unit table and independent recounts, printing PASS, FAIL or SKIP for each
+check. Rules fixed before later analyses are in `analysis_plan.md`.
 
-`outputs/` is not tracked by git. The scripts recreate everything in it except
-`outputs/reference_0cb6002/`: copies of the unit table and metric histograms made with commit
-0cb6002, which `checks.py` compares the current unit table against.
+`outputs/` is not tracked by git, and the scripts recreate everything in it. `reference/0cb6002/`
+(also not tracked) holds copies of the unit table and metric histograms made with commit 0cb6002,
+which `checks.py` compares the current unit table against.
 
 ## Good-cell rule
 
@@ -103,8 +105,8 @@ is filled in. The exception is `pre_peak_ratio`, which is kept when the trace st
 the baseline before the trough; only `pre_peak_width_ms` is then empty. The codes are `no_trough`,
 `no_half_width`, `no_fall_start`, `no_rise_end`, `no_pre_peak`, `no_positive_peak`,
 `peak_at_window_start` and `peak_at_window_end` (the peak's top reaches 0.1 or 1.5 ms after the
-trough, so part of it may lie outside the search), `decay_outside_window`, `no_falling_branch` and
-`positive_spike` (upward units, not measured). `channel` is the measured
+trough, so part of it may lie outside the search), `decay_outside_window` and `positive_spike`
+(upward units, not measured). `channel` is the measured
 channel's position in the analyzer's channel list.
 
 `bombcell_non_somatic` marks the non-somatic shape defined by Bombcell (a unit-curation toolbox for
@@ -154,8 +156,7 @@ take effect on the next run. How verdicts are used was fixed before the review:
 - A review can never add a unit.
 
 The file uses Phy IDs, and each one is checked against its unit ID, so a mixed-up ID
-stops the run instead of excluding the wrong unit. `outputs/review_<session>_<area>.png`
-shows each listed unit's waveforms and autocorrelogram.
+stops the run instead of excluding the wrong unit.
 
 ## Data provenance
 

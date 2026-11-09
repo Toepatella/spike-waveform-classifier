@@ -3,7 +3,8 @@
 import pandas as pd
 
 from features import NARROW_TTP_MS
-from sessions import get_session, session_from_command_line
+from load_data import OUTPUT_DIR
+from sessions import SESSIONS, session_from_command_line
 
 LIKELY_CONTAMINATED = 0.20  # rp_contamination_lower above this: the 95% interval lies above 20% stray spikes
 
@@ -11,14 +12,14 @@ LIKELY_CONTAMINATED = 0.20  # rp_contamination_lower above this: the 95% interva
 def versions(table):
     """The units in each reporting version, as name -> True/False per row: the main analysis, its
     strict and SNR-only checks, and the main analysis without the units each sensitivity marks."""
-    main = table.main_analysis
+    in_main = table.main_analysis
     return {
-        "main": main,
+        "main": in_main,
         "strict check": table.main_analysis_strict,
         "SNR-only check": table.main_analysis_snr_only,
-        "main without likely contaminated": main & ~(table.rp_contamination_lower > LIKELY_CONTAMINATED),
-        "main without near white matter": main & ~table.near_wm_limit,
-        "main without Bombcell non-somatic": main & ~table.bombcell_non_somatic,
+        "main without likely contaminated": in_main & ~(table.rp_contamination_lower > LIKELY_CONTAMINATED),
+        "main without near white matter": in_main & ~table.near_wm_limit,
+        "main without Bombcell non-somatic": in_main & ~table.bombcell_non_somatic,
     }
 
 
@@ -49,12 +50,13 @@ def narrow_shares(table, probes):
 
 
 def main(session):
-    units = pd.read_csv(f"outputs/good_cells_{session}.csv")
-    features = pd.read_csv(f"outputs/features_{session}.csv")
+    """Write and print the narrow shares of every version, from the unit and feature tables."""
+    units = pd.read_csv(OUTPUT_DIR / f"good_cells_{session}.csv")
+    features = pd.read_csv(OUTPUT_DIR / f"features_{session}.csv")
     feature_columns = features[["session", "probe", "unit_id", "trough_to_peak_ms", "bombcell_non_somatic"]]
     table = units.merge(feature_columns, on=["session", "probe", "unit_id"])
-    shares = narrow_shares(table, get_session(session)["probes"])
-    shares.to_csv(f"outputs/narrow_shares_{session}.csv", index=False)
+    shares = narrow_shares(table, SESSIONS[session]["probes"])
+    shares.to_csv(OUTPUT_DIR / f"narrow_shares_{session}.csv", index=False)
     print(f"Narrow: trough-to-peak below {NARROW_TTP_MS} ms")
     print(shares.to_string(index=False))
 

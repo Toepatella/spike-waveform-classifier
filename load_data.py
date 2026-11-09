@@ -1,4 +1,4 @@
-"""Load the sorted recordings."""
+"""Where the data and the project's folders are, and loaders for the sorted recordings."""
 
 import json
 import os
@@ -12,6 +12,11 @@ import spikeinterface as si
 
 # Data lives outside the repo (too big for git/OneDrive)
 DATA_DIR = Path(os.environ.get("SPIKE_DATA_DIR", r"C:\Users\tonyt\spike-data"))
+
+# The project's own folders, found from this file's location rather than the working folder
+PROJECT_DIR = Path(__file__).resolve().parent
+OUTPUT_DIR = PROJECT_DIR / "outputs"
+CURATION_DIR = PROJECT_DIR / "curation"
 
 
 def load_analyzer(session, probe):
@@ -42,21 +47,11 @@ def load_metrics(session, probe):
     return pd.read_csv(DATA_DIR / session / probe / "quality_metrics.csv", index_col=0)
 
 
-class PlainDataUnpickler(pickle.Unpickler):
-    """Reads plain data only (dicts, strings, numbers).
-
-    Refuses to import any class, so loading can't run code. This is the approach the Python
-    docs recommend for restricting pickle ("Restricting Globals").
-    """
-
-    def find_class(self, module, name):
-        raise pickle.UnpicklingError(f"Refusing to load {module}.{name}")
-
-
 def load_area_limits(session, probe):
-    """Area boundaries, e.g. {"PFC": 3650, "White Matter": 2350, "OFC": 1200}."""
+    """Area boundaries, e.g. {"PFC": 3650, "White Matter": 2350, "OFC": 1200}. A plain pickle
+    from the same source as the analyzer, trusted the same way."""
     with open(DATA_DIR / session / probe / "Anatomical_limits.pkl", "rb") as f:
-        return PlainDataUnpickler(f).load()
+        return pickle.load(f)
 
 
 def area_of(depth_um, limits):
@@ -85,13 +80,13 @@ def chain_steps(recording_dict):
     """The steps of a saved SpikeInterface recording, first step first.
 
     recording_dict is nested: each step holds the step before it under "recording" (or
-    "parent_recording"). Returns [(class name, settings), ...], with that nested step left out of
-    the settings.
+    "parent_recording"); the first step has neither. Returns [(class name, settings), ...], with
+    that nested step left out of the settings.
     """
     steps = []
     node = recording_dict
-    while isinstance(node, dict) and "class" in node:
-        kwargs = node.get("kwargs", {})
+    while node is not None:
+        kwargs = node["kwargs"]
         settings = {}
         for key, value in kwargs.items():
             if key not in ("recording", "parent_recording"):

@@ -1,16 +1,14 @@
 """Task 2: waveform features of each unit's stored average template, measured after x10
 interpolation."""
 
-from pathlib import Path
-
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from scipy import signal
 
 from good_cells import largest_channel
-from load_data import load_analyzer
-from sessions import get_session, session_from_command_line
+from load_data import OUTPUT_DIR, load_analyzer
+from sessions import SESSIONS, session_from_command_line
 
 # Interpolation: x10, assuming the template holds no frequencies above half its sampling rate
 # (scipy's resample_poly: a 201-tap filter spanning 10 original samples on each side, with zeros
@@ -33,10 +31,11 @@ PEAK_TOP_FRACTION = 0.9  # peak time: the centre of the samples at or above this
 PHASE_LEVEL = -0.1  # falling and rising phases: crossings of 10% of the trough depth
 FALL_SLOPE_MS = 0.5  # fall_slope: the steepest descent in this long before the trough
 PRE_PEAK_MS = 1.0  # pre-trough peak: the largest value in this long before the trough
-VECTOR_FROM_MS = -0.5  # waveform vector: from this long before the trough...
-VECTOR_TO_MS = 1.5  # ...to this long after it...
-VECTOR_STEP_MS = 0.01  # ...on a 100 kHz grid
 NARROW_TTP_MS = 0.40  # narrow spikes: trough-to-peak below this (provisional)
+
+# Waveform vector: the normalized trace from 0.5 ms before to 1.5 ms after the trough, every
+# 0.01 ms (a 100 kHz grid)
+VECTOR_TIMES_MS = np.linspace(-0.5, 1.5, 201)
 
 # How far each template must reach before and after the sorted spike time for the windows above
 # (the trough can be up to TROUGH_SEARCH_MS early or late)
@@ -111,7 +110,7 @@ def crossing_time(times_ms, y, level, start, step):
 
 def find_peak(times_ms, y, trough_i):
     """The post-trough peak: (index of its maximum, peak time in ms, index of its last top sample,
-    missing code).
+    missing code), or (None, None, None, code) if it can't be measured.
 
     The maximum is sought from PEAK_FROM_MS to PEAK_TO_MS after the trough. The top is the samples
     in that window at or above PEAK_TOP_FRACTION of the maximum. The peak time is their centre
@@ -126,22 +125,19 @@ def find_peak(times_ms, y, trough_i):
     stop = index_at(times_ms, trough_ms + PEAK_TO_MS)
     peak_i = start + int(np.argmax(y[start:stop + 1]))
     if y[peak_i] <= 0:
-        return peak_i, np.nan, peak_i, "no_positive_peak"
+        return None, None, None, "no_positive_peak"
     level = PEAK_TOP_FRACTION * y[peak_i]
+    top = []  # indices of the top samples, in time order
     top_times = []
-    first_top_i = None
-    last_top_i = peak_i
     for i in range(start, stop + 1):
         if y[i] >= level:
+            top.append(i)
             top_times.append(times_ms[i])
-            if first_top_i is None:
-                first_top_i = i
-            last_top_i = i
-    if last_top_i == stop:
-        return peak_i, np.nan, last_top_i, "peak_at_window_end"
-    if first_top_i == start:
-        return peak_i, np.nan, last_top_i, "peak_at_window_start"
-    return peak_i, float(np.mean(top_times)), last_top_i, ""
+    if top[-1] == stop:
+        return None, None, None, "peak_at_window_end"
+    if top[0] == start:
+        return None, None, None, "peak_at_window_start"
+    return peak_i, float(np.mean(top_times)), top[-1], ""
 
 
 def first_return_to_zero(y, start):
@@ -157,9 +153,7 @@ def first_return_to_zero(y, start):
 def steepest_slope(times_ms, y, start, stop, direction):
     """Steepest slope between indices start and stop, in trough depths per ms: the most negative
     for direction "down", the most positive for "up". Returns (slope, time of the middle of that
-    step in ms), or (nan, nan) if the range holds no step."""
-    if stop <= start:
-        return np.nan, np.nan
+    step in ms)."""
     step_ms = times_ms[1] - times_ms[0]
     slopes = np.diff(y[start:stop + 1]) / step_ms
     if direction == "down":
@@ -180,82 +174,84 @@ def empty_features(code):
     return features
 
 
-def measure_half_width(times_ms, y, trough_i, features, landmarks):
-    """Width at half the trough depth. Returns the missing codes."""
+def measure_half_width(times_ms, y, trough_i):
+    """Width at half the trough depth. Returns (measured, marks, codes): measured holds
+    half_width_ms, marks the two crossing times for the QC figure, codes the missing codes."""
     left = crossing_time(times_ms, y, -0.5, trough_i, -1)
     right = crossing_time(times_ms, y, -0.5, trough_i, +1)
     if left is None or right is None:
-        return ["no_half_width"]
-    features["half_width_ms"] = right - left
-    landmarks["half_left_ms"] = left
-    landmarks["half_right_ms"] = right
-    return []
+        return {}, {}, ["no_half_width"]
+    measured = {"half_width_ms": right - left}
+    marks = {"half_left_ms": left, "half_right_ms": right}
+    return measured, marks, []
 
 
-def measure_phases(times_ms, y, trough_i, features):
+def measure_phases(times_ms, y, trough_i):
     """The falling phase (from 10% of the trough depth down to the trough), the rising phase (from
-    the trough back to 10%), and the steepest descent before the trough. Returns the missing codes."""
+    the trough back to 10%), and the steepest descent before the trough. Returns (measured, codes):
+    falling_phase_ms, rising_phase_ms and fall_slope, and the missing codes."""
+    measured = {}
     codes = []
     trough_ms = times_ms[trough_i]
     fall_start = crossing_time(times_ms, y, PHASE_LEVEL, trough_i, -1)
     if fall_start is None:
         codes.append("no_fall_start")
     else:
-        features["falling_phase_ms"] = trough_ms - fall_start
+        measured["falling_phase_ms"] = trough_ms - fall_start
     rise_end = crossing_time(times_ms, y, PHASE_LEVEL, trough_i, +1)
     if rise_end is None:
         codes.append("no_rise_end")
     else:
-        features["rising_phase_ms"] = rise_end - trough_ms
+        measured["rising_phase_ms"] = rise_end - trough_ms
     start = index_at(times_ms, trough_ms - FALL_SLOPE_MS)
     slope, slope_ms = steepest_slope(times_ms, y, start, trough_i, "down")
-    features["fall_slope"] = slope
-    return codes
+    measured["fall_slope"] = slope
+    return measured, codes
 
 
-def measure_pre_trough_peak(times_ms, y, trough_i, features):
+def measure_pre_trough_peak(times_ms, y, trough_i):
     """The largest value in the PRE_PEAK_MS before the trough, kept even when it is 0 or negative,
-    and, if it is positive, its width at half its height. Returns the missing codes."""
+    and, if it is positive, its width at half its height. Returns (measured, codes):
+    pre_peak_ratio and pre_peak_width_ms, and the missing codes."""
     start = index_at(times_ms, times_ms[trough_i] - PRE_PEAK_MS)
-    if trough_i <= start:
-        return ["no_pre_peak"]
     pre_i = start + int(np.argmax(y[start:trough_i]))
-    features["pre_peak_ratio"] = y[pre_i]
+    measured = {"pre_peak_ratio": y[pre_i]}
     if y[pre_i] <= 0:
-        return ["no_pre_peak"]
+        return measured, ["no_pre_peak"]
     left = crossing_time(times_ms, y, y[pre_i] / 2, pre_i, -1)
     right = crossing_time(times_ms, y, y[pre_i] / 2, pre_i, +1)
     if left is None or right is None:
-        return ["no_pre_peak"]
-    features["pre_peak_width_ms"] = right - left
-    return []
+        return measured, ["no_pre_peak"]
+    measured["pre_peak_width_ms"] = right - left
+    return measured, []
 
 
-def measure_post_trough_peak(times_ms, y, trough_i, features, landmarks):
+def measure_post_trough_peak(times_ms, y, trough_i):
     """Trough-to-peak, the peak's height, the steepest rise to it, its decay to half its height,
-    and the steepest descent on its falling branch. Returns the missing codes."""
+    and the steepest descent on its falling branch. Returns (measured, marks, codes): those
+    features, the peak time for the QC figure, and the missing codes."""
     peak_i, peak_ms, last_top_i, code = find_peak(times_ms, y, trough_i)
     if code:
-        return [code]
+        return {}, {}, [code]
+    measured = {}
     codes = []
-    landmarks["peak_ms"] = peak_ms
-    features["trough_to_peak_ms"] = peak_ms - times_ms[trough_i]
-    features["peak_trough_ratio"] = y[peak_i]  # the trough is -1, so this is peak height over trough depth
+    measured["trough_to_peak_ms"] = peak_ms - times_ms[trough_i]
+    measured["peak_trough_ratio"] = y[peak_i]  # the trough is -1, so this is peak height over trough depth
     slope, slope_ms = steepest_slope(times_ms, y, trough_i, peak_i, "up")
-    features["rise_slope"] = slope
+    measured["rise_slope"] = slope
     half_ms = crossing_time(times_ms, y, y[peak_i] / 2, last_top_i, +1)
     if half_ms is None:
         codes.append("decay_outside_window")
     else:
-        features["peak_decay_ms"] = half_ms - peak_ms
+        measured["peak_decay_ms"] = half_ms - peak_ms
+    # The top doesn't reach the window's end, so the sample after its last one is lower: there is
+    # always a descent
     end = first_return_to_zero(y, last_top_i)
     slope, slope_ms = steepest_slope(times_ms, y, last_top_i, end, "down")
-    if np.isnan(slope) or slope >= 0:
-        codes.append("no_falling_branch")
-    else:
-        features["recovery_slope"] = slope
-        features["repolarization_ms"] = slope_ms - peak_ms
-    return codes
+    measured["recovery_slope"] = slope
+    measured["repolarization_ms"] = slope_ms - peak_ms
+    marks = {"peak_ms": peak_ms}
+    return measured, marks, codes
 
 
 def waveform_features(trace, fs, sorted_ms):
@@ -278,17 +274,26 @@ def waveform_features(trace, fs, sorted_ms):
     if y is None:
         features["missing"] = "no_trough"
         return features, landmarks
-    codes = measure_half_width(times_ms, y, trough_i, features, landmarks)
-    codes = codes + measure_phases(times_ms, y, trough_i, features)
-    codes = codes + measure_pre_trough_peak(times_ms, y, trough_i, features)
-    codes = codes + measure_post_trough_peak(times_ms, y, trough_i, features, landmarks)
+    measured, marks, codes = measure_half_width(times_ms, y, trough_i)
+    features.update(measured)
+    landmarks.update(marks)
+    measured, more_codes = measure_phases(times_ms, y, trough_i)
+    features.update(measured)
+    codes = codes + more_codes
+    measured, more_codes = measure_pre_trough_peak(times_ms, y, trough_i)
+    features.update(measured)
+    codes = codes + more_codes
+    measured, marks, more_codes = measure_post_trough_peak(times_ms, y, trough_i)
+    features.update(measured)
+    landmarks.update(marks)
+    codes = codes + more_codes
     features["missing"] = ";".join(codes)
     return features, landmarks
 
 
 def bombcell_non_somatic(features):
     """Bombcell's non-somatic rule: a pre-trough peak narrower than 0.15 ms, at least 0.2 of the
-    trough's depth and at least 3 times the post-trough peak (when that peak is positive), before a
+    trough's depth and at least 3 times the post-trough peak (when there is one), before a
     trough with a half-width under 0.2 ms. False when a needed landmark is missing, or when the
     post-trough peak's top reaches an end of its search window, since its height is then unknown."""
     pre_ratio = features["pre_peak_ratio"]
@@ -304,27 +309,18 @@ def bombcell_non_somatic(features):
         return False
     if "peak_at_window" in features["missing"]:  # peak_at_window_start or peak_at_window_end
         return False
-    post = features["peak_trough_ratio"]
-    if np.isnan(post):  # no post-trough peak above the baseline
-        post = 0.0
-    if post > 0 and pre_ratio < BOMBCELL_MIN_PRE_OVER_POST * post:
+    post = features["peak_trough_ratio"]  # NaN when there is no post-trough peak above the baseline
+    if not np.isnan(post) and pre_ratio < BOMBCELL_MIN_PRE_OVER_POST * post:
         return False
     return True
 
 
-def vector_times():
-    """Times of the waveform vector's points, relative to the trough (ms)."""
-    count = int(round((VECTOR_TO_MS - VECTOR_FROM_MS) / VECTOR_STEP_MS)) + 1
-    return np.linspace(VECTOR_FROM_MS, VECTOR_TO_MS, count)
-
-
 def waveform_vector(landmarks):
-    """The normalized trace around the trough on the vector grid, or NaN values if the trough
-    wasn't found."""
-    grid_ms = vector_times()
+    """The normalized trace at VECTOR_TIMES_MS from the trough, or NaN values if the trough wasn't
+    found."""
     if landmarks["y"] is None:
-        return np.full(len(grid_ms), np.nan)
-    return np.interp(landmarks["trough_ms"] + grid_ms, landmarks["times_ms"], landmarks["y"])
+        return np.full(len(VECTOR_TIMES_MS), np.nan)
+    return np.interp(landmarks["trough_ms"] + VECTOR_TIMES_MS, landmarks["times_ms"], landmarks["y"])
 
 
 def measure_probe(session, probe, units):
@@ -332,7 +328,7 @@ def measure_probe(session, probe, units):
 
     Returns (table, vectors, landmarks): one table row and one waveform vector per unit, and the
     landmarks of each downward unit by unit ID. Upward units get NaN features and the code
-    positive_spike. Stops the run if the stored templates are too short for the measurements.
+    positive_spike. Raises ValueError if the stored templates are too short for the measurements.
     """
     analyzer = load_analyzer(session, probe)
     templates_extension = analyzer.get_extension("templates")
@@ -341,7 +337,7 @@ def measure_probe(session, probe, units):
     sorted_ms = templates_extension.nbefore * 1000 / fs  # the sorted spike time within each template
     after_ms = (templates.shape[1] - templates_extension.nbefore) * 1000 / fs
     if sorted_ms < MIN_BEFORE_MS or after_ms < MIN_AFTER_MS:
-        raise SystemExit(
+        raise ValueError(
             f"{session} {probe}: templates span {sorted_ms:.2f} ms before and {after_ms:.2f} ms after the "
             f"sorted spike time; the features need {MIN_BEFORE_MS:.1f} ms before and {MIN_AFTER_MS:.1f} ms after"
         )
@@ -358,7 +354,7 @@ def measure_probe(session, probe, units):
         }
         if unit.polarity == "positive":
             features = empty_features("positive_spike")
-            vector = np.full(len(vector_times()), np.nan)
+            vector = np.full(len(VECTOR_TIMES_MS), np.nan)
         else:
             features, landmarks = waveform_features(templates[k][:, channel], fs, sorted_ms)
             features["bombcell_non_somatic"] = bombcell_non_somatic(features)
@@ -405,15 +401,15 @@ def plot_qc(features, landmarks_by_unit, main_ids, session, probe, area):
     for ax in axes.flat[len(sample):]:
         ax.set_visible(False)
     right.suptitle("blue: trough, red: peak time, green: half-width (time in ms from the trough)", fontsize=9)
-    fig.savefig(f"outputs/features_{session}_{probe}_{area}.png", dpi=110)
+    fig.savefig(OUTPUT_DIR / f"features_{session}_{probe}_{area}.png", dpi=110)
     plt.close(fig)
 
 
 def print_summary(features, main_ids):
     """For one probe, per area: main-analysis units, how many have a trough-to-peak, how many are
     narrow, the Bombcell count and the missing-landmark codes."""
-    main = features[features.unit_id.isin(main_ids)]
-    for (probe, area), group in main.groupby(["probe", "area"]):
+    main_units = features[features.unit_id.isin(main_ids)]
+    for (probe, area), group in main_units.groupby(["probe", "area"]):
         measured = group.trough_to_peak_ms.notna()
         narrow = (group.trough_to_peak_ms < NARROW_TTP_MS).sum()
         codes = {}
@@ -428,11 +424,12 @@ def print_summary(features, main_ids):
 
 
 def main(session):
-    Path("outputs").mkdir(exist_ok=True)
-    units = pd.read_csv(f"outputs/good_cells_{session}.csv")
+    """Measure every unit's waveform features: write outputs/features_<session>.csv, the waveform
+    vectors and each area's QC figure."""
+    units = pd.read_csv(OUTPUT_DIR / f"good_cells_{session}.csv")
     tables = []
     vectors = []
-    for probe, areas in get_session(session)["probes"].items():
+    for probe, areas in SESSIONS[session]["probes"].items():
         probe_units = units[units.probe == probe]
         table, probe_vectors, landmarks_by_unit = measure_probe(session, probe, probe_units)
         tables.append(table)
@@ -442,11 +439,11 @@ def main(session):
             plot_qc(table, landmarks_by_unit, main_ids, session, probe, area)
         print_summary(table, main_ids)
     features = pd.concat(tables, ignore_index=True)
-    features.to_csv(f"outputs/features_{session}.csv", index=False)
+    features.to_csv(OUTPUT_DIR / f"features_{session}.csv", index=False)
     np.savez(
-        f"outputs/waveform_vectors_{session}.npz",
+        OUTPUT_DIR / f"waveform_vectors_{session}.npz",
         vectors=np.array(vectors),
-        times_ms=vector_times(),
+        times_ms=VECTOR_TIMES_MS,
         probe=features.probe.to_numpy(dtype=str),  # plain text, so np.load needs no pickle
         unit_id=features.unit_id.to_numpy(),
     )

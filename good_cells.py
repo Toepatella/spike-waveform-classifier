@@ -1,14 +1,12 @@
 """Task 0: decide which units are good cells."""
 
-from pathlib import Path
-
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from scipy import stats
 
-from load_data import area_of, load_analyzer, load_area_limits, load_metrics
-from sessions import get_session, session_from_command_line
+from load_data import CURATION_DIR, OUTPUT_DIR, area_of, load_analyzer, load_area_limits, load_metrics
+from sessions import SESSIONS, session_from_command_line
 
 # Good-cell rule: a clean average waveform from one neuron. All cuts were recommended with the
 # sorted data (2026-11-02; the contamination cut was confirmed at review on 2026-11-04).
@@ -39,22 +37,23 @@ WHITE_MATTER = "White Matter"
 # ~1 ms, so their cross-correlogram has a gap at zero lag. Keep one unit per neuron.
 DUPLICATE_SIMILARITY = 0.95
 SAME_NEURON_GAP = 0.3  # refractory_gap of the pair's cross-correlogram
+NEAR_ZERO_MS = 1.0  # refractory_gap: the mean count at lags within this of 0...
+BASELINE_FROM_MS = 10.0  # ...over the mean count at lags beyond this (to the correlograms' 25 ms edge)
 MIN_BASELINE = 2  # spikes per 1 ms bin needed to judge the gap
 
 # Flag only, used by no version: low-presence units fire unevenly across the session (silent for
 # long stretches), not just slowly
 LOW_PRESENCE = 0.5
 
-# Manual review (rule fixed on 2026-11-03, before the review and before any Task 2 results):
-# verdicts on units checked by eye are typed into the session's review file. "exclude" removes a
-# unit from every version; "keep" and "unsure" leave it in. The review can only remove units,
-# never add them.
+# Manual review (rule fixed on 2026-11-03, before any Task 2 results): the session's review file
+# can exclude single units. "exclude" removes a unit from every version; "keep" and "unsure" leave
+# it in, and a blank verdict reads as pending. The review can only remove units, never add them.
 REVIEW_VERDICTS = ["keep", "exclude", "unsure"]
 
 
 def review_file(session):
     """The session's manual review file."""
-    return Path("curation") / f"manual_review_{session}.csv"
+    return CURATION_DIR / f"manual_review_{session}.csv"
 
 
 def largest_channel(template):
@@ -117,12 +116,13 @@ def near_white_matter(depth_um, limits):
 def refractory_gap(correlogram, lag_ms):
     """How empty a correlogram is around 0 ms.
 
-    Returns (gap, baseline). The baseline is the average count 10-25 ms from zero. The gap is
-    the average count within 1 ms of zero divided by the baseline: 0 means a clean refractory
-    gap, about 1 means no gap. A small baseline means too few spikes to trust the gap.
+    Returns (gap, baseline). The baseline is the average count more than BASELINE_FROM_MS from
+    zero. The gap is the average count within NEAR_ZERO_MS of zero divided by the baseline: 0 means
+    a clean refractory gap, about 1 means no gap. A small baseline means too few spikes to trust
+    the gap.
     """
-    baseline = correlogram[np.abs(lag_ms) > 10].mean()
-    near_zero = correlogram[np.abs(lag_ms) < 1].mean()
+    baseline = correlogram[np.abs(lag_ms) > BASELINE_FROM_MS].mean()
+    near_zero = correlogram[np.abs(lag_ms) < NEAR_ZERO_MS].mean()
     if baseline == 0:
         return np.nan, baseline
     return near_zero / baseline, baseline
@@ -325,9 +325,8 @@ def build_unit_table(session, probe):
         fail_reason.append("+".join(failed))
     table["fail_reason"] = fail_reason
     table["good"] = ~fails.any(axis=1)
-    # Strict check: good at the 0.1 cut. A copy is dropped only if the piece it copies passes it too.
-    copies_strict_keeper = table.same_neuron_as.isin(table.unit_id[passes_strict])
-    table["good_strict"] = passes_strict & ~copies_strict_keeper.values
+    # Strict check: good at the 0.1 cut, with one piece per split neuron among the pieces that pass it
+    table["good_strict"] = one_piece_per_neuron(groups, passes_strict, passes_strict, num_spikes)
     # SNR-only check: one piece per split neuron, chosen among the pieces that pass it. (The main
     # keeper can pass only through the amplitude clause while other pieces pass this check, so the
     # main keeper can't be reused here.)
@@ -350,7 +349,7 @@ def plot_histograms(units, session):
         ("amplitude_median", MIN_AMPLITUDE_UV, np.linspace(0, 200, 50)),
         ("presence_ratio", LOW_PRESENCE, np.linspace(0, 1, 50)),
     ]
-    for probe in get_session(session)["probes"]:
+    for probe in SESSIONS[session]["probes"]:
         probe_units = units[units.probe == probe]
         fig, axes = plt.subplots(1, len(panels), figsize=(20, 3.5))
         for ax, (column, cutoff, bins) in zip(axes, panels):
@@ -367,42 +366,41 @@ def plot_histograms(units, session):
             f"({probe_units.good_strict.sum()} at the strict 0.1 cut)"
         )
         fig.tight_layout()
-        fig.savefig(f"outputs/metrics_{session}_{probe}.png", dpi=110)
+        fig.savefig(OUTPUT_DIR / f"metrics_{session}_{probe}.png", dpi=110)
         plt.close(fig)
 
 
 def print_summary(units):
     """Per area: units, good units and main-analysis units (good and downward), the main analysis
-    under the strict and SNR-only checks, and the manual review: units still waiting for a verdict
-    and units it excluded."""
+    under the strict and SNR-only checks, and the units the review file excluded."""
     for (probe, area), group in units.groupby(["probe", "area"]):
         good = group[group.good]
-        main = group[group.main_analysis]
+        main_units = group[group.main_analysis]
         strict = group[group.main_analysis_strict]
         snr_only = group[group.main_analysis_snr_only]
-        pending = group[group.review_verdict == "pending"]
         excluded = group[group.review_verdict == "exclude"]
         print(
-            f"{probe} {area:13}  units {len(group):3}  good {len(good):3}  main analysis {len(main):3}  "
-            f"strict check {len(strict):3}  SNR only {len(snr_only):3}  "
-            f"review: pending {len(pending):2}, excluded {len(excluded):2}"
+            f"{probe} {area:13}  units {len(group):3}  good {len(good):3}  main analysis {len(main_units):3}  "
+            f"strict check {len(strict):3}  SNR only {len(snr_only):3}  excluded by review {len(excluded):2}"
         )
 
 
 def check_areas_found(units, session):
-    """Stops the run if an area listed for a probe in sessions.py holds no unit, which happens when
-    its name doesn't match the probe's area-limits file."""
-    for probe, areas in get_session(session)["probes"].items():
+    """Raises ValueError if an area listed for a probe in sessions.py holds no unit, which happens
+    when its name doesn't match the probe's area-limits file."""
+    for probe, areas in SESSIONS[session]["probes"].items():
         found = sorted(units.area[units.probe == probe].unique())
         for area in areas:
             if area not in found:
-                raise SystemExit(f"{session}: no unit on the {probe} probe is in area '{area}'; areas found: {found}")
+                raise ValueError(f"{session}: no unit on the {probe} probe is in area '{area}'; areas found: {found}")
 
 
 def main(session):
-    Path("outputs").mkdir(exist_ok=True)
+    """Pick the good cells of one session: write outputs/good_cells_<session>.csv and the metric
+    histograms, and print a summary per area."""
+    OUTPUT_DIR.mkdir(exist_ok=True)
     tables = []
-    for probe in get_session(session)["probes"]:
+    for probe in SESSIONS[session]["probes"]:
         tables.append(build_unit_table(session, probe))
     units = pd.concat(tables, ignore_index=True)
     check_areas_found(units, session)
@@ -412,7 +410,7 @@ def main(session):
     units["main_analysis"] = units.good & (units.polarity == "negative")
     units["main_analysis_strict"] = units.good_strict & (units.polarity == "negative")
     units["main_analysis_snr_only"] = units.good_snr_only & (units.polarity == "negative")
-    units.to_csv(f"outputs/good_cells_{session}.csv", index=False)
+    units.to_csv(OUTPUT_DIR / f"good_cells_{session}.csv", index=False)
     plot_histograms(units, session)
     print_summary(units)
 

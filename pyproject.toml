@@ -1,14 +1,24 @@
 [project]
 name = "spike-waveform-classifier"
 version = "0.1.0"
-description = "Add your description here"
+description = "Spike-waveform analysis of sorted Neuropixels recordings from monkey prefrontal cortex and hippocampus"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
     "matplotlib>=3.11.2",
+    "numcodecs>=0.15.2",
     "numpy>=2.5.4",
     "pandas>=3.1.0",
     "scikit-learn>=1.9.1",
     "scipy>=1.18.1",
     "spikeinterface~=0.105.0",
 ]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

@@ -1,14 +1,12 @@
 """Firing rate and regularity (LvR, the local variation with refractoriness) of every unit, outside
 the stretches replaced around artifact events."""
 
-from pathlib import Path
-
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from load_data import load_analyzer, load_artifact_windows
-from sessions import get_session, session_from_command_line
+from load_data import OUTPUT_DIR, load_analyzer, load_artifact_windows
+from sessions import SESSIONS, session_from_command_line
 
 LVR_R_MS = 5.0  # refractoriness constant R of the LvR (Shinomoto et al. 2009)
 
@@ -24,22 +22,10 @@ def inside_windows(spikes, starts, stops):
 
 
 def window_seconds(starts, stops, fs):
-    """Total time inside the windows (s), counting time where windows overlap only once. The
-    windows must be in time order, as load_artifact_windows returns them."""
-    total_samples = 0
-    current_start = None
-    current_stop = None
-    for start, stop in zip(starts, stops):
-        if current_stop is not None and start <= current_stop + 1:  # overlaps or touches the current window
-            current_stop = max(current_stop, stop)
-        else:
-            if current_stop is not None:
-                total_samples += current_stop - current_start + 1
-            current_start = start
-            current_stop = stop
-    if current_stop is not None:
-        total_samples += current_stop - current_start + 1
-    return total_samples / fs
+    """Total time inside the windows (s), both ends of each included. The windows are assumed not
+    to overlap (in the first session the closest are 65 ms apart); the firing check in checks.py,
+    which counts the covered samples one by one, fails if they do."""
+    return float(np.sum(stops - starts + 1)) / fs
 
 
 def split_at_windows(kept, starts):
@@ -112,7 +98,7 @@ def plot_qc(firing, units, session):
     """LvR against firing rate for the main-analysis units, one panel per probe, coloured by area."""
     table = firing.merge(units[["probe", "unit_id", "area", "main_analysis"]], on=["probe", "unit_id"])
     table = table[table.main_analysis]
-    probes = get_session(session)["probes"]
+    probes = SESSIONS[session]["probes"]
     fig, axes = plt.subplots(1, len(probes), figsize=(6 * len(probes), 4.5), squeeze=False)
     for ax, (probe, areas) in zip(axes.flat, probes.items()):
         for area in areas:
@@ -125,7 +111,7 @@ def plot_qc(firing, units, session):
         ax.set_title(probe)
         ax.legend()
     fig.tight_layout()
-    fig.savefig(f"outputs/firing_{session}.png", dpi=110)
+    fig.savefig(OUTPUT_DIR / f"firing_{session}.png", dpi=110)
     plt.close(fig)
 
 
@@ -139,13 +125,14 @@ def print_summary(firing):
 
 
 def main(session):
-    Path("outputs").mkdir(exist_ok=True)
+    """Write each unit's rate and LvR outside the artifact windows to outputs/firing_<session>.csv,
+    with a QC figure."""
     tables = []
-    for probe in get_session(session)["probes"]:
+    for probe in SESSIONS[session]["probes"]:
         tables.append(firing_table(session, probe))
     firing = pd.concat(tables, ignore_index=True)
-    firing.to_csv(f"outputs/firing_{session}.csv", index=False)
-    units = pd.read_csv(f"outputs/good_cells_{session}.csv")
+    firing.to_csv(OUTPUT_DIR / f"firing_{session}.csv", index=False)
+    units = pd.read_csv(OUTPUT_DIR / f"good_cells_{session}.csv")
     plot_qc(firing, units, session)
     print_summary(firing)
 

@@ -25,6 +25,7 @@ desktop.ini
 # Data and generated output
 data/
 outputs/
+reference/
 
 # Local notes
 CLAUDE.md
