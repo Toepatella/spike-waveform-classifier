@@ -326,8 +326,8 @@ def test_an_area_is_fitted_to_the_sessions_that_analyse_it():
 
 def test_fitted_versions_are_read_back_from_the_model():
     """The model's entry for a fit, written to JSON and read back, gives every fitted version's
-    chosen number of classes and the same class for every unit. A model fitted to other units
-    than the table holds stops the run."""
+    chosen number of classes and the same class for every unit. A model fitted to another number
+    of units than the table holds, or to other features than the analysis has, stops the run."""
     table = made_up_table(1, 30, 45)
     masks = versions(table)
     scaling = classes.fit_scaling(table, masks["main"])
@@ -337,7 +337,7 @@ def test_fitted_versions_are_read_back_from_the_model():
     saved = json.loads(json.dumps(classes.saved_fit("two_feature", fitted, None)))
     assert saved["features"] == classes.ANALYSES["two_feature"]
     assert list(saved["other_versions"]) == [version for version in fitted if version != "main"]
-    read_back = classes.load_fitted(saved, inputs)
+    read_back = classes.load_fitted("two_feature", saved, inputs)
     assert list(read_back) == list(fitted)
     for version in fitted:
         assert read_back[version]["chosen"] == fitted[version]["chosen"]
@@ -349,19 +349,56 @@ def test_fitted_versions_are_read_back_from_the_model():
     fewer = made_up_table(1, 30, 44)
     other_inputs = classes.version_inputs(fewer, versions(fewer), "two_feature", "PFC", scaling, fits_listed)
     with pytest.raises(SystemExit):
-        classes.load_fitted(saved, other_inputs)
+        classes.load_fitted("two_feature", saved, other_inputs)
+    renamed = dict(saved)
+    renamed["features"] = ["trough_to_peak_ms", "half_width_ms"]  # fitted when the analysis had another feature
+    with pytest.raises(SystemExit):
+        classes.load_fitted("two_feature", renamed, inputs)
 
 
 def test_a_new_session_is_tested_before_it_is_pooled(tmp_path, monkeypatch):
-    """A round of several sessions needs the replication table of every session after the first."""
+    """A round of several sessions needs, for every session after the first, a replication table
+    in which no fit failed and a chain table without a difference that makes it a different
+    chain."""
     monkeypatch.setattr(classes, "OUTPUT_DIR", tmp_path)
     classes.require_tested(["first"])
     with pytest.raises(SystemExit):
         classes.require_tested(["first", "second"])
-    (tmp_path / "class_replication_second.csv").write_text("analysis\n", encoding="utf-8")
+    table = tmp_path / "class_replication_second.csv"
+    chain = tmp_path / "class_replication_chain_second.csv"
+    table.write_text("analysis,verdict\ntwo_feature,replicated\nfour_feature,not tested: fewer than 10 main units\n", encoding="utf-8")
+    chain.write_text("probe,fact,reference,new,blocking\nPFC,probe,NP1015,NP1016,False\n", encoding="utf-8")
     classes.require_tested(["first", "second"])
     with pytest.raises(SystemExit):
         classes.require_tested(["first", "second", "third"])
+    table.write_text("analysis,verdict\n", encoding="utf-8")  # no fit to test: the session was tested
+    chain.write_text("probe,fact,reference,new,blocking\n", encoding="utf-8")
+    classes.require_tested(["first", "second"])
+    table.write_text("analysis,verdict\ntwo_feature,replicated\nfour_feature,error: ValueError('made up')\n", encoding="utf-8")
+    with pytest.raises(SystemExit):
+        classes.require_tested(["first", "second"])
+    table.write_text("analysis,verdict\ntwo_feature,replicated\n", encoding="utf-8")
+    chain.write_text("probe,fact,reference,new,blocking\nPFC,HighpassFilterRecording freq_min,300,150,True\n", encoding="utf-8")
+    with pytest.raises(SystemExit):
+        classes.require_tested(["first", "second"])
+
+
+def test_a_version_with_fewer_units_than_classes_is_not_fitted():
+    """A "main without" version takes the main version's eligible numbers of classes. Left with
+    fewer units than the largest of them, it is not fitted; the other versions are."""
+    table = made_up_table(1, 30, 45)
+    table["near_wm_limit"] = True
+    table.loc[0:1, "near_wm_limit"] = False  # two units are left in "main without near white matter"
+    masks = versions(table)
+    scaling = classes.fit_scaling(table, masks["main"])
+    inputs = classes.version_inputs(table, masks, "two_feature", "PFC", scaling, ["PFC", classes.ALL_AREAS])
+    assert len(inputs["main without near white matter"]["points"]) == 2
+    rows, fitted = classes.fit_versions("two_feature", "PFC", inputs, False)
+    assert "main without near white matter" not in fitted
+    assert "main" in fitted
+    statuses = {row["version"]: row["status"] for row in rows}
+    assert statuses["main without near white matter"] == "not yet estimable"
+    assert statuses["main"] == "fitted"
 
 
 def test_round_scaling_is_read_from_the_frozen_model(tmp_path, monkeypatch):

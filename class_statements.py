@@ -2,7 +2,9 @@
 in each area's fit and in the main, strict and SNR-only versions, by the rules of class_rules.py
 under the setting the calibration adopted for its number of features. All six versions are
 compared with main, and the analyses with each other. The classes are those saved in the round's
-model file. The rules are in analysis_plan.md under "Objective 1: classes"."""
+model file; the rule code behind a reading fits the same mixtures again from the same seeds, and a
+reading whose fits choose another number of classes than the model fails. The rules are in
+analysis_plan.md under "Objective 1: classes"."""
 
 import os
 from concurrent.futures import ProcessPoolExecutor
@@ -142,10 +144,14 @@ def extra_class_names(width_ms, labels):
 def read_version(fitted_version, level, valley_limit):
     """The readings of one fitted version: the numbers of class_rules.decide, the dip test on its
     units' trough-to-peak, and the statement under the setting. While the intermediate-class check
-    has not been run, a fit with a third class to check reads "pending"."""
+    has not been run, a fit with a third class to check reads "pending". Raises ValueError if the
+    fits behind the numbers choose another number of classes than the version's saved fit."""
     numbers, fits = decide(
         fitted_version["points"], fitted_version["counts"], fitted_version["seed"], TEST_REPEATS, SUBSETS, None
     )
+    # the rule code fits the mixtures again, from the seed that classes.py used: the same fits
+    if numbers["bic_classes"] != fitted_version["chosen"]:
+        raise ValueError("the reading's own fits choose another number of classes than the model file: run classes.py again")
     width_ms = fitted_version["units"].trough_to_peak_ms.to_numpy()
     row = dict(numbers)
     row["subsets"] = SUBSETS  # the stability subsets the shares are counted over, where they were drawn
@@ -255,7 +261,7 @@ def statement_groups(sessions, table, masks, model, settings, adopted, reliabili
             if analysis in classes.STATEMENT_ANALYSES and dimensions not in settings:
                 raise SystemExit(f"No setting adopted for {dimensions} features: the calibration is not complete")
             inputs = classes.version_inputs(table, masks, analysis, fit, scaling, fits_listed)
-            fitted = classes.load_fitted(model["fits"][analysis][fit], inputs)
+            fitted = classes.load_fitted(analysis, model["fits"][analysis][fit], inputs)
             main_fits[analysis] = fitted[classes.MAIN]
             all_version_rows = all_version_rows + version_rows(analysis, fit, fitted)
             if analysis not in classes.STATEMENT_ANALYSES:
@@ -339,7 +345,7 @@ def main(sessions):
             mark_fragile(rows)
             statement_rows = statement_rows + rows
     finally:
-        pool.shutdown(cancel_futures=True)  # after an interrupt, the versions not yet started are dropped
+        pool.shutdown(cancel_futures=True)  # after an interrupt: drops the readings that no process has taken yet
     tables = [
         (statement_rows, STATEMENT_COLUMNS, OUTPUT_DIR / f"class_statements_{name}.csv"),
         (all_version_rows, VERSION_COLUMNS, OUTPUT_DIR / f"class_versions_{name}.csv"),

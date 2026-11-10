@@ -2,7 +2,6 @@
 how often the peak time of a broad unit moves between the halves. Measurement only: no class fit
 enters it."""
 
-import numpy as np
 import pandas as pd
 
 from features import FEATURES, NARROW_TTP_MS, waveform_features
@@ -37,14 +36,19 @@ def half_template_features(session, probe, units):
             row[name + "_odd"] = odd[name]
             row[name + "_even"] = even[name]
         rows.append(row)
-    return pd.DataFrame(rows)
+    # the columns are named so that a probe without a main unit still gives a table with them
+    columns = ["unit_id", "area", "trough_to_peak_ms"]
+    for name in FEATURES:
+        columns = columns + [name + "_odd", name + "_even"]
+    return pd.DataFrame(rows, columns=columns)
 
 
 def reliability_rows(session, probe, halves):
     """One row per area and feature: the units measured in both halves, the Spearman correlation
     between the halves, and that correlation corrected to a template of all the stored spikes
     (Spearman-Brown: 2 r / (1 + r)). Each row also carries its area's number of broad units and
-    the share of them whose trough-to-peak differs by PEAK_MOVE_MS or more between the halves."""
+    the share of them whose trough-to-peak differs by PEAK_MOVE_MS or more between the halves.
+    An area with fewer than two units has no correlation: its rows hold empty values."""
     rows = []
     for area in SESSIONS[session]["probes"][probe]:
         in_area = halves[halves.area == area]
@@ -62,7 +66,7 @@ def reliability_rows(session, probe, halves):
                 "halves_correlation": correlation,
                 "reliability": 2 * correlation / (1 + correlation),
                 "broad_units": len(broad),
-                "broad_peak_moved_share": float(np.mean(moved)),
+                "broad_peak_moved_share": float(moved.mean()),
             })
     return rows
 

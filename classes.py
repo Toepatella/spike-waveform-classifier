@@ -134,12 +134,20 @@ def waits_for_calibration(analysis, settings):
 
 
 def require_tested(sessions):
-    """Stop the run if a session after the first of a round has no replication table: every new
-    session is tested against the round frozen before it, by replication.py, before it is pooled
-    (rule 14)."""
+    """Stop the run unless every session after the first of a round has been tested against the
+    round frozen before it, by replication.py, before it is pooled (rule 14): it has a
+    replication table, its chain table holds no difference that makes it a different chain, and
+    no fit of it failed in the test (a verdict that starts with "error")."""
     for session in sessions[1:]:
-        if not (OUTPUT_DIR / f"class_replication_{session}.csv").exists():
+        table_path = OUTPUT_DIR / f"class_replication_{session}.csv"
+        if not table_path.exists():
             raise SystemExit(f"{session} has not been tested against the round before it: run replication.py {session} first")
+        chain = pd.read_csv(OUTPUT_DIR / f"class_replication_chain_{session}.csv")
+        if chain.blocking.any():
+            raise SystemExit(f'{session} is a different chain: it is not pooled. Mark it in sessions.py with "different_chain": True')
+        verdicts = pd.read_csv(table_path).verdict.astype(str)
+        if verdicts.str.startswith("error").any():
+            raise SystemExit(f"A fit of {session} could not be tested: run replication.py {session} again first")
 
 
 def to_points(table, analysis, scaling):
@@ -295,11 +303,15 @@ def load_model(name):
         return json.load(f)
 
 
-def load_fitted(saved, inputs):
+def load_fitted(analysis, saved, inputs):
     """The fitted versions of one analysis in one fit, read back from the model file: {version:
     its inputs with the chosen class count and the fitted mixtures}, as fit_versions returns them.
     `saved` is the model's entry for that analysis and fit, and `inputs` what version_inputs
-    gives now. Stops the run if a version's units are not those the model was fitted to."""
+    gives now. Stops the run if the model was fitted to other features than the analysis has
+    now, or to another number of units in a version than the tables hold now. (checks.py
+    compares every saved mixture with the units themselves.)"""
+    if saved["features"] != ANALYSES[analysis]:
+        raise SystemExit(f"The model file was fitted to other features of {analysis} than it has now: run classes.py again")
     saved_versions = {MAIN: saved}
     saved_versions.update(saved["other_versions"])
     fitted = {}
@@ -375,9 +387,10 @@ def fit_versions(analysis, fit, inputs, waiting):
     fitted version its inputs with the chosen class count and the fitted mixtures, their classes
     in width order. A version that is not fitted gets a single row whose status says why, the
     first of these that holds: "stopped: units lack a feature" (more than 5% of the fit's main
-    units, rule 1), "not yet estimable" (two classes are not eligible, rule 5), or "waiting: no
-    calibration setting" (`waiting` is True: the calibration has adopted no setting for the
-    analysis's number of features, rule 11).
+    units, rule 1), "not yet estimable" (two classes are not eligible, rule 5; or a "main
+    without" version, which takes the main version's eligible numbers, is left with fewer units
+    than the largest of them), or "waiting: no calibration setting" (`waiting` is True: the
+    calibration has adopted no setting for the analysis's number of features, rule 11).
     """
     rows = []
     fitted = {}
@@ -389,7 +402,7 @@ def fit_versions(analysis, fit, inputs, waiting):
         status = "fitted"
         if too_many_lack_a_feature(inputs):
             status = "stopped: units lack a feature"
-        elif not has_started(inputs, version):
+        elif not has_started(inputs, version) or len(version_input["points"]) < max(version_input["counts"]):
             status = "not yet estimable"
         elif waiting:
             status = "waiting: no calibration setting"
@@ -614,10 +627,13 @@ def main(sessions):
     """Fit every analysis in every fit and version of the listed sessions. Writes the fits table,
     each main unit's class, the class summary, the model file and the figures. An analysis that
     gets statements is fitted only once the calibration has adopted a setting for its number of
-    features; until then its rows in the fits table say that it waits."""
+    features; until then its rows in the fits table say that it waits. Nothing is fitted, the
+    side check included, before some number of features has an adopted setting."""
     name = dataset_name(sessions)
     require_tested(sessions)
     settings, calibration_rows = adopted_settings()
+    if len(settings) == 0:
+        raise SystemExit("The calibration has adopted no setting yet: no class is fitted, the side check included")
     table = load_table(sessions)
     masks = versions(table)
     fits_listed = fit_names(sessions)

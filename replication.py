@@ -503,7 +503,7 @@ def main(new_session):
             row.update(detection_rates(adopted, len(classes.ANALYSES[row["analysis"]]), row["new_units"]))
             print(f"{key[0]}, {key[1]}: {row['verdict']}", flush=True)
     finally:
-        pool.shutdown(cancel_futures=True)  # after an interrupt, the tasks not yet started are dropped
+        pool.shutdown(cancel_futures=True)  # after an interrupt: drops the tasks that no process has taken yet
     path = OUTPUT_DIR / f"class_replication_{new_session}.csv"
     written = write_table(rows, REPLICATION_COLUMNS, path)
     plot_panels(new_session, panels, scaling)

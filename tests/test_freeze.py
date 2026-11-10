@@ -1,20 +1,36 @@
 """Tests of freezing a round: what is copied to models/, and when a round is not frozen."""
 
+import json
+
 import pandas as pd
 import pytest
 
 import freeze
 
+MODEL = {"fits": {
+    "two_feature": {"PFC": {}, "CA3": {}, "all_areas": {}},
+    "four_feature": {"CA3": {}},
+    "nine_feature": {},
+    "width": {"PFC": {}, "CA3": {}, "DG": {}, "all_areas": {}},  # the side check gets no statement
+}}
+
 
 def made_up_round(tmp_path, monkeypatch, readings):
-    """Folders for the outputs and the project, with a model file and a statements table whose
-    first readings are those given."""
+    """Folders for the outputs and the project, with the made-up model file and a statements table
+    of its three fits with statements, whose first readings are those given."""
     outputs = tmp_path / "outputs"
     outputs.mkdir()
     monkeypatch.setattr(freeze, "OUTPUT_DIR", outputs)
     monkeypatch.setattr(freeze, "PROJECT_DIR", tmp_path)
-    (outputs / "class_model_first.json").write_text('{"fits": {}}\n', encoding="utf-8")
-    pd.DataFrame({"reading_1": readings}).to_csv(outputs / "class_statements_first.csv", index=False)
+    monkeypatch.setattr(freeze, "file_hash", copy_hash)
+    with open(outputs / "class_model_first.json", "w", encoding="utf-8") as f:
+        json.dump(MODEL, f)
+    statements = pd.DataFrame({
+        "analysis": ["two_feature", "two_feature", "four_feature"], "fit": ["PFC", "CA3", "CA3"],
+        "reading_1": readings,
+    })
+    statements.to_csv(outputs / "class_statements_first.csv", index=False)
+    return outputs
 
 
 def copy_hash(relative_path):
@@ -22,12 +38,23 @@ def copy_hash(relative_path):
     return f"hash of {relative_path}"
 
 
+def nothing_frozen(tmp_path):
+    """Whether neither file of the round is in models/."""
+    models = tmp_path / "models"
+    return not (models / "class_model_first.json").exists() and not (models / "class_statements_first.csv").exists()
+
+
+def test_fits_with_statements():
+    """Each area's fit of the analyses with statements; not the fit of all areas, not the side check."""
+    assert freeze.fits_with_statements(MODEL) == [("two_feature", "PFC"), ("two_feature", "CA3"), ("four_feature", "CA3")]
+
+
 def test_freeze_copies_the_model_and_the_statements(tmp_path, monkeypatch):
     """Both files are copied to models/; a round is frozen once."""
-    made_up_round(tmp_path, monkeypatch, ["two classes", "no claim"])
-    monkeypatch.setattr(freeze, "file_hash", copy_hash)
+    outputs = made_up_round(tmp_path, monkeypatch, ["two classes", "no claim", "two classes"])
     freeze.main(["first"])
-    assert (tmp_path / "models" / "class_model_first.json").read_text(encoding="utf-8") == '{"fits": {}}\n'
+    frozen_model = (tmp_path / "models" / "class_model_first.json").read_text(encoding="utf-8")
+    assert frozen_model == (outputs / "class_model_first.json").read_text(encoding="utf-8")
     assert (tmp_path / "models" / "class_statements_first.csv").exists()
     with pytest.raises(SystemExit):
         freeze.main(["first"])
@@ -35,18 +62,37 @@ def test_freeze_copies_the_model_and_the_statements(tmp_path, monkeypatch):
 
 def test_a_round_with_a_failed_reading_is_not_frozen(tmp_path, monkeypatch):
     """A statements table that holds an "error" reading stops the freeze, and nothing is copied."""
-    made_up_round(tmp_path, monkeypatch, ["two classes", "error"])
-    monkeypatch.setattr(freeze, "file_hash", copy_hash)
+    made_up_round(tmp_path, monkeypatch, ["two classes", "error", "two classes"])
     with pytest.raises(SystemExit):
         freeze.main(["first"])
-    assert not (tmp_path / "models" / "class_model_first.json").exists()
-    assert not (tmp_path / "models" / "class_statements_first.csv").exists()
+    assert nothing_frozen(tmp_path)
 
 
 def test_a_round_without_statements_is_not_frozen(tmp_path, monkeypatch):
     """Both files must be in outputs/ before anything is copied."""
-    made_up_round(tmp_path, monkeypatch, ["two classes"])
-    (tmp_path / "outputs" / "class_statements_first.csv").unlink()
+    outputs = made_up_round(tmp_path, monkeypatch, ["two classes", "two classes", "two classes"])
+    (outputs / "class_statements_first.csv").unlink()
     with pytest.raises(SystemExit):
         freeze.main(["first"])
-    assert not (tmp_path / "models" / "class_model_first.json").exists()
+    assert nothing_frozen(tmp_path)
+
+
+def test_statements_written_under_another_name_stop_the_freeze(tmp_path, monkeypatch):
+    """If the last statements went to <name>.unsaved.csv, the table under the real name is an
+    earlier one and is not frozen."""
+    outputs = made_up_round(tmp_path, monkeypatch, ["two classes", "two classes", "two classes"])
+    (outputs / "class_statements_first.unsaved.csv").write_text("analysis,fit,reading_1\n", encoding="utf-8")
+    with pytest.raises(SystemExit):
+        freeze.main(["first"])
+    assert nothing_frozen(tmp_path)
+
+
+def test_statements_of_other_fits_than_the_model_stop_the_freeze(tmp_path, monkeypatch):
+    """The statements table must hold exactly the model's fits with statements: a table read
+    before classes.py fitted another analysis is not frozen with the newer model."""
+    outputs = made_up_round(tmp_path, monkeypatch, ["two classes", "two classes", "two classes"])
+    statements = pd.read_csv(outputs / "class_statements_first.csv")
+    statements[statements.analysis == "two_feature"].to_csv(outputs / "class_statements_first.csv", index=False)
+    with pytest.raises(SystemExit):
+        freeze.main(["first"])
+    assert nothing_frozen(tmp_path)

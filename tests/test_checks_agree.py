@@ -1,15 +1,24 @@
 """The independent recounts in checks.py against the code they check, on made-up inputs. Each
 pair was written separately from the same rule, so where the two disagree one of them is wrong."""
 
+import json
 from types import SimpleNamespace
 
 import numpy as np
+import pandas as pd
+import pytest
+from scipy import stats
 
 import checks
+import class_calibration
 import class_outside
 import class_rules
 import class_statements
+import classes
 import mixture
+import replication
+from report import versions
+from tests.test_classes import BROAD, NARROW, made_up_table
 
 
 def test_readings_agree_with_the_rule_code():
@@ -128,3 +137,442 @@ def test_extra_class_names_agree():
         by_code = class_statements.extra_class_names(width, labels)
         by_check = checks.extra_class_names(width, labels + 1)
         assert by_code == by_check
+
+
+def plain_numbers(fit):
+    """A fitted mixture as the model file holds it: nested lists."""
+    return json.loads(json.dumps(classes.plain(fit)))
+
+
+def test_marks_are_read_strictly():
+    """A cell is a set mark only if it holds True; an empty cell, a number or other text is no
+    mark at all."""
+    assert checks.mark(True) is True
+    assert checks.mark(np.True_) is True
+    assert checks.mark("True") is True
+    assert checks.mark(False) is False
+    assert checks.mark(np.False_) is False
+    assert checks.mark("False") is False
+    for other in [np.nan, None, "", 1, 1.0, 0, "yes", "true"]:
+        assert checks.mark(other) is None
+    assert checks.marks(pd.Series([True, np.nan, False], dtype=object)) == [True, None, False]
+
+
+def test_the_rule_numbers_agree():
+    """The checks' own copies of the rules' numbers equal the numbers the scripts use."""
+    assert checks.TEST_DATA_SETS == class_statements.TEST_REPEATS == 999
+    assert checks.STABILITY_SUBSETS == class_statements.SUBSETS == 200
+    assert checks.RIDGELINE_POINTS == mixture.RIDGELINE_POINTS
+    assert (checks.MODEL_STARTS, checks.ADDED_VARIANCE) == (mixture.N_INIT, mixture.REG_COVAR)
+    assert (checks.FIT_TOLERANCE, checks.MAX_ITERATIONS) == (mixture.TOLERANCE, mixture.MAX_ITERATIONS)
+    assert checks.FOLDS == classes.FOLDS
+    assert checks.MIN_GATED_UNITS == class_statements.MIN_GATED_UNITS
+    assert checks.SETTINGS == class_calibration.SETTINGS
+    assert checks.SETTINGS[0] == (class_rules.LOOSEST_LEVEL, class_rules.LOOSEST_VALLEY)
+    assert checks.DETECTION_TRUTHS == class_statements.DETECTION_COLUMNS
+    assert checks.OWN_RESAMPLES >= 10 * class_outside.BOOTSTRAP_RESAMPLES
+
+
+def test_valleys_agree():
+    """The valley ratio of a pair of classes, and the largest over every pair, equal those of the
+    rule code: for fitted mixtures of two to four classes in two and four features, and for
+    classes that overlap, that are far apart, and that differ in weight and spread."""
+    rng = np.random.default_rng(5)
+    compared = 0
+    for features, class_count in [(2, 2), (2, 3), (2, 4), (4, 2), (4, 3)]:
+        points = rng.normal(0.0, 1.0, size=(240, features))
+        points[:80, 0] += 3.5
+        points[160:, 1] -= 3.0
+        fit = mixture.fit_mixture(points, class_count, 5, 0)
+        saved = plain_numbers(fit)
+        for first in range(class_count):
+            for second in range(first + 1, class_count):
+                by_code = mixture.ridgeline_valley(fit, first, second)
+                assert abs(checks.valley_between(saved, first, second) - by_code) <= 1e-9
+                compared += 1
+        assert abs(checks.largest_valley(saved) - class_rules.largest_valley_ratio(fit)) <= 1e-9
+    made_up_pairs = [(0.5, 0.5, 1.0), (1.9, 0.5, 1.0), (2.1, 0.5, 1.0), (4.0, 0.35, 1.0), (6.0, 0.1, 2.5), (3.0, 0.9, 0.3)]
+    for distance, weight, spread in made_up_pairs:
+        made_up = {
+            "weights": np.array([weight, 1 - weight]),
+            "means": np.array([[0.0, 0.0], [distance, 0.4]]),
+            "covariances": np.array([np.eye(2), [[spread ** 2, 0.2 * spread], [0.2 * spread, 1.0]]]),
+        }
+        by_code = mixture.ridgeline_valley(made_up, 0, 1)
+        assert abs(checks.valley_between(plain_numbers(made_up), 0, 1) - by_code) <= 1e-9
+        compared += 1
+    assert checks.valley_between(plain_numbers(made_up), 0, 1) < 1.0  # 3 SD apart with a narrow class: a valley
+    assert compared == 1 + 3 + 6 + 1 + 3 + 6
+
+
+def test_the_unmatched_threshold_agrees():
+    """The threshold found again by fitting the ten folds equals that of classes.py, for models of
+    one, two and three classes; with too few units for a threshold there is nothing to recount."""
+    rng = np.random.default_rng(6)
+    for class_count, units in [(1, 45), (2, 70), (3, 90)]:
+        points = rng.normal(0.0, 1.0, size=(units, 2))
+        points[: units // 3, 0] += 5.0
+        if class_count == 3:
+            points[-(units // 3):, 1] += 5.0
+        numbers = mixture.fit_mixture(points, class_count, 20, 3)
+        by_code = classes.unmatched_threshold(points, numbers, 77)
+        assert by_code["seed"] == 77
+        by_check = checks.threshold_recount(points, class_count, by_code["seed"], by_code["rank"])
+        assert abs(by_check - by_code["threshold"]) <= 1e-8
+    assert classes.unmatched_threshold(points[:18], numbers, 77)["threshold"] is None
+
+
+def test_width_boundaries_agree():
+    """The boundaries of a width mixture, found by halving, lie within half a step of the grid
+    that classes.py scans: the same number of them, each within 0.0005 ms."""
+    rng = np.random.default_rng(7)
+    scaling = {"trough_to_peak_ms": {"mean": -0.35, "sd": 0.18}}
+    for centres in [[-1.2, 1.0], [-1.5, 0.0, 1.4], [-1.0, -0.2, 0.3, 1.5]]:
+        values = []
+        for centre in centres:
+            values.append(rng.normal(centre, 0.35, 60))
+        points = np.concatenate(values).reshape(-1, 1)
+        fit = mixture.fit_mixture(points, len(centres), 5, 1)
+        by_code = classes.width_boundaries(fit, scaling)
+        by_check = checks.boundaries_recount(plain_numbers(fit), scaling)
+        assert len(by_check) == len(by_code) >= 1
+        for one, other in zip(by_check, by_code):
+            assert abs(one - other) <= 0.0005
+    assert checks.written_boundaries("0.385; 0.512") == [0.385, 0.512]
+    assert checks.written_boundaries(np.nan) == []
+
+
+def made_up_round(tmp_path, monkeypatch):
+    """Two made-up sessions written as unit, feature and firing tables: both analyse PFC, only
+    the second analyses OFC, and neither analyses the white matter. One main unit has no lower
+    bound of its contamination. Returns the sessions."""
+    made_up = {
+        "first": {"probes": {"PFC": ["PFC"], "HPC": ["CA3"]}},
+        "second": {"probes": {"PFC": ["PFC", "OFC"], "HPC": ["CA3"]}},
+    }
+    for module in [classes, checks]:
+        monkeypatch.setattr(module, "SESSIONS", made_up)
+        monkeypatch.setattr(module, "OUTPUT_DIR", tmp_path)
+    rng = np.random.default_rng(8)
+    for session in made_up:
+        probes = ["PFC"] * 12 + ["HPC"] * 8
+        # the last three: units labelled PFC on the HPC probe, where no session analyses PFC
+        areas = ["PFC"] * 6 + ["OFC"] * 4 + ["WM"] * 2 + ["CA3"] * 5 + ["PFC"] * 3
+        count = len(probes)
+        lower = rng.uniform(0.0, 0.4, count)
+        lower[1] = np.nan
+        units = pd.DataFrame({
+            "session": session, "probe": probes, "unit_id": np.arange(count), "phy_cluster_id": np.arange(count) + 100,
+            "area": areas, "main_analysis": rng.random(count) < 0.8, "main_analysis_strict": rng.random(count) < 0.5,
+            "main_analysis_snr_only": rng.random(count) < 0.7, "rp_contamination_lower": lower,
+            "near_wm_limit": rng.random(count) < 0.2,
+        })
+        units.loc[1, "main_analysis"] = True
+        features = units[["session", "probe", "unit_id", "phy_cluster_id", "area"]].copy()
+        features["bombcell_non_somatic"] = rng.random(count) < 0.2
+        features["trough_to_peak_ms"] = rng.uniform(0.2, 0.9, count)
+        firing = units[["session", "probe", "unit_id"]].copy()
+        firing["rate_hz"] = rng.uniform(0.5, 20, count)
+        units.to_csv(tmp_path / f"good_cells_{session}.csv", index=False)
+        features.to_csv(tmp_path / f"features_{session}.csv", index=False)
+        firing.to_csv(tmp_path / f"firing_{session}.csv", index=False)
+    return list(made_up)
+
+
+def test_fit_members_and_versions_agree(tmp_path, monkeypatch):
+    """The units of each fit and of each reporting version are the same in the checks' tables as
+    in the scripts': a unit is in an area's fit only if its own session analyses that area on its
+    probe, and a main unit without a lower bound stays in "main without likely contaminated"."""
+    sessions = made_up_round(tmp_path, monkeypatch)
+    table = classes.load_table(sessions)
+    units, features, firing, masks = checks.load_round(sessions)
+    assert list(checks.unit_keys(table)) == list(units.index)
+    assert checks.analysed_areas(sessions) == classes.analysed_areas(sessions) == ["PFC", "CA3", "OFC"]
+    for fit in ["PFC", "CA3", "OFC", checks.ALL_AREAS_FIT]:
+        by_code = list(classes.in_fit(table, fit))
+        assert list(checks.fit_members(units, fit)) == by_code
+        assert 0 < sum(by_code) < len(table)
+    assert int(checks.fit_members(units, "OFC").sum()) == 4  # the second session's only
+    assert int(checks.fit_members(units, "PFC").sum()) == 12  # not the PFC labels on the HPC probe
+    by_report = versions(table)
+    assert list(masks) == list(by_report)
+    for version in masks:
+        assert list(masks[version]) == list(by_report[version])
+    assert bool(masks["main without likely contaminated"].iloc[1])  # the unit without a lower bound
+
+
+def test_no_claim_reason_agrees():
+    """The reason an analysis makes no claim, in the statements' own words, is the same from the
+    checks' rule as from class_statements.py: over sessions with and without enough main units,
+    reliabilities that are low, empty or missing, and fits of every size."""
+    rng = np.random.default_rng(9)
+    sessions = ["first", "second", "third"]
+    reasons = set()
+    for trial in range(300):
+        rows = []
+        tables = {}
+        for session in sessions:
+            main_units = int(rng.choice([0, 1, 2, 30]))
+            for unit in range(main_units + 3):
+                rows.append({"session": session, "area": "PFC", "analysed": True, "main_analysis": unit < main_units})
+            reliability_rows = []
+            for feature in checks.ANALYSIS_FEATURES["four_feature"]:
+                value = float(rng.choice([0.99, 0.9, 0.8, 0.79, 0.5, np.nan]))
+                if rng.random() < 0.9:
+                    reliability_rows.append({"session": session, "area": "PFC", "feature": feature, "reliability": value})
+            tables[session] = pd.DataFrame(reliability_rows, columns=["session", "area", "feature", "reliability"])
+            if rng.random() < 0.1:
+                tables[session] = None
+        units = pd.DataFrame(rows)
+        masks = {"main": units.main_analysis}
+        sizes = [int(size) for size in rng.choice([100, 217, 450], size=int(rng.integers(0, 3)), replace=False)]
+        adopted_rows = []
+        for size in sizes:
+            for truth in checks.ONE_CLASS_TRUTHS + checks.TWO_CLASS_TRUTHS:
+                finished = {"dimensions": 4, "truth": truth, "units": size, "repeats_done": 300, "repeats_planned": 300}
+                adopted_rows.append(finished)
+        adopted = pd.DataFrame(adopted_rows, columns=["dimensions", "truth", "units", "repeats_done", "repeats_planned"])
+        fit_units = int(rng.choice([40, 200, 201, 434, 435, 901]))
+        written = [pd.DataFrame(columns=["session", "area", "feature", "reliability"])]
+        for table in tables.values():
+            if table is not None:
+                written.append(table)
+        together = pd.concat(written, ignore_index=True)
+        gated_by_code = class_statements.gated_sessions(units, masks, "PFC", sessions)
+        gated_by_check = checks.gated_sessions_recount(units, masks, "PFC", sessions)
+        assert gated_by_check == gated_by_code
+        by_code = class_statements.no_claim_reason("four_feature", "PFC", fit_units, gated_by_code, together, adopted)
+        by_check = checks.no_claim_reason_recount("four_feature", "PFC", fit_units, gated_by_check, tables, adopted)
+        assert by_check == by_code
+        reasons.add(by_code.split(" of ")[0].split(" is ")[0][:14])
+    assert len(reasons) >= 4  # no reason, no reliability, a low reliability and a fit too large all occurred
+
+
+def test_detection_rates_agree():
+    """A detection rate is taken at the nearest planned size and is empty while that cell is
+    unfinished, the same from the checks' copy of the plan as from the scripts'."""
+    rng = np.random.default_rng(10)
+    filled = 0
+    for trial in range(15):
+        rows = []
+        for dimensions in [2, 4]:
+            for truth, units, repeats in class_calibration.cells(dimensions):
+                state = rng.random()
+                if state < 0.25:
+                    continue  # this cell has not been started
+                done = repeats
+                if state < 0.5:
+                    done = int(rng.integers(1, repeats))
+                rows.append({
+                    "dimensions": dimensions, "truth": truth, "units": units, "repeats_planned": repeats,
+                    "repeats_done": done, "two_classes": int(rng.integers(0, done + 1)),
+                    "more_than_two": int(rng.integers(0, done + 1)),
+                })
+        adopted = pd.DataFrame(rows)
+        for dimensions in [2, 4]:
+            for units in [20, 51, 75, 76, 100, 158, 159, 217, 333, 334, 450, 2000]:
+                by_code = class_statements.detection_rates(adopted, dimensions, units)
+                for column, (truth, counted) in checks.DETECTION_TRUTHS.items():
+                    by_check = checks.detection_rate(adopted, dimensions, truth, counted, units)
+                    assert checks.same_number(by_check, by_code[column], 1e-12)
+                    if not np.isnan(by_check):
+                        filled += 1
+    assert filled > 250
+
+
+def test_the_calibration_plan_agrees():
+    """The checks' copy of rule 11's tables lists the same cells, with the same repeats, as
+    class_calibration.py, and gives each truth the same sizes."""
+    for dimensions in [2, 4, 9]:
+        by_code = class_calibration.cells(dimensions)
+        by_check = checks.planned_cells(dimensions)
+        assert sorted(by_check) == sorted(by_code)
+        assert len(set(by_check)) == len(by_check)
+        for truth in set(truth for truth, units, repeats in by_code):
+            sizes = sorted(units for listed, units, repeats in by_check if listed == truth)
+            assert sizes == class_calibration.planned_sizes(truth, dimensions)
+
+
+def test_calibration_recounts_agree():
+    """The exact interval of a share, the valley ratio of each truth's own density, and the
+    readings counted in a cell's rows are the same from the checks as from class_calibration.py."""
+    for count, total in [(0, 300), (1, 300), (21, 300), (150, 300), (299, 300), (300, 300), (7, 20)]:
+        by_code = class_calibration.exact_interval(count, total)
+        by_check = checks.exact_interval_recount(count, total)
+        assert abs(by_check[0] - by_code[0]) <= 1e-12 and abs(by_check[1] - by_code[1]) <= 1e-12
+    for truth in list(class_calibration.TRUTHS) + [class_calibration.FOUR_CLASS]:
+        for dimensions in [2, 4]:
+            by_code = class_calibration.true_valley_ratio(truth, dimensions)
+            assert checks.same_number(checks.true_valley_recount(truth, dimensions), by_code, 1e-9)
+    assert np.isnan(checks.true_valley_recount("one_skewed", 2))
+    assert checks.true_valley_recount("two_at_2.0", 2) == 1.0  # two round classes 2 SD apart have no valley
+    rng = np.random.default_rng(11)
+    rows = pd.DataFrame({
+        "two_eligible": True, "three_eligible": rng.random(400) < 0.7,
+        "bic_classes": rng.integers(1, 5, 400), "icl_classes": rng.integers(1, 5, 400),
+        "p_one_two": rng.choice([0.01, 0.03, 0.06, 0.5], 400), "p_two_three": rng.choice([0.01, 0.03, 0.2, np.nan], 400),
+        "two_valley": rng.choice([0.3, 0.85, 0.95, 1.0], 400), "two_share": rng.choice([0.7, 0.8, 1.0, np.nan], 400),
+        "two_overlap": rng.choice([0.7, 0.75, 1.0, np.nan], 400), "many_valley": rng.choice([0.3, 0.85, 1.0, np.nan], 400),
+        "many_share": rng.choice([0.7, 0.9, np.nan], 400), "many_overlap": rng.choice([0.7, 0.9, np.nan], 400),
+    })
+    counted = set()
+    for level, valley_limit in checks.SETTINGS:
+        by_check = checks.count_readings(rows, level, valley_limit)
+        assert by_check == class_calibration.reading_counts(rows, level, valley_limit)
+        counted.add(by_check)
+    assert len(counted) > 1  # the settings differ on these rows
+
+
+def test_interval_brackets_hold():
+    """The interval that class_outside.py writes for an AUC, from 2,000 resamples under any seed,
+    lies within the checks' brackets; an interval with an end moved by a fifth of its width does
+    not. Two groups that do not overlap give the interval 1 to 1 and brackets of no width."""
+    rng = np.random.default_rng(12)
+    drawn = {}  # the checks' own resamples, shared between the calls
+    groups = [
+        (rng.normal(0.4, 1.0, 21), rng.normal(0.0, 1.0, 30)),
+        (np.round(rng.normal(1.2, 1.0, 9) * 2) / 2, np.round(rng.normal(0.0, 1.0, 12) * 2) / 2),  # small, with ties
+        (rng.exponential(1.0, 60), rng.exponential(1.3, 45)),
+    ]
+    for first, second in groups:
+        low_from, low_to, high_from, high_to = checks.interval_brackets(first, second, drawn)
+        assert low_from <= low_to <= high_from <= high_to
+        for seed in range(4):
+            low, high = class_outside.auc_interval(first, second, seed)
+            assert low_from - 1e-9 <= low <= low_to + 1e-9
+            assert high_from - 1e-9 <= high <= high_to + 1e-9
+            row = {"auc_low": low, "auc_high": high}
+            assert not checks.interval_problem(row, first, second, drawn)
+        width = high - low
+        assert checks.interval_problem({"auc_low": low + 0.2 * width, "auc_high": high}, first, second, drawn)
+        assert checks.interval_problem({"auc_low": low, "auc_high": high - 0.2 * width}, first, second, drawn)
+        assert checks.interval_problem({"auc_low": np.nan, "auc_high": high}, first, second, drawn)
+    apart = (np.array([5.0, 6.0, 7.0]), np.array([1.0, 2.0, 3.0, 4.0]))
+    assert checks.interval_brackets(apart[0], apart[1], drawn) == (1.0, 1.0, 1.0, 1.0)
+    assert not checks.interval_problem({"auc_low": 1.0, "auc_high": 1.0}, apart[0], apart[1], drawn)
+    assert checks.interval_problem({"auc_low": 0.98, "auc_high": 1.0}, apart[0], apart[1], drawn)
+    empty = np.array([])
+    assert not checks.interval_problem({"auc_low": np.nan, "auc_high": np.nan}, empty, groups[0][1], drawn)
+    assert checks.interval_problem({"auc_low": 0.2, "auc_high": 0.8}, empty, groups[0][1], drawn)
+
+
+def three_group_table():
+    """The made-up table with a third group between the narrow and the broad one: 18 of its 36
+    broad units are moved halfway towards the narrow group in every feature. Its 60 units allow up
+    to three classes with two features."""
+    table = made_up_table(4, 24, 36)
+    middle = np.arange(24, 42)
+    for feature in NARROW:
+        halfway = np.sqrt(NARROW[feature] * BROAD[feature])
+        table.loc[middle, feature] = table.loc[middle, feature] * halfway / BROAD[feature]
+    return table
+
+
+def test_statement_numbers_follow_the_rule(monkeypatch):
+    """The numbers that class_statements.py writes for a version are those the checks expect to be
+    there, with the valleys and the names of the extra classes that the checks recount: for one
+    group, two groups and three groups of made-up units."""
+    monkeypatch.setattr(class_statements, "TEST_REPEATS", 19)  # quick readings: the same numbers are written
+    monkeypatch.setattr(class_statements, "SUBSETS", 10)
+    monkeypatch.setattr(checks, "TEST_DATA_SETS", 19)
+    monkeypatch.setattr(checks, "STABILITY_SUBSETS", 10)
+    seen = []
+    for table in [made_up_table(1, 0, 40), made_up_table(1, 20, 30), three_group_table()]:
+        masks = versions(table)
+        scaling = classes.fit_scaling(table, masks["main"])
+        inputs = classes.version_inputs(table, masks, "two_feature", "PFC", scaling, ["PFC", classes.ALL_AREAS])
+        rows, fitted = classes.fit_versions("two_feature", "PFC", inputs, False)
+        entry = json.loads(json.dumps(classes.saved_version(fitted["main"])))
+        written = class_statements.read_version(fitted["main"], 0.05, 1.0)
+        row = SimpleNamespace(**written)
+        width = fitted["main"]["units"].trough_to_peak_ms.to_numpy(dtype=float)
+        assert checks.statement_number_problems(row, entry, fitted["main"]["points"], width) == []
+        seen.append((written["bic_classes"], written["extra_classes"]))
+        # the same row with one number changed is not what the rule writes
+        for column, value in [("two_valley", written["two_valley"] * 0.5 + 0.01), ("drawn_one_two", 18), ("subsets", 20)]:
+            changed = dict(written)
+            changed[column] = value
+            problems = checks.statement_number_problems(SimpleNamespace(**changed), entry, fitted["main"]["points"], width)
+            assert len(problems) == 1
+    assert [bic_classes for bic_classes, names in seen] == [1, 2, 3]
+    assert seen[2][1] == "class 2: intermediate-width"
+
+
+def test_replication_recounts_agree():
+    """The checks' own formulas for the test of a new session against those of replication.py:
+    Fisher's exact test, the chi-square statistic, the unmatched test, the text of the class
+    counts and the verdict."""
+    rng = np.random.default_rng(13)
+    for trial in range(300):
+        table = rng.integers(0, 25, size=(2, 2))
+        if table.sum(axis=0).min() == 0 or table.sum(axis=1).min() == 0:
+            continue
+        by_code = stats.fisher_exact(table).pvalue
+        assert abs(checks.fisher_two_sided(table) - by_code) <= 1e-9 * max(1.0, by_code)
+    for trial in range(200):
+        table = rng.integers(1, 30, size=(2, int(rng.integers(3, 6))))
+        by_code = stats.chi2_contingency(table, correction=False).statistic
+        assert abs(checks.chi_square(table) - by_code) <= 1e-9 * max(1.0, by_code)
+    for trial in range(300):
+        model_units = int(rng.integers(19, 400))
+        rank = int(np.ceil(0.95 * (model_units + 1)))
+        new_units = int(rng.integers(10, 150))
+        unmatched = int(rng.integers(0, new_units + 1))
+        by_code = replication.unmatched_p(unmatched, new_units, model_units, rank)
+        by_check = checks.unmatched_p_recount(unmatched, new_units, model_units, rank)
+        assert abs(by_check - by_code) <= 1e-9 + 1e-7 * by_code
+    labels = rng.integers(1, 4, 80)
+    by_code = replication.shares_text(replication.class_counts(labels, 3))
+    assert checks.class_counts_text(labels, 3) == by_code
+    for frozen_reading in ["two classes", "no classes shown", "no claim", "two components, not shown to be separate classes"]:
+        for new_reading in ["two classes", "no classes shown", "two components, not shown to be separate classes"]:
+            for rand_index in [0.5, 0.79, 0.8, 1.0]:
+                by_code = replication.verdict(frozen_reading, new_reading, rand_index)
+                assert checks.replication_verdict(frozen_reading, new_reading, rand_index) == by_code
+
+
+def test_share_p_recount_agrees(monkeypatch):
+    """The p of class shares: Fisher's test for two classes; for three, the checks' own shuffles
+    against those of replication.py, within the tolerance the check allows."""
+    monkeypatch.setattr(replication, "SHARE_SHUFFLES", 999)  # fewer shuffles on both sides: the same comparison, sooner
+    monkeypatch.setattr(checks, "REPLICATION_SHUFFLES", 999)
+    rng = np.random.default_rng(14)
+    earlier = rng.integers(1, 3, 60)
+    new = rng.integers(1, 3, 40)
+    p, tolerance = checks.shares_p_recount(earlier, new, 2)
+    assert tolerance == 0.0
+    assert abs(p - replication.class_shares_p(earlier, new, 2, 0)) <= 1e-9
+    for shift in [0.0, 0.25]:  # the same shares, and a class that is more common among the new units
+        earlier = rng.choice([1, 2, 3], 120, p=[0.3, 0.3, 0.4])
+        new = rng.choice([1, 2, 3], 70, p=[0.3 + shift, 0.3 - shift, 0.4])
+        p, tolerance = checks.shares_p_recount(earlier, new, 3)
+        for seed in range(3):
+            assert abs(p - replication.class_shares_p(earlier, new, 3, seed)) <= tolerance
+    assert np.isnan(checks.shares_p_recount(earlier, new, 1)[0])
+
+
+def test_gain_recount_agrees():
+    """The held-out gain: the checks' mean and share of the largest units equal those of
+    replication.py, whose interval ends lie within the checks' brackets and whose p within the
+    tolerance, under any seed; an end moved by a fifth of the interval's width does not."""
+    rng = np.random.default_rng(15)
+    shapes = [
+        (np.vstack([rng.normal(0.0, 1.0, (30, 2)), rng.normal([4.0, 0.0], 1.0, (40, 2))]), 2),  # two groups: a clear gain
+        (rng.normal(0.0, 1.0, (65, 2)), 2),  # one group: a gain near zero
+    ]
+    for points, classes_fitted in shapes:
+        larger = classes.plain(mixture.fit_mixture(points, classes_fitted, 5, 1))
+        smaller = classes.plain(mixture.fit_mixture(points, 1, 5, 1))
+        new_points = points + rng.normal(0.0, 0.3, points.shape)
+        recount = checks.gain_recount(smaller, larger, new_points)
+        for seed in range(3):
+            by_code = replication.held_out_gain(classes.from_plain(smaller), classes.from_plain(larger), new_points, seed)
+            assert abs(recount["gain"] - by_code["gain"]) <= 1e-9
+            assert checks.same_number(recount["share_of_largest"], by_code["share_of_largest"], 1e-9)
+            assert recount["low_from"] <= by_code["low"] <= recount["low_to"]
+            assert recount["high_from"] <= by_code["high"] <= recount["high_to"]
+            assert abs(recount["p"] - by_code["p"]) <= recount["p_tolerance"]
+        width = by_code["high"] - by_code["low"]
+        assert not recount["low_from"] <= by_code["low"] + 0.2 * width <= recount["low_to"]
+        assert not recount["high_from"] <= by_code["high"] - 0.2 * width <= recount["high_to"]
+    assert checks.percentile_bracket(0.025, 9999) == pytest.approx((0.0112, 0.0409), abs=0.0005)

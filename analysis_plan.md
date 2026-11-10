@@ -167,13 +167,17 @@ Rules:
     | third class, 10% | 0.315 at 0, 0.10 at 4, 0.585 at 8 | (detection of "more than two classes") |
     | four classes as read from Fig. 1C of Trainito et al. 2019 (two features only), drawn in ms and passed through rule 3 with their own means and SDs | weights 0.078, 0.108, 0.123, 0.691; centres (0.18, 0.05), (0.27, 0.08), (0.39, 0.17), (0.63, 0.21) ms; SDs (0.02, 0.01), (0.025, 0.015), (0.035, 0.03), (0.085, 0.035) ms; correlations 0.4, 0, 0.5, 0.45 | (not a gate: figure-read values from another recording chain) |
 
-    | Features | Gating sizes (300 repeats of the first two rows) | Other sizes (100 repeats) | When |
+    | Features | Gating sizes (300 repeats of the first two rows) | Other sizes (100 repeats) | Gating sizes finished |
     |---|---|---|---|
     | 2 | 51, 100 | 217, 450; the third-class and four-class truths also at 900 (50 repeats); the four-class truth at 2,207 (20 repeats) | before the first fit |
     | 4 | 100, 217 | 450 | before the first fit |
     | 9 | 350, 500 | 900 | before the nine-feature analysis starts |
 
     - A gating cell (one truth at one size) passes with 21 or fewer false calls of 300.
+    - Only the gating cells must have finished before the first fit: they alone decide the
+      setting. The other cells change no rule and may finish later. Until a cell has finished,
+      the detection rate that rule 10 takes from it stays empty and its size does not count as
+      calibrated. A round frozen before then keeps the empty rate.
     - Settings are tried in this order, as (test level, valley limit): (0.05, 1.0), (0.05, 0.9),
       (0.05, 0.8), (0.02, 0.8), (0.01, 0.8). For each number of features, the first setting under
       which every gating cell passes is adopted for both tests and recorded here with each cell's
@@ -184,8 +188,9 @@ Rules:
       size is the largest at which every truth without an extra class has finished its repeats.
       The fit of all areas makes no statement and does not wait.
     - No analysis with statements is fitted to recorded units while its number of features has no
-      adopted setting. Until then its rows in the table of fits read "waiting", in the fit of all
-      areas too; the other analyses and the side check go on.
+      adopted setting. Until then the rows of its fits that could otherwise be made read
+      "waiting", in the fit of all areas too. The other analyses go on, and so does the side
+      check once some number of features has an adopted setting: before that no class is fitted.
     - The table of results also gives, for each truth, the valley ratio of the true density
       (truths without a valley are not separate classes under these rules at any size), and for
       each third-class truth the smallest size with 80% detection.

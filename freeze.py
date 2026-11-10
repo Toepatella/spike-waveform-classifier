@@ -2,18 +2,33 @@
 and its statements table from outputs/ to models/, and print the SHA-256 of each for
 analysis_plan.md. A round is frozen once: a file already in models/ is not replaced."""
 
+import json
 import shutil
 
 import pandas as pd
 
 from class_calibration import file_hash
+from classes import ALL_AREAS, STATEMENT_ANALYSES
 from load_data import OUTPUT_DIR, PROJECT_DIR
 from sessions import dataset_name, sessions_from_command_line
 
 
+def fits_with_statements(model):
+    """The (analysis, fit) pairs of a model file that get statements: each area's fit of every
+    analysis with statements."""
+    pairs = []
+    for analysis in STATEMENT_ANALYSES:
+        for fit in model["fits"][analysis]:
+            if fit != ALL_AREAS:
+                pairs.append((analysis, fit))
+    return pairs
+
+
 def main(sessions):
     """Copy the round's model and statements table to models/ and print their SHA-256. A round
-    whose statements table holds a reading that failed ("error") is not frozen."""
+    is not frozen if its statements table holds a reading that failed ("error"), if the
+    statements were last written under another name (<name>.unsaved.csv), or if the table does
+    not hold the statements of exactly the model's fits."""
     name = dataset_name(sessions)
     file_names = [f"class_model_{name}.json", f"class_statements_{name}.csv"]
     models = PROJECT_DIR / "models"
@@ -26,6 +41,13 @@ def main(sessions):
     statements = pd.read_csv(OUTPUT_DIR / f"class_statements_{name}.csv")
     if (statements.reading_1 == "error").any():
         raise SystemExit("A reading in the statements table failed: run class_statements.py again before freezing")
+    unsaved = OUTPUT_DIR / f"class_statements_{name}.unsaved.csv"
+    if unsaved.exists():
+        raise SystemExit(f"outputs/{unsaved.name} exists: the statements were last written under that name, not as the table to freeze")
+    with open(OUTPUT_DIR / f"class_model_{name}.json", encoding="utf-8") as f:
+        model = json.load(f)
+    if sorted(set(zip(statements.analysis, statements.fit))) != sorted(fits_with_statements(model)):
+        raise SystemExit("The statements table does not hold the fits of the model file: run class_statements.py again before freezing")
     for file_name in file_names:
         shutil.copyfile(OUTPUT_DIR / file_name, models / file_name)
         print(f"models/{file_name}: SHA-256 {file_hash('models/' + file_name)}")

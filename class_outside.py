@@ -288,10 +288,13 @@ def broadest_rows(base, classes_by_fit, seed):
             "fit": f"{first_fit} against {second_fit}", "variable": variable, "kind": "broadest classes, descriptive",
             "group_1": f"broadest class of {first_fit}", "group_2": f"broadest class of {second_fit}",
             "units_1": len(groups[0]), "units_2": len(groups[1]),
-            "median_1": float(np.median(groups[0])), "median_2": float(np.median(groups[1])),
-            "auc": auc(groups[0], groups[1]),
+            "median_1": np.nan, "median_2": np.nan, "auc": np.nan, "auc_low": np.nan, "auc_high": np.nan,
         })
-        row["auc_low"], row["auc_high"] = auc_interval(groups[0], groups[1], seed + place)
+        if len(groups[0]) > 0 and len(groups[1]) > 0:  # the numbers stay empty if a class has no value
+            row["median_1"] = float(np.median(groups[0]))
+            row["median_2"] = float(np.median(groups[1]))
+            row["auc"] = auc(groups[0], groups[1])
+            row["auc_low"], row["auc_high"] = auc_interval(groups[0], groups[1], seed + place)
         row["direction"] = ""  # no direction was stated for this comparison
         row["met"] = ""
         rows.append(row)
@@ -348,7 +351,7 @@ def outside_tables(table, masks, model, areas, fits_listed):
             fitted_by_fit[fit] = {}
             if fit in model["fits"][analysis]:
                 inputs = classes.version_inputs(table, masks, analysis, fit, model["scaling"], fits_listed)
-                fitted_by_fit[fit] = classes.load_fitted(model["fits"][analysis][fit], inputs)
+                fitted_by_fit[fit] = classes.load_fitted(analysis, model["fits"][analysis][fit], inputs)
         for version in masks:
             version_rows = []
             classes_by_fit = {}

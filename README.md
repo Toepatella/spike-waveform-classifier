@@ -19,7 +19,8 @@ steps before it, and also runs on its own with the same argument:
 waveforms, spike trains and units; they need no recordings and take a few minutes.
 `uv run checks.py <session>` checks a session's outputs against reference copies and independent
 recounts, printing PASS, FAIL or SKIP for each check; with the first and the last session of a
-run it checks each of those sessions and the class tables fitted to them together. Rules fixed
+run it checks each session of the run, the class tables fitted to them together, and each
+session's test against the round before it. Rules fixed
 before later analyses are in `analysis_plan.md`.
 
 `outputs/` is not tracked by git, and the scripts recreate everything in it. `reference/` (also
@@ -176,11 +177,16 @@ not run them. Each takes one session, or the first and the last of a run of sess
 5. `uv run class_outside.py <sessions>`: how the classes differ in things that did not form them.
 6. `uv run replication.py <new session>`: a new session against the model frozen before it.
 
-Only step 3 fits classes to the units; steps 4 and 5 read every version's classes from the model
-file that step 3 writes. Steps 2, 4 and 6 run several processes at once and take hours. The fits
-are small, so each process uses one thread; the number of threads changes the time and not the
-numbers. If step 4 or 6 cannot replace a table (it is open in another program, say), the table is
-written beside it as `<name>.unsaved.csv` and the run ends with an error.
+Step 3 makes the fits that give the units their classes and saves them in the model file; steps
+4 and 5 read every version's classes from that file. The tests behind a statement (step 4) fit
+the same mixtures again from the same seeds, and a reading whose fits choose another number of
+classes than the model file fails. Step 6 fits the new session alone. Steps 2, 4 and 6 run
+several processes at once and take hours. The fits are small, so each process uses one thread;
+the number of threads changes the time and not the numbers. If step 4 or 6 cannot replace a table
+(it is open in another program, say), the table is written beside it as `<name>.unsaved.csv` and
+the run ends with an error; `freeze.py` then refuses the round until that file is renamed or
+removed. An interrupt of step 4 or 6 lets the readings that have started finish and writes no
+table.
 
 ### Analyses, fits and versions
 
@@ -206,8 +212,10 @@ written beside it as `<name>.unsaved.csv` and the run ends with an error.
   analysis is not fitted there and its row reads `stopped: units lack a feature`, whether or not
   two classes would be eligible.
 - An analysis with statements is fitted only once the calibration has adopted a setting for its
-  number of features. Until then its rows read `waiting: no calibration setting`; the other
-  analyses and the side check go on.
+  number of features. Until then the rows of its fits that could otherwise be made read `waiting:
+  no calibration setting` (a fit that is stopped or not yet estimable keeps that status); the
+  other analyses go on. No class is fitted, the side check included, before some number of
+  features has an adopted setting.
 - `classes.py` prints the fits that did not converge within 1,000 iterations, if any; the fits
   table has the mark (`converged`).
 - *BIC* scores a fit by its likelihood with a penalty per parameter; lower is better. The number
@@ -218,7 +226,9 @@ written beside it as `<name>.unsaved.csv` and the run ends with an error.
   summary and the outside checks use the number of classes chosen by BIC; whether those are
   shown to be separate classes is what the statements say.
 - The *versions* are the six of the narrow-share report. The strict and SNR-only versions decide
-  their own eligible numbers of classes; the other three use the main version's.
+  their own eligible numbers of classes; the other three use the main version's. One of those
+  three left with fewer units than the largest of these numbers is not fitted and reads `not yet
+  estimable`.
 
 ### Statements
 
@@ -286,12 +296,33 @@ feature, the trough-to-peak histogram by class, BIC and ICL, and each class's me
 no fit uses them) and `class_outside_<name>.png` (LvR against rate by class).
 
 `checks.py` recounts these tables from the unit, feature and firing tables and the saved model,
-with its own code and its own copies of the rules' numbers: which fits and rows there must be,
-the eligible and chosen numbers of classes, every saved mixture's likelihood, each unit's class,
-the summary, each statement from its numbers, the detection rates, the outside checks of the main
-version (AUCs pair by pair, the footprint from the stored templates) and the calibration's false
-calls. It cannot recount the outside checks of the other five versions, whose classes are not
-saved: for those it checks which rows there are, the stated directions and the Holm correction.
+with its own code and its own copies of the rules' numbers:
+
+- which fits, versions and rows there must be, why a version was not fitted, and that every fit
+  converged;
+- the eligible and chosen numbers of classes;
+- for every version: each saved mixture's likelihood, ICL and smallest class, each unit's class,
+  the class shares and the agreement with the main version;
+- the summary and the side check's boundary;
+- the unmatched threshold, by fitting its ten folds again;
+- each statement: its readings from its numbers, the valley ratios and the names of extra classes
+  from the saved mixtures, that the tests drew 999 data sets and the stability 200 subsets, the
+  reason of a `no claim`, the fragile marks and the detection rates;
+- the outside checks of all six versions (AUCs pair by pair, the tests, the Holm correction, the
+  footprint from the stored templates);
+- the calibration: every cell's counts, false calls and interval under the adopted setting;
+- a new session's test: the class counts, the p of the shares, the unmatched units and their p,
+  the held-out gains and the verdict;
+- a frozen round: the SHA-256 of both frozen files, and that they equal the files in `outputs/`.
+
+It cannot recount what needs the simulations or the classifier run again: the p-values, gains and
+stability numbers of the statements (it checks that they are there, lie on the grid of 999 data
+sets or 200 subsets, and give the readings), a new session's own readings and Rand index, and the
+classifier's accuracy and p. An interval from resampling (of an AUC, of a held-out gain) and a p
+from shuffles are compared with the check's own resamples, within the range in which two such
+estimates differ. An empty detection rate is accepted: its calibration cell was unfinished when
+the statements were written. The facts of the chain table come from the recording files and are
+not recounted.
 
 ### Outside checks
 
@@ -314,8 +345,9 @@ A session is opened only after the round before it is frozen: `uv run freeze.py 
 copies `class_model_<name>.json` and `class_statements_<name>.csv` to `models/` (tracked by git;
 they hold no recordings) and prints the SHA-256 of each, which is written in `analysis_plan.md`.
 `replication.py` then tests the new session before it is fitted together with the earlier ones;
-`classes.py` fits a run of several sessions only when every session after its first has its
-replication table.
+`classes.py` fits a run of several sessions only when every session after its first has been
+tested: it has its replication table, no fit of it reads `error` there, and its chain table
+holds no blocking difference.
 
 - `class_replication_chain_<session>.csv`: every recorded difference in processing from the
   reference session. A blocking difference (sampling rate, a filtering or re-referencing step,

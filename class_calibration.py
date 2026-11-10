@@ -294,7 +294,7 @@ def run_cells(dimensions, processes):
                 left_out += 1
                 print(f"NOT SAVED {started[task]}: {error!r}", flush=True)
     finally:
-        pool.shutdown(cancel_futures=True)  # after an interrupt, the repeats not yet started are dropped
+        pool.shutdown(cancel_futures=True)  # after an interrupt: drops the repeats that no process has taken yet
     print(f"{dimensions} features: finished, {left_out} repeats left out", flush=True)
 
 

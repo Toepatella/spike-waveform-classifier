@@ -188,6 +188,15 @@ def test_broadest_rows():
     assert rows[0]["auc"] == 1.0  # 30, 40, 50 against 7, 8
     assert rows[1]["auc"] == 0.0  # LvR 0.5, 0.6, 0.7 against 1.2, 1.3
     assert "p" not in rows[0]
+    # a broadest class without any LvR: its row keeps the units and holds no number
+    no_lvr = second.copy()
+    no_lvr.loc[2:, "lvr"] = np.nan
+    classes_by_fit["PFC"] = (no_lvr, np.array([0, 0, 1, 1]))
+    rows = class_outside.broadest_rows({"analysis": "two_feature", "version": "main"}, classes_by_fit, 0)
+    assert rows[0]["auc"] == 1.0
+    assert (rows[1]["units_1"], rows[1]["units_2"]) == (3, 0)
+    for entry in ["median_1", "median_2", "auc", "auc_low", "auc_high"]:
+        assert np.isnan(rows[1][entry])
     classes_by_fit["PFC"] = (second, np.array([0, 0, 0, 0]))
     assert class_outside.broadest_rows({"analysis": "two_feature", "version": "main"}, classes_by_fit, 0) == []
 
