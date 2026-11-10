@@ -63,7 +63,10 @@ Rules:
    areas together is descriptive only (the number of classes by BIC and ICL, the class-by-area
    table, figures; no tests and no statement), because area is confounded with probe. A unit
    missing a feature of a set is left out of that set's fits and counted; an analysis stops in a
-   fit where that is more than 5% of the fit's main units, and goes on in the other fits.
+   fit where that is more than 5% of the fit's main units, and goes on in the other fits. The
+   stop comes before rule 5: such a fit is stopped whether or not two classes would be eligible.
+   A unit belongs to an area's fit, and to the fit of all areas, only where its own session
+   analyses that area.
 2. **Three analyses, declared in advance, each fitted in its own features, and one side check.**
    - Two features: `trough_to_peak_ms`, `peak_decay_ms`.
    - Four features: `trough_to_peak_ms`, `half_width_ms`, `peak_trough_ratio`, `recovery_slope`.
@@ -135,7 +138,9 @@ Rules:
       additional narrow-side (or broad-side) class", which does not support Hypothesis 1.
     - Each reading is printed with the detection rate of rule 11 at the nearest size: "two
       classes" at 3, 4 and 5 SD beside any weaker reading 1; a 20% third class at 3 SD beside any
-      weaker reading 2.
+      weaker reading 2. The nearest size is taken among the sizes of rule 11's table for that
+      truth (the smaller of two equally near), and the rate stays empty until that cell has
+      finished its repeats.
     - *Fragile*: the strict or SNR-only reading differs although the classes that reading is
       about are eligible in both versions (two classes for reading 1, three for reading 2). Where
       they are not eligible in the strict or SNR-only version, the main reading is not fragile.
@@ -179,7 +184,8 @@ Rules:
       size is the largest at which every truth without an extra class has finished its repeats.
       The fit of all areas makes no statement and does not wait.
     - No analysis with statements is fitted to recorded units while its number of features has no
-      adopted setting.
+      adopted setting. Until then its rows in the table of fits read "waiting", in the fit of all
+      areas too; the other analyses and the side check go on.
     - The table of results also gives, for each truth, the valley ratio of the true density
       (truths without a valley are not separate classes under these rules at any size), and for
       each third-class truth the smallest size with 80% detection.
@@ -222,7 +228,9 @@ Rules:
     measured on the average of the odd-numbered and of the even-numbered stored spikes, and the
     Spearman correlation r between the halves is corrected to a full template as 2r / (1 + r). If
     a feature of an analysis is below 0.8 in an area, that analysis makes no claim for that area
-    in that round. First session, PFC / CA3 / DG: trough-to-peak 1.00 / 0.98 / 0.98; half-width
+    in that round. A session with fewer than two main units in an area has no reliability there
+    (the correlation needs two) and does not gate that area. The test of a new session under
+    rule 14 is gated by that session's own values. First session, PFC / CA3 / DG: trough-to-peak 1.00 / 0.98 / 0.98; half-width
     1.00 / 1.00 / 0.99; peak/trough ratio 0.98 / 0.96 / 0.96; peak decay 0.92 / 0.88 / 0.85;
     recovery slope 0.87 / 0.92 / 0.91; falling phase 0.99 / 0.98 / 0.97; rising phase 1.00 / 0.99 /
     0.99; fall slope 0.99 / 0.99 / 0.97; rise slope 0.99 / 0.96 / 0.95. No analysis is held back.
@@ -239,9 +247,17 @@ Rules:
       only one of the two sessions has is a difference in the filter or the reference; any other
       difference in the list of steps is recorded only. The sorted files do not name the
       sorter: what is compared is the kind of saved sorting and the properties saved with it,
-      and the sorter's name and version are recorded from whoever sorted the data.
+      and the sorter's name and version are recorded from whoever sorted the data. Every stored
+      setting of the high-pass step and of the reference step is compared, and so are the order
+      of those steps and the probe's own built-in high-pass filter and reference as stored with
+      the recording: a difference in any of them is a difference in the filter or the reference.
+      A probe that the new session lacks is recorded only. A probe that only the new session has
+      cannot be compared and makes it a different chain. A session found to be a different chain
+      is marked as such in `sessions.py` and left out of every later round.
     - Transfer, in each area with at least 10 main units, for each analysis that had started: the
-      frozen model labels the new units. Class shares are compared with the earlier sessions'
+      frozen model labels the new units. An analysis is not tested in an area where more than 5%
+      of the new session's main units lack one of its features (rule 1), and makes no claim
+      where rule 13 or rule 11 excludes the new session's units. Class shares are compared with the earlier sessions'
       (Fisher's exact test for two classes; for more, the chi-square statistic of the
       sessions-by-classes table against 9,999 seeded shuffles of which units are new). A unit is
       *unmatched* if its distance to the nearest class is above the threshold: the k-th smallest
@@ -269,6 +285,7 @@ Rules:
       "sessions differ" and the next round's model is not named the reference without a dated
       decision.
     - The next round fits all sessions together by the same rules, with a class-by-session table.
+      It is fitted only when every session after its first has been tested in this way.
       Analyses that have become eligible start there. From three sessions on, each analysis is
       also fitted with each session left out in turn, and the left-out session's transferred
       labels are compared with its own fit (adjusted Rand index).

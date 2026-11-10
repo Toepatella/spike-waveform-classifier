@@ -16,7 +16,7 @@ steps before it, and also runs on its own with the same argument:
 6. `uv run report.py <session>`: Task 2. Narrow shares per area for every version, saved as `outputs/narrow_shares_<session>.csv`.
 
 `uv run pytest` runs the tests of the measurement and class code in `tests/` on synthetic
-waveforms, spike trains and units; they need no recordings and take about two minutes.
+waveforms, spike trains and units; they need no recordings and take a few minutes.
 `uv run checks.py <session>` checks a session's outputs against reference copies and independent
 recounts, printing PASS, FAIL or SKIP for each check; with the first and the last session of a
 run it checks each of those sessions and the class tables fitted to them together. Rules fixed
@@ -176,8 +176,11 @@ not run them. Each takes one session, or the first and the last of a run of sess
 5. `uv run class_outside.py <sessions>`: how the classes differ in things that did not form them.
 6. `uv run replication.py <new session>`: a new session against the model frozen before it.
 
-Steps 2, 4 and 6 run several processes at once and take hours. The fits are small, so each
-process uses one thread; the number of threads changes the time and not the numbers.
+Only step 3 fits classes to the units; steps 4 and 5 read every version's classes from the model
+file that step 3 writes. Steps 2, 4 and 6 run several processes at once and take hours. The fits
+are small, so each process uses one thread; the number of threads changes the time and not the
+numbers. If step 4 or 6 cannot replace a table (it is open in another program, say), the table is
+written beside it as `<name>.unsaved.csv` and the run ends with an error.
 
 ### Analyses, fits and versions
 
@@ -193,15 +196,20 @@ process uses one thread; the number of threads changes the time and not the numb
   `sessions.py`). The constants stay fixed when sessions are added: once the reference session's
   round is frozen they are read from its frozen model.
 - A *fit* is one analysis in one area. The fit named `all_areas` holds every analysed area and is
-  descriptive only, because area and probe cannot be told apart.
+  descriptive only, because area and probe cannot be told apart. A unit is in an area's fit only
+  where its own session analyses that area (the areas listed for its probe in `sessions.py`).
 - The model is a Gaussian mixture in which each class has its own centre and its own spread in
   every direction (a full covariance). A number of classes from 1 to 5 is *eligible* when the units
   number at least 3 per free parameter. An analysis starts in an area once two classes are
   eligible there; before that its row reads `not yet estimable`. A unit that lacks a feature of an
   analysis is left out of its fits; where more than 5% of a fit's main units lack one, the
-  analysis is not fitted there and its row reads `stopped: units lack a feature`.
+  analysis is not fitted there and its row reads `stopped: units lack a feature`, whether or not
+  two classes would be eligible.
 - An analysis with statements is fitted only once the calibration has adopted a setting for its
-  number of features.
+  number of features. Until then its rows read `waiting: no calibration setting`; the other
+  analyses and the side check go on.
+- `classes.py` prints the fits that did not converge within 1,000 iterations, if any; the fits
+  table has the mark (`converged`).
 - *BIC* scores a fit by its likelihood with a penalty per parameter; lower is better. The number
   of classes is the eligible one with the lowest BIC, among the fits whose smallest class has 5
   units or more. *ICL* is BIC with a further penalty for units that sit between classes.
@@ -239,8 +247,9 @@ Each analysis, area and version (main, strict, SNR-only) gets two readings.
   classes the reading is about are eligible in both versions (two classes for reading 1, three
   for reading 2).
 - Both readings are `no claim`, with the reason in `failed_condition`, where a feature of the
-  analysis has a reliability below 0.8 in that area in some session, or the fit has more than
-  twice the units of the largest size at which the calibration has run. The unit table and the
+  analysis has a reliability below 0.8 in that area in some session (a session with fewer than
+  two main units there has no reliability and is not asked), or the fit has more than twice the
+  units of the largest size at which the calibration has run. The unit table and the
   outside checks of such a fit are still written; they describe the classes BIC chose and
   support no statement. A version whose reading could not be computed reads `error`, and the run
   ends with an error.
@@ -253,7 +262,8 @@ calls. `outputs/class_calibration.csv` has one row per cell and setting: the rea
 false calls with their exact 95% interval, whether the cell passes, and whether its rows were made
 with the current `mixture.py` and `class_rules.py` (`code_matches`). A change to either file means
 the calibration is run again. The table also shows how often real classes are found: the
-statements carry those rates at the nearest simulated size (`detect_...` columns).
+statements carry those rates (`detect_...` columns), each at the size nearest to the fit's among
+the sizes the calibration runs that truth at. A rate is empty while that cell has not finished.
 
 ### Class outputs
 
@@ -263,8 +273,8 @@ statements carry those rates at the nearest simulated size (`detect_...` columns
 | `class_fits_<name>.csv` | analysis, fit, version and number of classes | units, units lacking a feature, parameters, log-likelihood, BIC, ICL, the smallest class, which number BIC chooses (`chosen`) and which ICL would (`chosen_by_icl`), and Hartigan's dip test of the version's trough-to-peak (`dip`, `dip_p`; a small p speaks against a single peak) |
 | `class_units_<name>.csv` | analysis, fit and main unit | its class, its probability of each class, its distance to each class in units of that class's spread, `uncertain` (probability of its class under 0.9) and `unmatched` (farther from every class than the threshold in the model file) |
 | `class_summary_<name>.csv` | analysis, fit and class | units, share with its 95% interval, range of trough-to-peak, medians of the features, rate and LvR, areas and sessions |
-| `class_model_<name>.json` | | the scaling constants, and per analysis and fit the mixture of every eligible number of classes, the number chosen and the unmatched threshold |
-| `class_statements_<name>.csv` | analysis, fit and tested version | the numbers behind the readings (`p_one_two`, `two_valley`, `two_share`, `two_overlap`, `p_two_three`, and `many_...` for the claim of more than two), the dip test on trough-to-peak, the two readings, the failed condition, what an extra class is called, the detection rates and the fragile marks |
+| `class_model_<name>.json` | | the scaling constants, and per analysis and fit the mixture of every eligible number of classes, the number chosen and the unmatched threshold of the main version, and the mixtures and chosen number of each other version (`other_versions`) |
+| `class_statements_<name>.csv` | analysis, fit and tested version | the numbers behind the readings (`p_one_two`, `two_valley`, `two_share`, `two_overlap`, `p_two_three`, and `many_...` for the claim of more than two), how many simulated data sets and subsets they rest on (`drawn_...`, `subsets`), the dip test on trough-to-peak, the two readings, the failed condition, what an extra class is called, the detection rates and the fragile marks |
 | `class_versions_<name>.csv` | analysis, fit and version | the classes chosen, their shares, and the adjusted Rand index against the main version (1 for the same classes, about 0 for chance agreement) |
 | `class_agreement_<name>.csv` | fit and pair of analyses | the adjusted Rand index between the two analyses' classes |
 | `class_outside_<name>.csv` | analysis, fit, version and variable | the narrowest class against the broadest: units, medians, the AUC (the chance that a unit of the first has the higher value; 0.5 is no difference) with its interval, and for rate and LvR a test across the classes |
@@ -303,13 +313,19 @@ saved: for those it checks which rows there are, the stated directions and the H
 A session is opened only after the round before it is frozen: `uv run freeze.py <sessions>`
 copies `class_model_<name>.json` and `class_statements_<name>.csv` to `models/` (tracked by git;
 they hold no recordings) and prints the SHA-256 of each, which is written in `analysis_plan.md`.
-`replication.py` then tests the new session before it is fitted together with the earlier ones:
+`replication.py` then tests the new session before it is fitted together with the earlier ones;
+`classes.py` fits a run of several sessions only when every session after its first has its
+replication table.
 
 - `class_replication_chain_<session>.csv`: every recorded difference in processing from the
-  reference session. A blocking difference (sampling rate, a filtering or re-referencing step or
-  its settings, how the waveforms were cut, what the sorted files hold) stops the run. A setting
-  that only one of the two sessions' files record also counts as a difference. The gain, the
-  probe and the number of artifact events are listed and never block.
+  reference session. A blocking difference (sampling rate, a filtering or re-referencing step,
+  its settings or the order of those steps, the probe's own built-in filter or reference, how the
+  waveforms were cut, what the sorted files hold) stops the run. A setting that only one of the
+  two sessions' files record also counts as a difference. The gain, the probe and the number of
+  artifact events are listed and never block; nor does a probe that the new session lacks. A
+  probe that only the new session has cannot be compared, and blocks. A session stopped in this
+  way gets `"different_chain": True` in its entry in `sessions.py`; it is then left out of every
+  run of sessions, and the sessions after it are tested against the rounds without it.
 - `class_replication_<session>.csv`, per analysis and area: the frozen classes' shares among the
   new units and among the earlier ones; the new units that are unmatched; the gain in log-density
   per new unit of the frozen two-class mixture over the one-class one, and of the three-class over
@@ -317,7 +333,13 @@ they hold no recordings) and prints the SHA-256 of each, which is written in `an
   readings of the new session fitted alone; and the `verdict` (`replicated`, `not replicated` or
   `nothing to replicate`). A positive gain says the frozen classes describe the new units better
   than a mixture with one class fewer; it does not show that every class is present among them,
-  which the class shares and the refit address.
+  which the class shares and the refit address. The share of the gain from the five units with
+  the largest gains is above 1 when the other units together lose.
+- An analysis is not tested in an area (`not tested: ...`) where the new session has fewer than
+  10 main units or more than 5% of them lack one of its features, and makes no claim there
+  (`no claim: ...`) where one of its features has a reliability below 0.8 in the new session. A
+  fit whose refit or classifier failed reads `error: ...`, and the run ends with an error after
+  the table is written.
 - `class_replication_<session>.png`: the new units over the frozen classes.
 
 ## Manual review

@@ -46,7 +46,8 @@ CLASS_COLOURS = ["tab:blue", "tab:orange", "tab:green", "tab:red", "tab:purple"]
 
 def load_table(sessions):
     """One row per unit of the listed sessions: the unit table, the features and the firing
-    statistics joined on session, probe and unit."""
+    statistics joined on session, probe and unit, and `analysed`: whether the unit's area is one
+    that sessions.py lists as analysed on its probe in its session."""
     tables = []
     for session in sessions:
         units = pd.read_csv(OUTPUT_DIR / f"good_cells_{session}.csv")
@@ -55,6 +56,10 @@ def load_table(sessions):
         fired = pd.read_csv(OUTPUT_DIR / f"firing_{session}.csv")
         table = units.merge(measured, on=["session", "probe", "unit_id"])
         table = table.merge(fired, on=["session", "probe", "unit_id"])
+        analysed = []
+        for probe, area in zip(table.probe, table.area):
+            analysed.append(area in SESSIONS[session]["probes"].get(probe, []))
+        table["analysed"] = analysed
         tables.append(table)
     return pd.concat(tables, ignore_index=True)
 
@@ -75,11 +80,13 @@ def fit_names(sessions):
     return analysed_areas(sessions) + [ALL_AREAS]
 
 
-def in_fit(table, fit, areas):
-    """True for each unit in the area of a fit (any analysed area for the all-areas fit)."""
+def in_fit(table, fit):
+    """True for each unit in the area of a fit (any area for the all-areas fit), where its own
+    session analyses that area. An area that only some sessions analyse is fitted to those
+    sessions' units."""
     if fit == ALL_AREAS:
-        return table.area.isin(areas)
-    return table.area == fit
+        return table.analysed
+    return table.analysed & (table.area == fit)
 
 
 def log_features(table, names):
@@ -116,19 +123,23 @@ def round_scaling(table, masks):
     if frozen.exists():
         with open(frozen, encoding="utf-8") as f:
             return json.load(f)["scaling"]
-    return fit_scaling(table, masks[MAIN] & table.area.isin(analysed_areas([REFERENCE_SESSION])))
+    return fit_scaling(table, masks[MAIN] & table.analysed)
 
 
-def require_calibration(inputs_by_fit, settings):
-    """Stop the run if an analysis that gets statements has started in a fit while the calibration
-    has adopted no setting for its number of features (rule 11). `inputs_by_fit` is
-    {(analysis, fit): the version inputs}; `settings` is {features: the adopted setting}."""
-    for (analysis, fit), inputs in inputs_by_fit.items():
-        features = len(ANALYSES[analysis])
-        if analysis in STATEMENT_ANALYSES and has_started(inputs, MAIN) and features not in settings:
-            raise SystemExit(
-                f"{analysis} can start in {fit}, but the calibration has adopted no setting for {features} features"
-            )
+def waits_for_calibration(analysis, settings):
+    """Whether an analysis is not fitted yet because it gets statements and the calibration has
+    adopted no setting for its number of features (rule 11). `settings` is {features: the adopted
+    setting}. The width side check gets no statement and never waits."""
+    return analysis in STATEMENT_ANALYSES and len(ANALYSES[analysis]) not in settings
+
+
+def require_tested(sessions):
+    """Stop the run if a session after the first of a round has no replication table: every new
+    session is tested against the round frozen before it, by replication.py, before it is pooled
+    (rule 14)."""
+    for session in sessions[1:]:
+        if not (OUTPUT_DIR / f"class_replication_{session}.csv").exists():
+            raise SystemExit(f"{session} has not been tested against the round before it: run replication.py {session} first")
 
 
 def to_points(table, analysis, scaling):
@@ -186,12 +197,13 @@ def threshold_rank(units):
 def unmatched_threshold(points, numbers, seed):
     """The distance beyond which a unit is unmatched: the k-th smallest of the model's own units'
     distances to their nearest class, each unit scored by a mixture fitted without its fold (10
-    folds, the model's number of classes). Returns a dict: threshold, units, rank (k), and the
-    same rank's distance scored in-sample, for comparison. The thresholds are None with too few
-    units for the rank."""
+    folds, the model's number of classes). Returns a dict: threshold, units, rank (k), the same
+    rank's distance scored in-sample, for comparison, and the seed. The folds are every tenth
+    unit of a seeded shuffle, and fold f is fitted with the seed + 1 + f. The thresholds are None
+    with too few units for the rank."""
     units = len(points)
     rank = threshold_rank(units)
-    result = {"threshold": None, "units": units, "rank": rank, "in_sample_threshold": None}
+    result = {"threshold": None, "units": units, "rank": rank, "in_sample_threshold": None, "seed": seed}
     if rank is None:
         return result
     classes = len(numbers["weights"])
@@ -248,6 +260,60 @@ def from_plain(saved):
     }
 
 
+def saved_version(version_fit):
+    """What the model file keeps of one fitted version: its units, its eligible numbers of
+    classes, the number chosen by BIC, and the mixture of every eligible number of classes."""
+    numbers = {}
+    for class_count, class_numbers in version_fit["fits"].items():
+        numbers[str(class_count)] = plain(class_numbers)
+    return {
+        "units": len(version_fit["points"]), "eligible": version_fit["counts"],
+        "chosen": version_fit["chosen"], "numbers": numbers,
+    }
+
+
+def saved_fit(analysis, fitted, unmatched):
+    """The model file's entry for one analysis in one fit: the analysis's features; the main
+    version's units, eligible numbers of classes, chosen number and mixtures; its unmatched
+    threshold; and the same four things of every other fitted version."""
+    saved = {"features": ANALYSES[analysis]}
+    saved.update(saved_version(fitted[MAIN]))
+    saved["unmatched"] = unmatched
+    saved["other_versions"] = {}
+    for version, version_fit in fitted.items():
+        if version != MAIN:
+            saved["other_versions"][version] = saved_version(version_fit)
+    return saved
+
+
+def load_model(name):
+    """The model file of a round, as classes.py wrote it. Stops the run if there is none."""
+    path = OUTPUT_DIR / f"class_model_{name}.json"
+    if not path.exists():
+        raise SystemExit(f"outputs/{path.name} is missing: run classes.py first")
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def load_fitted(saved, inputs):
+    """The fitted versions of one analysis in one fit, read back from the model file: {version:
+    its inputs with the chosen class count and the fitted mixtures}, as fit_versions returns them.
+    `saved` is the model's entry for that analysis and fit, and `inputs` what version_inputs
+    gives now. Stops the run if a version's units are not those the model was fitted to."""
+    saved_versions = {MAIN: saved}
+    saved_versions.update(saved["other_versions"])
+    fitted = {}
+    for version, entry in saved_versions.items():
+        if entry["units"] != len(inputs[version]["points"]):
+            raise SystemExit("The model file was fitted to other units than the tables hold now: run classes.py again")
+        fitted[version] = dict(inputs[version])
+        fitted[version]["chosen"] = entry["chosen"]
+        fitted[version]["fits"] = {}
+        for class_count, class_numbers in entry["numbers"].items():
+            fitted[version]["fits"][int(class_count)] = from_plain(class_numbers)
+    return fitted
+
+
 def version_counts(points_by_version, dimensions):
     """The eligible class counts of each version of one fit (rule 5): decided on the main version
     and reused for the three "main without" versions; the strict and SNR-only versions decide
@@ -262,13 +328,13 @@ def version_counts(points_by_version, dimensions):
     return counts
 
 
-def version_inputs(table, masks, analysis, fit, areas, scaling, fits_listed):
+def version_inputs(table, masks, analysis, fit, scaling, fits_listed):
     """What each version of one analysis in one fit is fitted to: {version: a dict} with the
     table positions of its units that have every feature, their table rows and points, the number
     of its units lacking a feature, its eligible class counts (rule 5) and its seed."""
     points_all = to_points(table, analysis, scaling)
     measured = ~np.isnan(points_all).any(axis=1)
-    area_members = in_fit(table, fit, areas).to_numpy()
+    area_members = in_fit(table, fit).to_numpy()
     versions_listed = list(masks)  # the six reporting versions, in report.py's order
     points_by_version = {}
     inputs = {}
@@ -302,14 +368,16 @@ def too_many_lack_a_feature(inputs):
     return main_units > 0 and inputs[MAIN]["no_features"] / main_units > MAX_MISSING_SHARE
 
 
-def fit_versions(analysis, fit, inputs):
+def fit_versions(analysis, fit, inputs, waiting):
     """Fit every version of one analysis in one fit that has enough units.
 
     Returns (rows, fitted): one row per version and class count for the fits table, and for each
     fitted version its inputs with the chosen class count and the fitted mixtures, their classes
-    in width order. A version where two classes are not eligible gets a single row with the status
-    "not yet estimable". If too many of the fit's main units lack a feature, every version that
-    would have been fitted gets a single row with the status "stopped: units lack a feature".
+    in width order. A version that is not fitted gets a single row whose status says why, the
+    first of these that holds: "stopped: units lack a feature" (more than 5% of the fit's main
+    units, rule 1), "not yet estimable" (two classes are not eligible, rule 5), or "waiting: no
+    calibration setting" (`waiting` is True: the calibration has adopted no setting for the
+    analysis's number of features, rule 11).
     """
     rows = []
     fitted = {}
@@ -318,14 +386,16 @@ def fit_versions(analysis, fit, inputs):
             "analysis": analysis, "fit": fit, "version": version, "units": len(version_input["points"]),
             "no_features": version_input["no_features"],
         }
-        if not has_started(inputs, version):
-            row = dict(base)
-            row["status"] = "not yet estimable"  # too few units for two classes (rule 5)
-            rows.append(row)
-            continue
+        status = "fitted"
         if too_many_lack_a_feature(inputs):
+            status = "stopped: units lack a feature"
+        elif not has_started(inputs, version):
+            status = "not yet estimable"
+        elif waiting:
+            status = "waiting: no calibration setting"
+        if status != "fitted":
             row = dict(base)
-            row["status"] = "stopped: units lack a feature"  # more than 5% of the main units (rule 1)
+            row["status"] = status
             rows.append(row)
             continue
         points = version_input["points"]
@@ -491,8 +561,13 @@ def plot_map(name, analysis, fit, main, assigned, fit_rows, scaling, vectors, ti
 
 def plot_waveform_pca(name, units, vectors, class_labels):
     """The first two principal components of the main units' waveform vectors, coloured by area,
-    by session and by class (the two-feature analysis's class in the unit's own area). A picture
-    only: no fit uses these components."""
+    by session and by class (the two-feature analysis's class in the unit's own area). A unit
+    without a vector (its trough was not found) is left out. A picture only: no fit uses these
+    components."""
+    stored = ~np.isnan(vectors).any(axis=1)
+    units = units[stored]
+    vectors = vectors[stored]
+    class_labels = class_labels[stored]
     # the full decomposition: scikit-learn's default switches to a randomized one above 500 units
     components = PCA(n_components=2, svd_solver="full").fit_transform(vectors - vectors.mean(axis=0))
     groupings = [("area", units.area.to_numpy()), ("session", units.session.to_numpy()), ("class", class_labels)]
@@ -510,21 +585,43 @@ def plot_waveform_pca(name, units, vectors, class_labels):
     plt.close(fig)
 
 
+def print_fits(fits_table):
+    """Print the classes chosen in the main version, and the fits that were not made, by reason."""
+    main_rows = fits_table[fits_table.version == MAIN]
+    fitted = main_rows[main_rows.status == "fitted"]
+    chosen = fitted[fitted.chosen == True]  # noqa: E712 (the column also holds empty cells)
+    chosen = chosen.astype({"classes": int, "smallest_class": int})  # whole numbers, read as decimals beside empty cells
+    print("Classes chosen by BIC, main version:")
+    print(chosen[["analysis", "fit", "units", "classes", "smallest_class"]].to_string(index=False))
+    reasons = {
+        "not yet estimable": "Not yet estimable (two classes need 3 units per parameter):",
+        "stopped: units lack a feature": "Stopped (more than 5% of the main units lack a feature):",
+        "waiting: no calibration setting": "Waiting (the calibration has adopted no setting for the number of features):",
+    }
+    for status, heading in reasons.items():
+        rows = main_rows[main_rows.status == status]
+        if len(rows) > 0:
+            print(heading)
+            print(rows[["analysis", "fit", "units", "no_features"]].to_string(index=False))
+    all_fitted = fits_table[fits_table.status == "fitted"]
+    unfinished = all_fitted[all_fitted.converged == False]  # noqa: E712
+    if len(unfinished) > 0:
+        print("Fits that did not converge in the iterations allowed:")
+        print(unfinished[["analysis", "fit", "version", "classes"]].to_string(index=False))
+
+
 def main(sessions):
     """Fit every analysis in every fit and version of the listed sessions. Writes the fits table,
-    each main unit's class, the class summary, the model file and the figures."""
+    each main unit's class, the class summary, the model file and the figures. An analysis that
+    gets statements is fitted only once the calibration has adopted a setting for its number of
+    features; until then its rows in the fits table say that it waits."""
     name = dataset_name(sessions)
+    require_tested(sessions)
     settings, calibration_rows = adopted_settings()
     table = load_table(sessions)
     masks = versions(table)
-    areas = analysed_areas(sessions)
     fits_listed = fit_names(sessions)
     scaling = round_scaling(table, masks)
-    inputs_by_fit = {}
-    for analysis in ANALYSES:
-        for fit in fits_listed:
-            inputs_by_fit[(analysis, fit)] = version_inputs(table, masks, analysis, fit, areas, scaling, fits_listed)
-    require_calibration(inputs_by_fit, settings)
     fit_rows = []
     unit_tables = []
     summary_rows = []
@@ -532,7 +629,8 @@ def main(sessions):
     for analysis in ANALYSES:
         model["fits"][analysis] = {}
         for fit in fits_listed:
-            rows, fitted = fit_versions(analysis, fit, inputs_by_fit[(analysis, fit)])
+            inputs = version_inputs(table, masks, analysis, fit, scaling, fits_listed)
+            rows, fitted = fit_versions(analysis, fit, inputs, waits_for_calibration(analysis, settings))
             fit_rows = fit_rows + rows
             if MAIN not in fitted:
                 continue
@@ -551,40 +649,25 @@ def main(sessions):
                 for row in summary:
                     row["width_boundaries_ms"] = "; ".join(f"{value:.3f}" for value in boundaries)
             summary_rows = summary_rows + summary
-            saved_fits = {}
-            for classes, class_numbers in main_fit["fits"].items():
-                saved_fits[str(classes)] = plain(class_numbers)
-            model["fits"][analysis][fit] = {
-                "features": ANALYSES[analysis], "units": len(units), "eligible": main_fit["counts"],
-                "chosen": main_fit["chosen"], "numbers": saved_fits, "unmatched": unmatched,
-            }
+            model["fits"][analysis][fit] = saved_fit(analysis, fitted, unmatched)
             if analysis in STATEMENT_ANALYSES:
                 vectors, times_ms = load_vectors(sessions, units)
                 plot_map(name, analysis, fit, main_fit, assigned, rows, scaling, vectors, times_ms)
     fits_table = pd.DataFrame(fit_rows)
     fits_table.to_csv(OUTPUT_DIR / f"class_fits_{name}.csv", index=False)
+    if len(unit_tables) == 0:
+        raise SystemExit("No analysis could be fitted in any fit: only the fits table was written")
     unit_table = pd.concat(unit_tables, ignore_index=True)
     unit_table.to_csv(OUTPUT_DIR / f"class_units_{name}.csv", index=False)
     pd.DataFrame(summary_rows).to_csv(OUTPUT_DIR / f"class_summary_{name}.csv", index=False)
     with open(OUTPUT_DIR / f"class_model_{name}.json", "w", encoding="utf-8") as f:
         json.dump(model, f, indent=1)
-    main_units = table[masks[MAIN] & table.area.isin(areas)].reset_index(drop=True)
+    main_units = table[masks[MAIN] & table.analysed].reset_index(drop=True)
     vectors, times_ms = load_vectors(sessions, main_units)
     own_area = unit_table[(unit_table.analysis == "two_feature") & (unit_table.fit == unit_table.area)]
     keyed = main_units.merge(own_area[["session", "probe", "unit_id", "class"]], on=["session", "probe", "unit_id"], how="left")
     plot_waveform_pca(name, main_units, vectors, keyed["class"].fillna(0).astype(int).to_numpy())
-    chosen = fits_table[(fits_table.version == MAIN) & (fits_table.status == "fitted") & fits_table.chosen.astype(bool)]
-    chosen = chosen.astype({"classes": int, "smallest_class": int})  # whole numbers, read as decimals beside empty cells
-    print("Classes chosen by BIC, main version:")
-    print(chosen[["analysis", "fit", "units", "classes", "smallest_class"]].to_string(index=False))
-    waiting = fits_table[(fits_table.version == MAIN) & (fits_table.status == "not yet estimable")]
-    if len(waiting) > 0:
-        print("Not yet estimable (two classes need 3 units per parameter):")
-        print(waiting[["analysis", "fit", "units"]].to_string(index=False))
-    stopped = fits_table[(fits_table.version == MAIN) & (fits_table.status == "stopped: units lack a feature")]
-    if len(stopped) > 0:
-        print("Stopped (more than 5% of the main units lack a feature):")
-        print(stopped[["analysis", "fit", "units", "no_features"]].to_string(index=False))
+    print_fits(fits_table)
 
 
 if __name__ == "__main__":

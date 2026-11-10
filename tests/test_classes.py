@@ -36,7 +36,7 @@ def made_up_table(seed, narrow_units, broad_units):
     units = narrow_units + broad_units
     table = pd.DataFrame({
         "session": REFERENCE_SESSION, "probe": "PFC", "unit_id": np.arange(units),
-        "phy_cluster_id": np.arange(units) + 1000, "area": "PFC",
+        "phy_cluster_id": np.arange(units) + 1000, "area": "PFC", "analysed": True,
         "main_analysis": True, "main_analysis_snr_only": True,
         "main_analysis_strict": np.arange(units) % 3 != 2,
         "rp_contamination_lower": 0.0, "near_wm_limit": False, "bombcell_non_somatic": False,
@@ -46,6 +46,21 @@ def made_up_table(seed, narrow_units, broad_units):
         centres = np.array([NARROW[name]] * narrow_units + [BROAD[name]] * broad_units)
         table[name] = centres * 10 ** rng.normal(0, 0.05, units)
     return table
+
+
+def model_of(table, masks, settings):
+    """The model that classes.py would save for a made-up table, as read back from its file:
+    every analysis that can be fitted in the area "PFC" under the adopted settings."""
+    scaling = classes.fit_scaling(table, masks["main"])
+    model = {"scaling": scaling, "fits": {}}
+    for analysis in classes.ANALYSES:
+        model["fits"][analysis] = {}
+        inputs = classes.version_inputs(table, masks, analysis, "PFC", scaling, ["PFC", classes.ALL_AREAS])
+        waiting = classes.waits_for_calibration(analysis, settings)
+        rows, fitted = classes.fit_versions(analysis, "PFC", inputs, waiting)
+        if "main" in fitted:
+            model["fits"][analysis]["PFC"] = classes.saved_fit(analysis, fitted, None)
+    return json.loads(json.dumps(model))
 
 
 def two_group_numbers():
@@ -188,8 +203,8 @@ def test_fit_analysis_on_two_groups():
     areas = ["PFC"]
     fits_listed = ["PFC", classes.ALL_AREAS]
     scaling = classes.fit_scaling(table, masks["main"])
-    inputs = classes.version_inputs(table, masks, "two_feature", "PFC", areas, scaling, fits_listed)
-    rows, fitted = classes.fit_versions("two_feature", "PFC", inputs)
+    inputs = classes.version_inputs(table, masks, "two_feature", "PFC", scaling, fits_listed)
+    rows, fitted = classes.fit_versions("two_feature", "PFC", inputs, False)
     assert len(fitted) == 6
     main = fitted["main"]
     assert main["chosen"] == 2
@@ -215,8 +230,8 @@ def test_fit_analysis_on_two_groups():
     assert [row["class"] for row in summary] == [1, 2]
     assert summary[0]["trough_to_peak_max_ms"] < summary[1]["trough_to_peak_min_ms"]
     assert summary[0]["units"] + summary[1]["units"] == 74
-    inputs = classes.version_inputs(table, masks, "four_feature", "PFC", areas, scaling, fits_listed)
-    rows, fitted = classes.fit_versions("four_feature", "PFC", inputs)
+    inputs = classes.version_inputs(table, masks, "four_feature", "PFC", scaling, fits_listed)
+    rows, fitted = classes.fit_versions("four_feature", "PFC", inputs, False)
     assert fitted == {}
     assert {row["status"] for row in rows} == {"not yet estimable"}
     assert len(rows) == 6
@@ -230,7 +245,7 @@ def test_seeds_differ_between_fits():
     seeds = []
     for analysis in classes.ANALYSES:
         for fit in ["PFC", classes.ALL_AREAS]:
-            inputs = classes.version_inputs(table, masks, analysis, fit, ["PFC"], scaling, ["PFC", classes.ALL_AREAS])
+            inputs = classes.version_inputs(table, masks, analysis, fit, scaling, ["PFC", classes.ALL_AREAS])
             for version in inputs:
                 seeds.append(inputs[version]["seed"])
     seeds.sort()
@@ -248,37 +263,105 @@ def test_too_many_units_without_a_feature():
     masks = versions(table)
     scaling = classes.fit_scaling(table, masks["main"])
     fits_listed = ["PFC", classes.ALL_AREAS]
-    inputs = classes.version_inputs(table, masks, "two_feature", "PFC", ["PFC"], scaling, fits_listed)
+    inputs = classes.version_inputs(table, masks, "two_feature", "PFC", scaling, fits_listed)
     assert classes.too_many_lack_a_feature(inputs)
-    rows, fitted = classes.fit_versions("two_feature", "PFC", inputs)
+    rows, fitted = classes.fit_versions("two_feature", "PFC", inputs, False)
     assert fitted == {}
     assert {row["status"] for row in rows} == {"stopped: units lack a feature"}
     assert rows[0]["no_features"] == 6
-    inputs = classes.version_inputs(table, masks, "width", "PFC", ["PFC"], scaling, fits_listed)
-    rows, fitted = classes.fit_versions("width", "PFC", inputs)
+    inputs = classes.version_inputs(table, masks, "width", "PFC", scaling, fits_listed)
+    rows, fitted = classes.fit_versions("width", "PFC", inputs, False)
     assert "main" in fitted
     table = made_up_table(2, 30, 45)
     table.loc[0:2, "peak_decay_ms"] = np.nan
-    inputs = classes.version_inputs(table, versions(table), "two_feature", "PFC", ["PFC"], scaling, fits_listed)
+    inputs = classes.version_inputs(table, versions(table), "two_feature", "PFC", scaling, fits_listed)
     assert not classes.too_many_lack_a_feature(inputs)
 
 
-def test_require_calibration():
-    """An analysis with statements that has started needs an adopted setting for its number of
-    features; one that has not started, and the side check, need none."""
+def test_an_analysis_waits_for_its_calibration():
+    """An analysis with statements is not fitted while no setting is adopted for its number of
+    features: its rows say that it waits. The other analyses and the side check go on."""
+    assert not classes.waits_for_calibration("two_feature", {2: (0.05, 1.0)})
+    assert classes.waits_for_calibration("four_feature", {2: (0.05, 1.0)})
+    assert classes.waits_for_calibration("nine_feature", {2: (0.05, 1.0), 4: (0.05, 0.9)})
+    assert not classes.waits_for_calibration("width", {})
     table = made_up_table(2, 30, 45)
     masks = versions(table)
     scaling = classes.fit_scaling(table, masks["main"])
-    inputs_by_fit = {}
-    for analysis in classes.ANALYSES:
-        inputs_by_fit[(analysis, "PFC")] = classes.version_inputs(
-            table, masks, analysis, "PFC", ["PFC"], scaling, ["PFC", classes.ALL_AREAS]
-        )
-    classes.require_calibration(inputs_by_fit, {2: (0.05, 1.0)})  # four and nine features have not started
+    inputs = classes.version_inputs(table, masks, "two_feature", "PFC", scaling, ["PFC", classes.ALL_AREAS])
+    rows, fitted = classes.fit_versions("two_feature", "PFC", inputs, True)
+    assert fitted == {}
+    assert [row["status"] for row in rows] == ["waiting: no calibration setting"] * 6
+    # four features need 87 units for two classes: with 75 the analysis is not yet estimable, waiting or not
+    inputs = classes.version_inputs(table, masks, "four_feature", "PFC", scaling, ["PFC", classes.ALL_AREAS])
+    rows, fitted = classes.fit_versions("four_feature", "PFC", inputs, True)
+    assert {row["status"] for row in rows} == {"not yet estimable"}
+
+
+def test_stopped_comes_before_not_yet_estimable():
+    """An analysis that lacks a feature in more than 5% of the fit's main units is stopped there,
+    also when the units that are left are too few for two classes."""
+    table = made_up_table(2, 15, 25)
+    table.loc[0:9, "peak_decay_ms"] = np.nan  # 10 of 40: 30 units are left, and two classes need 33
+    masks = versions(table)
+    scaling = classes.fit_scaling(table, masks["main"])
+    inputs = classes.version_inputs(table, masks, "two_feature", "PFC", scaling, ["PFC", classes.ALL_AREAS])
+    assert not classes.has_started(inputs, "main")
+    rows, fitted = classes.fit_versions("two_feature", "PFC", inputs, False)
+    assert {row["status"] for row in rows} == {"stopped: units lack a feature"}
+
+
+def test_an_area_is_fitted_to_the_sessions_that_analyse_it():
+    """A unit is in an area's fit, and in the fit of all areas, only if its own session analyses
+    that area."""
+    table = pd.DataFrame({
+        "session": ["first", "first", "second", "second"],
+        "area": ["PFC", "OFC", "PFC", "OFC"],
+        "analysed": [True, False, True, True],  # only the second session analyses OFC
+    })
+    assert list(classes.in_fit(table, "PFC")) == [True, False, True, False]
+    assert list(classes.in_fit(table, "OFC")) == [False, False, False, True]
+    assert list(classes.in_fit(table, classes.ALL_AREAS)) == [True, False, True, True]
+
+
+def test_fitted_versions_are_read_back_from_the_model():
+    """The model's entry for a fit, written to JSON and read back, gives every fitted version's
+    chosen number of classes and the same class for every unit. A model fitted to other units
+    than the table holds stops the run."""
+    table = made_up_table(1, 30, 45)
+    masks = versions(table)
+    scaling = classes.fit_scaling(table, masks["main"])
+    fits_listed = ["PFC", classes.ALL_AREAS]
+    inputs = classes.version_inputs(table, masks, "two_feature", "PFC", scaling, fits_listed)
+    rows, fitted = classes.fit_versions("two_feature", "PFC", inputs, False)
+    saved = json.loads(json.dumps(classes.saved_fit("two_feature", fitted, None)))
+    assert saved["features"] == classes.ANALYSES["two_feature"]
+    assert list(saved["other_versions"]) == [version for version in fitted if version != "main"]
+    read_back = classes.load_fitted(saved, inputs)
+    assert list(read_back) == list(fitted)
+    for version in fitted:
+        assert read_back[version]["chosen"] == fitted[version]["chosen"]
+        assert sorted(read_back[version]["fits"]) == sorted(fitted[version]["fits"])
+        for class_count in fitted[version]["fits"]:
+            before = hard_labels(fitted[version]["points"], fitted[version]["fits"][class_count])
+            after = hard_labels(read_back[version]["points"], read_back[version]["fits"][class_count])
+            assert (before == after).all()
+    fewer = made_up_table(1, 30, 44)
+    other_inputs = classes.version_inputs(fewer, versions(fewer), "two_feature", "PFC", scaling, fits_listed)
     with pytest.raises(SystemExit):
-        classes.require_calibration(inputs_by_fit, {4: (0.05, 1.0)})
+        classes.load_fitted(saved, other_inputs)
+
+
+def test_a_new_session_is_tested_before_it_is_pooled(tmp_path, monkeypatch):
+    """A round of several sessions needs the replication table of every session after the first."""
+    monkeypatch.setattr(classes, "OUTPUT_DIR", tmp_path)
+    classes.require_tested(["first"])
     with pytest.raises(SystemExit):
-        classes.require_calibration(inputs_by_fit, {})
+        classes.require_tested(["first", "second"])
+    (tmp_path / "class_replication_second.csv").write_text("analysis\n", encoding="utf-8")
+    classes.require_tested(["first", "second"])
+    with pytest.raises(SystemExit):
+        classes.require_tested(["first", "second", "third"])
 
 
 def test_round_scaling_is_read_from_the_frozen_model(tmp_path, monkeypatch):
@@ -301,8 +384,8 @@ def test_width_boundary():
     table = made_up_table(3, 30, 45)
     masks = versions(table)
     scaling = classes.fit_scaling(table, masks["main"])
-    inputs = classes.version_inputs(table, masks, "width", "PFC", ["PFC"], scaling, ["PFC", classes.ALL_AREAS])
-    rows, fitted = classes.fit_versions("width", "PFC", inputs)
+    inputs = classes.version_inputs(table, masks, "width", "PFC", scaling, ["PFC", classes.ALL_AREAS])
+    rows, fitted = classes.fit_versions("width", "PFC", inputs, False)
     main = fitted["main"]
     assert main["chosen"] == 2
     boundaries = classes.width_boundaries(main["fits"][2], scaling)

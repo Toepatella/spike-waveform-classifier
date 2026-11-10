@@ -1,7 +1,8 @@
 """Objective 1's outside checks (analysis_plan.md, Objective 1, rule 12): how the classes of each
 fit differ in things that did not form them. Firing rate and LvR between the classes and inside
 each class, the features an analysis did not use, and each class's recording quality, depth and
-footprint. No check changes a unit's inclusion or its class."""
+footprint. The classes are those saved in the round's model file; nothing is fitted here, and no
+check changes a unit's inclusion or its class."""
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -33,6 +34,12 @@ DIFFERENCE_COLUMNS = [
     "analysis", "fit", "version", "variable", "kind", "group_1", "group_2", "classes", "test", "p", "units_1",
     "units_2", "median_1", "median_2", "auc", "auc_low", "auc_high", "direction", "p_one_sided", "p_holm", "met",
 ]
+PROFILE_COLUMNS = (
+    ["analysis", "fit", "version", "class", "units", "uncertain_units"]
+    + [f"median_{variable}" for variable in FIRING + QUALITY]
+    + ["bombcell_units", "footprint_units", "median_footprint_um", "axon_like_units", "by_session"]
+    + ["rate_hz_trend_rho", "rate_hz_trend_p", "lvr_trend_rho", "lvr_trend_p"]
+)
 
 
 def auc(first, second):
@@ -324,9 +331,10 @@ def profile_rows(base, fit, units, labels, uncertain):
     return rows
 
 
-def outside_tables(table, masks, areas, fits_listed, scaling):
-    """The outside checks of every analysis that has started, in every area's fit and every
-    version. `table` needs the footprint_decay_um column.
+def outside_tables(table, masks, model, areas, fits_listed):
+    """The outside checks of every analysis with statements that the round's model holds, in every
+    area's fit and every version. Nothing is fitted here: the classes are those saved in `model`.
+    `table` needs the footprint_decay_um column.
 
     Returns (difference rows, profile rows, main classes): the rows of the two tables, and for the
     figure {(analysis, fit): (units, labels)} of the main version.
@@ -337,15 +345,17 @@ def outside_tables(table, masks, areas, fits_listed, scaling):
     for analysis in classes.STATEMENT_ANALYSES:
         fitted_by_fit = {}
         for fit in areas:
-            inputs = classes.version_inputs(table, masks, analysis, fit, areas, scaling, fits_listed)
-            fit_rows, fitted_by_fit[fit] = classes.fit_versions(analysis, fit, inputs)
+            fitted_by_fit[fit] = {}
+            if fit in model["fits"][analysis]:
+                inputs = classes.version_inputs(table, masks, analysis, fit, model["scaling"], fits_listed)
+                fitted_by_fit[fit] = classes.load_fitted(model["fits"][analysis][fit], inputs)
         for version in masks:
             version_rows = []
             classes_by_fit = {}
             seeds = {}
             for fit in areas:
                 if version not in fitted_by_fit[fit]:
-                    continue  # two classes are not eligible: the analysis has not started here
+                    continue  # this version was not fitted here
                 fitted = fitted_by_fit[fit][version]
                 numbers = fitted["fits"][fitted["chosen"]]  # the classes chosen by BIC, in width order
                 labels = hard_labels(fitted["points"], numbers)
@@ -398,19 +408,19 @@ def plot_rate_and_lvr(name, main_classes):
 
 def main(sessions):
     """Write the differences between classes, each class's profile and the figure of LvR against
-    rate, for every analysis that has started."""
+    rate, for every analysis with statements that classes.py has fitted."""
     name = dataset_name(sessions)
+    model = classes.load_model(name)
     table = classes.load_table(sessions)
     table["footprint_decay_um"] = footprint_column(table)
     masks = versions(table)
     areas = classes.analysed_areas(sessions)
     fits_listed = classes.fit_names(sessions)
-    scaling = classes.round_scaling(table, masks)
-    differences, profiles, main_classes = outside_tables(table, masks, areas, fits_listed, scaling)
-    # the columns are named so that the table has them even when no fit has two classes
+    differences, profiles, main_classes = outside_tables(table, masks, model, areas, fits_listed)
+    # the columns are named so that each table has them even without rows
     difference_table = pd.DataFrame(differences, columns=DIFFERENCE_COLUMNS)
     difference_table.to_csv(OUTPUT_DIR / f"class_outside_{name}.csv", index=False)
-    pd.DataFrame(profiles).to_csv(OUTPUT_DIR / f"class_outside_by_class_{name}.csv", index=False)
+    pd.DataFrame(profiles, columns=PROFILE_COLUMNS).to_csv(OUTPUT_DIR / f"class_outside_by_class_{name}.csv", index=False)
     plot_rate_and_lvr(name, main_classes)
     stated = difference_table[(difference_table.version == classes.MAIN) & (difference_table.direction != "")]
     print(f"Stated directions tested in the main version: {len(stated)}")

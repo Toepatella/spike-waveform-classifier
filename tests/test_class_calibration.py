@@ -212,6 +212,21 @@ def test_adopted_settings(tmp_path, monkeypatch):
     table.to_csv(tmp_path / "class_calibration.csv", index=False)
     with pytest.raises(SystemExit):
         cal.adopted_settings()
+    # a table that does not say which rule code made it (written before it carried the hashes)
+    table.drop(columns=["mixture_sha256", "class_rules_sha256"]).to_csv(tmp_path / "class_calibration.csv", index=False)
+    with pytest.raises(SystemExit):
+        cal.adopted_settings()
+
+
+def test_planned_sizes():
+    """The sizes at which a truth is run, by number of features, as the plan's table lists them."""
+    assert cal.planned_sizes("two_classes", 2) == [51, 100, 217, 450]
+    assert cal.planned_sizes("two_at_3.0", 2) == [51, 100, 217, 450]
+    assert cal.planned_sizes("third_20_at_3", 2) == [51, 100, 217, 450, 900]
+    assert cal.planned_sizes("four_class", 2) == [51, 100, 217, 450, 900, 2207]
+    assert cal.planned_sizes("two_classes", 4) == [100, 217, 450]
+    assert cal.planned_sizes("third_20_at_3", 9) == [350, 500, 900]
+    assert cal.planned_sizes("four_class", 4) == []
 
 
 def test_largest_calibrated_size():

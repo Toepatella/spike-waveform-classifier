@@ -1,8 +1,8 @@
-"""Objective 1's statements on recorded units. Every analysis that has started is read, in each
-area's fit and in the main, strict and SNR-only versions, by the rules of class_rules.py under the
-setting the calibration adopted for its number of features. All six versions are compared with
-main, and the analyses with each other. The rules are in analysis_plan.md under "Objective 1:
-classes"."""
+"""Objective 1's statements on recorded units. Every analysis that classes.py has fitted is read,
+in each area's fit and in the main, strict and SNR-only versions, by the rules of class_rules.py
+under the setting the calibration adopted for its number of features. All six versions are
+compared with main, and the analyses with each other. The classes are those saved in the round's
+model file. The rules are in analysis_plan.md under "Objective 1: classes"."""
 
 import os
 from concurrent.futures import ProcessPoolExecutor
@@ -12,7 +12,7 @@ import pandas as pd
 from sklearn.metrics import adjusted_rand_score
 
 import classes
-from class_calibration import adopted_settings, largest_calibrated_size
+from class_calibration import adopted_settings, largest_calibrated_size, planned_sizes
 from class_rules import decide, statement
 from load_data import OUTPUT_DIR
 from mixture import dip_test, hard_labels
@@ -25,7 +25,7 @@ PROCESSES = 6  # versions read at the same time
 TESTED_VERSIONS = [classes.MAIN, "strict check", "SNR-only check"]  # the versions that get readings
 QUARTER = 0.25  # an intermediate-width class lies at least this share of the gap from both ends
 RELIABLE_FROM = 0.8  # an analysis makes no claim in an area where a feature's reliability is below this
-AGREEMENT_COLUMNS = ["fit", "analysis", "other_analysis", "units_shared", "classes", "other_classes", "rand_index"]
+MIN_GATED_UNITS = 2  # a session's reliability in an area is a correlation over its main units there: it needs two
 # The calibration truths whose detection rates are printed beside the readings: column -> (truth,
 # the calibration column that counts its detections)
 DETECTION_COLUMNS = {
@@ -34,6 +34,19 @@ DETECTION_COLUMNS = {
     "detect_two_at_5_sd": ("two_at_5.0", "two_classes"),
     "detect_20_percent_third_at_3_sd": ("third_20_at_3", "more_than_two"),
 }
+# The columns of the three tables, named so that a table without rows still has them
+STATEMENT_COLUMNS = [
+    "analysis", "fit", "version", "level", "valley_limit", "units", "eligible", "reading_1", "reading_2",
+    "failed_condition", "fragile_reading_1", "fragile_reading_2", "extra_classes", "bic_classes", "icl_classes",
+    "two_eligible", "three_eligible", "gain_one_two", "p_one_two", "drawn_one_two", "two_valley", "two_share",
+    "two_overlap", "gain_two_three", "p_two_three", "drawn_two_three", "claimed_classes", "many_valley",
+    "many_share", "many_overlap", "subsets", "dip", "dip_p",
+] + list(DETECTION_COLUMNS)
+VERSION_COLUMNS = [
+    "analysis", "fit", "version", "units", "eligible", "classes", "shares", "units_shared_with_main",
+    "rand_index_against_main",
+]
+AGREEMENT_COLUMNS = ["fit", "analysis", "other_analysis", "units_shared", "classes", "other_classes", "rand_index"]
 
 
 def load_reliability(sessions):
@@ -48,16 +61,29 @@ def load_reliability(sessions):
     return pd.concat(tables, ignore_index=True)
 
 
-def no_claim_reason(analysis, fit, units, sessions, reliability, adopted):
+def gated_sessions(table, masks, fit, sessions):
+    """The sessions whose reliability in an area can be measured: those with MIN_GATED_UNITS or
+    more main units there. A session with fewer has no reliability in that area, and its units
+    there (one at most) do not hold the area's fit back."""
+    in_area = masks[classes.MAIN] & classes.in_fit(table, fit)
+    gated = []
+    for session in sessions:
+        if (in_area & (table.session == session)).sum() >= MIN_GATED_UNITS:
+            gated.append(session)
+    return gated
+
+
+def no_claim_reason(analysis, fit, units, gated, reliability, adopted):
     """Why an analysis makes no claim in an area in this round, or "" if it can make one.
 
     Two gates of analysis_plan.md. Rule 13: every feature of the analysis has a reliability of
-    RELIABLE_FROM or more in that area in every session of the round. Rule 11: the fit's main
-    units number at most twice the largest size at which the calibration has run. `reliability`
-    holds the sessions' reliability tables and `adopted` the calibration's adopted rows.
+    RELIABLE_FROM or more in that area in every session listed in `gated`, the sessions with
+    enough main units there for a reliability (gated_sessions). Rule 11: the fit's main units
+    number at most twice the largest size at which the calibration has run. `reliability` holds
+    the sessions' reliability tables and `adopted` the calibration's adopted rows.
     """
     for feature in classes.ANALYSES[analysis]:
-        for session in sessions:
+        for session in gated:
             rows = reliability[
                 (reliability.session == session) & (reliability.area == fit) & (reliability.feature == feature)
             ]
@@ -72,18 +98,18 @@ def no_claim_reason(analysis, fit, units, sessions, reliability, adopted):
 
 
 def detection_rates(adopted, dimensions, units):
-    """The calibration's detection rates for a fit of this many features and units, each taken at
-    the calibrated size nearest to the fit's: {column: rate}, NaN where that cell has not been run
-    or has not finished its repeats."""
+    """The calibration's detection rates for a fit of this many features and units: {column:
+    rate}. Each is taken at the size nearest to the fit's among the sizes at which the calibration
+    runs that truth (the smaller of two equally near). NaN while that cell has not finished its
+    repeats, whatever other sizes have."""
     rates = {}
     for column, (truth, counted) in DETECTION_COLUMNS.items():
         rates[column] = np.nan
-        cells = adopted[(adopted.dimensions == dimensions) & (adopted.truth == truth)]
-        if len(cells) == 0:
-            continue
-        nearest = cells.iloc[int(np.argmin(np.abs(cells.units.to_numpy() - units)))]
-        if nearest.repeats_done == nearest.repeats_planned:
-            rates[column] = float(nearest[counted] / nearest.repeats_done)
+        sizes = planned_sizes(truth, dimensions)
+        nearest = sizes[int(np.argmin(np.abs(np.array(sizes) - units)))]
+        cell = adopted[(adopted.dimensions == dimensions) & (adopted.truth == truth) & (adopted.units == nearest)]
+        if len(cell) == 1 and cell.repeats_done.iloc[0] == cell.repeats_planned.iloc[0]:
+            rates[column] = float(cell[counted].iloc[0] / cell.repeats_done.iloc[0])
     return rates
 
 
@@ -122,6 +148,7 @@ def read_version(fitted_version, level, valley_limit):
     )
     width_ms = fitted_version["units"].trough_to_peak_ms.to_numpy()
     row = dict(numbers)
+    row["subsets"] = SUBSETS  # the stability subsets the shares are counted over, where they were drawn
     row["dip"], row["dip_p"] = dip_test(width_ms)
     check_reading = ""
     row["extra_classes"] = ""
@@ -201,18 +228,20 @@ def agreement_rows(fit, main_fits):
     return rows
 
 
-def statement_groups(sessions, table, masks, settings, adopted, reliability):
-    """Fit every analysis in every area and lay out the statements, without reading any yet.
+def statement_groups(sessions, table, masks, model, settings, adopted, reliability):
+    """Lay out the statements of every analysis that the round's model holds, in every area,
+    without reading any yet. Nothing is fitted here: the classes are read from `model`.
 
     Returns (groups, to_read, version rows, agreement rows). `groups` holds, for each analysis and
     area that gets statements, the rows of its tested versions, main first. `to_read` is
     {(analysis, fit, version): (the fitted version, test level, valley limit)} for the versions
     whose readings are still to be computed. A fit that can make no claim gets rows that say why.
-    Stops the run if an analysis has started without a setting adopted for its number of features.
+    Stops the run if the model holds an analysis with statements while no setting is adopted for
+    its number of features.
     """
     areas = classes.analysed_areas(sessions)
     fits_listed = classes.fit_names(sessions)
-    scaling = classes.round_scaling(table, masks)
+    scaling = model["scaling"]
     groups = []
     to_read = {}
     all_version_rows = []
@@ -220,20 +249,21 @@ def statement_groups(sessions, table, masks, settings, adopted, reliability):
     for fit in areas:
         main_fits = {}
         for analysis in classes.ANALYSES:
+            if fit not in model["fits"][analysis]:
+                continue  # not fitted: not yet estimable, stopped, or waiting for the calibration
             dimensions = len(classes.ANALYSES[analysis])
-            inputs = classes.version_inputs(table, masks, analysis, fit, areas, scaling, fits_listed)
-            fit_rows, fitted = classes.fit_versions(analysis, fit, inputs)
-            if classes.MAIN not in fitted:
-                continue
+            if analysis in classes.STATEMENT_ANALYSES and dimensions not in settings:
+                raise SystemExit(f"No setting adopted for {dimensions} features: the calibration is not complete")
+            inputs = classes.version_inputs(table, masks, analysis, fit, scaling, fits_listed)
+            fitted = classes.load_fitted(model["fits"][analysis][fit], inputs)
             main_fits[analysis] = fitted[classes.MAIN]
             all_version_rows = all_version_rows + version_rows(analysis, fit, fitted)
             if analysis not in classes.STATEMENT_ANALYSES:
                 continue  # the width side check gets no statement
-            if dimensions not in settings:
-                raise SystemExit(f"No setting adopted for {dimensions} features: the calibration is not complete")
             level, valley_limit = settings[dimensions]
             main_units = len(fitted[classes.MAIN]["points"])
-            reason = no_claim_reason(analysis, fit, main_units, sessions, reliability, adopted)
+            gated = gated_sessions(table, masks, fit, sessions)
+            reason = no_claim_reason(analysis, fit, main_units, gated, reliability, adopted)
             rows = []
             for version in TESTED_VERSIONS:
                 row = {
@@ -256,24 +286,41 @@ def statement_groups(sessions, table, masks, settings, adopted, reliability):
     return groups, to_read, all_version_rows, all_agreement_rows
 
 
+def write_table(rows, columns, path):
+    """Write rows as a CSV table with the named columns, and return the path written. If the
+    file cannot be written (it is open in another program, say), the table goes to a file beside
+    it whose name ends in .unsaved.csv, so that the hours behind it are not lost."""
+    table = pd.DataFrame(rows, columns=columns)
+    try:
+        table.to_csv(path, index=False)
+    except OSError as error:
+        print(f"NOT SAVED {path.name}: {error!r}", flush=True)
+        path = path.with_name(path.stem + ".unsaved.csv")
+        table.to_csv(path, index=False)
+    return path
+
+
 def main(sessions):
-    """Write the statements of every analysis that has started (main, strict and SNR-only
-    versions of each area's fit), the comparison of all six versions with main, and the agreement
-    between analyses. The versions are read PROCESSES at a time, each in a process of its own on
-    one thread. A version whose reading fails is written as "error" with the reason, and the run
-    ends with an error after the tables are written."""
+    """Write the statements of every analysis that classes.py has fitted (main, strict and
+    SNR-only versions of each area's fit), the comparison of all six versions with main, and the
+    agreement between analyses. The versions are read PROCESSES at a time, each in a process of
+    its own on one thread. A version whose reading fails is written as "error" with the reason.
+    The run ends with an error, after the tables are written, if a reading failed or a table had
+    to be written under another name."""
     name = dataset_name(sessions)
     settings, adopted = adopted_settings()
     reliability = load_reliability(sessions)
+    model = classes.load_model(name)
     table = classes.load_table(sessions)
     masks = versions(table)
     groups, to_read, all_version_rows, all_agreement_rows = statement_groups(
-        sessions, table, masks, settings, adopted, reliability
+        sessions, table, masks, model, settings, adopted, reliability
     )
     statement_rows = []
     errors = 0
     os.environ["OMP_NUM_THREADS"] = "1"  # read by the processes started below
-    with ProcessPoolExecutor(max_workers=PROCESSES) as pool:
+    pool = ProcessPoolExecutor(max_workers=PROCESSES)
+    try:
         readings = {}
         for key, (fitted_version, level, valley_limit) in to_read.items():
             readings[key] = pool.submit(read_version, fitted_version, level, valley_limit)
@@ -291,12 +338,22 @@ def main(sessions):
                 print(f"{key[0]}, {key[1]}, {key[2]}: {row['reading_1']} / {row['reading_2']}", flush=True)
             mark_fragile(rows)
             statement_rows = statement_rows + rows
-    pd.DataFrame(statement_rows).to_csv(OUTPUT_DIR / f"class_statements_{name}.csv", index=False)
-    pd.DataFrame(all_version_rows).to_csv(OUTPUT_DIR / f"class_versions_{name}.csv", index=False)
-    agreement = pd.DataFrame(all_agreement_rows, columns=AGREEMENT_COLUMNS)
-    agreement.to_csv(OUTPUT_DIR / f"class_agreement_{name}.csv", index=False)
+    finally:
+        pool.shutdown(cancel_futures=True)  # after an interrupt, the versions not yet started are dropped
+    tables = [
+        (statement_rows, STATEMENT_COLUMNS, OUTPUT_DIR / f"class_statements_{name}.csv"),
+        (all_version_rows, VERSION_COLUMNS, OUTPUT_DIR / f"class_versions_{name}.csv"),
+        (all_agreement_rows, AGREEMENT_COLUMNS, OUTPUT_DIR / f"class_agreement_{name}.csv"),
+    ]
+    unsaved = []
+    for rows, columns, path in tables:
+        written = write_table(rows, columns, path)
+        if written != path:
+            unsaved.append(written.name)
     if errors > 0:
         raise SystemExit(f"{errors} versions could not be read: see failed_condition in the statements table")
+    if len(unsaved) > 0:
+        raise SystemExit(f"Written under another name, because the file could not be replaced: {', '.join(unsaved)}")
 
 
 if __name__ == "__main__":

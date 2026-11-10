@@ -10,7 +10,7 @@ from scipy import stats
 import class_outside
 import classes
 from report import versions
-from tests.test_classes import made_up_table
+from tests.test_classes import made_up_table, model_of
 
 # The rule's numbers as analysis_plan.md states them, written out here rather than imported
 AXON_LIKE_BELOW_UM = 30.0
@@ -199,10 +199,12 @@ def test_outside_tables_on_two_groups():
     few units to start and gives no rows."""
     table = outside_table()
     masks = versions(table)
-    scaling = classes.fit_scaling(table, masks["main"])
+    model = model_of(table, masks, {2: (0.05, 1.0), 4: (0.05, 1.0)})
     differences, profiles, main_classes = class_outside.outside_tables(
-        table, masks, ["PFC"], ["PFC", classes.ALL_AREAS], scaling
+        table, masks, model, ["PFC"], ["PFC", classes.ALL_AREAS]
     )
+    assert list(differences[0]) == class_outside.DIFFERENCE_COLUMNS
+    assert list(profiles[0]) == class_outside.PROFILE_COLUMNS
     differences = pd.DataFrame(differences)
     profiles = pd.DataFrame(profiles)
     assert set(differences.analysis) == {"two_feature"}

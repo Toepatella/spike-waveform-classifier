@@ -5,6 +5,8 @@ import sys
 # One entry per session, named like its folder in the data directory, in recording order. "probes"
 # maps each probe folder to the areas analysed on it; the area names must match the probe's
 # area-limits file. animal, insertion and track describe how sessions relate; no step reads them.
+# A session whose processing chain differs from the reference session's (replication.py reports
+# it) gets "different_chain": True and is then left out of every round of the class analysis.
 SESSIONS = {
     "2026-07-21": {
         "animal": "Mars",  # from the SpikeGLX folder name in the recording's provenance
@@ -32,9 +34,17 @@ def session_from_command_line():
     return sys.argv[1]
 
 
+def is_different_chain(session):
+    """Whether a session is marked as recorded or processed through another chain than the
+    reference session."""
+    return SESSIONS[session].get("different_chain", False)
+
+
 def sessions_between(first, last):
-    """Every session listed in SESSIONS from first to last, both included, in recording order.
-    Raises ValueError if either is unknown or last comes before first."""
+    """The sessions of a run: every session listed in SESSIONS from first to last, both included,
+    in recording order, without those marked as a different chain. A single session (first and
+    last the same) is returned whatever its mark. Raises ValueError if either is unknown, if last
+    comes before first, or if the first or last of several is marked as a different chain."""
     known = list(SESSIONS)
     if first not in known or last not in known:
         raise ValueError(f"unknown session; known sessions: {', '.join(known)}")
@@ -42,7 +52,12 @@ def sessions_between(first, last):
     stop = known.index(last)
     if stop < start:
         raise ValueError(f"{last} is listed before {first}")
-    return known[start:stop + 1]
+    if first == last:
+        return [first]
+    for session in [first, last]:
+        if is_different_chain(session):
+            raise ValueError(f"{session} is marked as a different chain: it is not part of a run")
+    return [session for session in known[start:stop + 1] if not is_different_chain(session)]
 
 
 def sessions_from_command_line():

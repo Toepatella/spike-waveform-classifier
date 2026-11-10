@@ -185,6 +185,15 @@ def cell_path(truth, units, dimensions):
     return CELL_DIR / f"{truth}_{dimensions}d_{units}.csv"
 
 
+def planned_sizes(truth, dimensions):
+    """The sizes at which one truth is run with one number of features, smallest first."""
+    sizes = []
+    for listed_truth, listed_units, repeats in cells(dimensions):
+        if listed_truth == truth:
+            sizes.append(listed_units)
+    return sorted(sizes)
+
+
 def planned_repeats(truth, units, dimensions):
     """The number of repeats planned for one cell. Raises ValueError if it is not a cell."""
     for listed_truth, listed_units, repeats in cells(dimensions):
@@ -266,7 +275,8 @@ def run_cells(dimensions, processes):
     os.environ["OMP_NUM_THREADS"] = "1"  # read by the processes started below
     hashes = rule_code_hashes()
     left_out = 0
-    with ProcessPoolExecutor(max_workers=processes) as pool:
+    pool = ProcessPoolExecutor(max_workers=processes)
+    try:
         started = {}  # each repeat's task -> the cell and repeat it runs
         for truth, units, repeats in cells(dimensions):
             for repeat in repeats_left(truth, units, dimensions):
@@ -283,6 +293,8 @@ def run_cells(dimensions, processes):
             except OSError as error:
                 left_out += 1
                 print(f"NOT SAVED {started[task]}: {error!r}", flush=True)
+    finally:
+        pool.shutdown(cancel_futures=True)  # after an interrupt, the repeats not yet started are dropped
     print(f"{dimensions} features: finished, {left_out} repeats left out", flush=True)
 
 
@@ -382,6 +394,8 @@ def adopted_settings():
     if not path.exists():
         raise SystemExit("No calibration table: run class_calibration.py summary first")
     table = pd.read_csv(path)
+    if "mixture_sha256" not in table.columns or "class_rules_sha256" not in table.columns:
+        raise SystemExit("The calibration table does not say which rule code made it: run class_calibration.py summary again")
     adopted = table[table.adopted]
     current = rule_code_hashes()
     same_mixture = adopted.mixture_sha256 == current["mixture_sha256"]

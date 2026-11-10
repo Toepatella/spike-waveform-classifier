@@ -3,10 +3,12 @@ the unmatched test, the held-out gain, the session classifier, the refit and the
 made-up points and labels."""
 
 import numpy as np
+import pandas as pd
 import pytest
 from scipy import stats
 
 import replication
+import sessions
 from mixture import fit_mixture
 
 # The rule's numbers as analysis_plan.md states them, written out here rather than imported
@@ -141,8 +143,11 @@ def test_refit_and_verdict(monkeypatch):
 
 
 def test_is_blocking():
-    """Sampling rates within 1 Hz are the same chain; the step list and the saved results are
-    recorded only; a missing metric column or a changed filter setting is a different chain."""
+    """Sampling rates within 1 Hz are the same chain. In the list of steps only a filtering or
+    re-referencing step that one session lacks is a different chain. The saved results, the gain,
+    the probe and the number of events are recorded only. A missing metric column, a changed
+    setting of the filter, of the reference or of the stored waveforms, and another built-in
+    filter or reference of the probe are a different chain."""
     assert not replication.is_blocking("sampling rate (Hz)", 30000.158, 30000.216)
     assert replication.is_blocking("sampling rate (Hz)", 30000.158, 25000.0)
     steps = "PhaseShiftRecording > HighpassFilterRecording > CommonReferenceRecording"
@@ -159,12 +164,81 @@ def test_is_blocking():
     assert replication.is_blocking("HighpassFilterRecording freq_min", "300", "150")
     assert replication.is_blocking("waveforms ms_after", "2.0", "3.0")
     assert replication.is_blocking("kind of sorting", "NumpySorting", "PhySortingExtractor")
+    assert replication.is_blocking("probe's built-in high-pass filter", "0", "1")
+    assert replication.is_blocking("probe's reference", "0", "1")
+    assert replication.is_blocking("CommonReferenceRecording operator", "median", "average")
+
+
+def test_chain_differences(monkeypatch):
+    """Only the facts that differ get a row. A fact that one session lacks is a difference, and a
+    different chain unless it is recorded only. A probe the new session lacks is recorded only; a
+    probe that only the new session has is a different chain."""
+    made_up = {
+        "reference": {"probes": {"PFC": ["PFC"], "HPC": ["CA3"]}},
+        "same": {"probes": {"PFC": ["PFC"], "HPC": ["CA3"]}},
+        "one_probe": {"probes": {"PFC": ["PFC"]}},
+        "another_probe": {"probes": {"PFC": ["PFC"], "HPC": ["CA3"], "HPC2": ["DG"]}},
+    }
+    monkeypatch.setattr(replication, "SESSIONS", made_up)
+    facts = {
+        "reference": {"sampling rate (Hz)": 30000.2, "HighpassFilterRecording freq_min": "300", "artifact events": "640"},
+        "same": {"sampling rate (Hz)": 30000.4, "HighpassFilterRecording freq_min": "300"},
+        "one_probe": {"sampling rate (Hz)": 30000.2, "HighpassFilterRecording freq_min": "150", "artifact events": "640"},
+        "another_probe": {"sampling rate (Hz)": 30000.2, "HighpassFilterRecording freq_min": "300", "artifact events": "640"},
+    }
+
+    def made_up_facts(session, probe):
+        return facts[session]
+
+    monkeypatch.setattr(replication, "chain_facts", made_up_facts)
+    rows = replication.chain_differences("same", "reference")
+    assert [(row["probe"], row["fact"], row["blocking"]) for row in rows] == [
+        ("PFC", "sampling rate (Hz)", False), ("PFC", "artifact events", False),
+        ("HPC", "sampling rate (Hz)", False), ("HPC", "artifact events", False),
+    ]
+    assert rows[1]["new"] == "missing"
+    rows = replication.chain_differences("one_probe", "reference")
+    assert [(row["probe"], row["fact"], row["blocking"]) for row in rows] == [
+        ("PFC", "HighpassFilterRecording freq_min", True), ("HPC", "probe recorded", False),
+    ]
+    rows = replication.chain_differences("another_probe", "reference")
+    assert [(row["probe"], row["fact"], row["blocking"]) for row in rows] == [("HPC2", "probe recorded", True)]
+
+
+def test_not_tested_reason():
+    """An analysis is tested on a new session in an area with 10 or more main units, of which no
+    more than 5% lack a feature, and whose features are reliable in that session."""
+    reliability = pd.DataFrame({
+        "session": "new", "area": "PFC", "feature": ["trough_to_peak_ms", "peak_decay_ms"], "reliability": [0.99, 0.9],
+    })
+    adopted = pd.DataFrame({
+        "dimensions": 2, "truth": ["one_class", "one_skewed", "one_scatter", "two_classes", "two_skewed", "two_scatter"],
+        "units": 51, "repeats_done": 300, "repeats_planned": 300,
+    })
+    assert replication.not_tested_reason("two_feature", "PFC", "new", 40, 0, reliability, adopted) == ""
+    assert replication.not_tested_reason("two_feature", "PFC", "new", 20, 1, reliability, adopted) == ""  # 1 of 21
+    few = replication.not_tested_reason("two_feature", "PFC", "new", 8, 1, reliability, adopted)
+    assert few == "not tested: fewer than 10 main units"
+    lacking = replication.not_tested_reason("two_feature", "PFC", "new", 18, 2, reliability, adopted)
+    assert lacking == "not tested: 2 of 20 main units lack a feature"
+    unreliable = reliability.copy()
+    unreliable.loc[1, "reliability"] = 0.55
+    reason = replication.not_tested_reason("two_feature", "PFC", "new", 40, 0, unreliable, adopted)
+    assert reason == "no claim: reliability of peak_decay_ms is 0.55 in new"
+    reason = replication.not_tested_reason("two_feature", "CA3", "new", 40, 0, reliability, adopted)
+    assert reason == "no claim: no reliability of trough_to_peak_ms in new"
+    large = replication.not_tested_reason("two_feature", "PFC", "new", 103, 0, reliability, adopted)
+    assert large == "no claim: 103 units are more than twice the largest calibrated size (51)"
 
 
 def test_earlier_sessions(monkeypatch):
-    """The sessions listed before the new one; the first session, or an unknown one, stops the run."""
-    monkeypatch.setattr(replication, "SESSIONS", {"first": {}, "second": {}, "third": {}})
+    """The sessions listed before the new one, without those marked as a different chain; the
+    first session, or an unknown one, stops the run."""
+    made_up = {"first": {}, "second": {}, "third": {"different_chain": True}, "fourth": {}}
+    monkeypatch.setattr(replication, "SESSIONS", made_up)
+    monkeypatch.setattr(sessions, "SESSIONS", made_up)
     assert replication.earlier_sessions("third") == ["first", "second"]
+    assert replication.earlier_sessions("fourth") == ["first", "second"]
     assert replication.earlier_sessions("second") == ["first"]
     with pytest.raises(SystemExit):
         replication.earlier_sessions("first")

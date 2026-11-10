@@ -21,11 +21,14 @@ from sklearn.model_selection import RepeatedStratifiedKFold, permutation_test_sc
 import classes
 from class_calibration import adopted_settings, file_hash
 from class_rules import decide, statement
-from class_statements import PROCESSES, SUBSETS, TEST_REPEATS, detection_rates
+from class_statements import (
+    DETECTION_COLUMNS, PROCESSES, SUBSETS, TEST_REPEATS, detection_rates, load_reliability, no_claim_reason,
+    write_table,
+)
 from load_data import OUTPUT_DIR, PROJECT_DIR, load_analyzer, load_metrics, load_processing_chain
 from mixture import class_log_densities, eligible_class_counts, hard_labels
 from report import versions
-from sessions import REFERENCE_SESSION, SESSIONS, dataset_name
+from sessions import REFERENCE_SESSION, SESSIONS, dataset_name, is_different_chain
 
 MIN_TRANSFER_UNITS = 10  # an area of the new session is tested with at least this many main units
 REPLICATED_RAND = 0.8  # replicated: the refit's classes agree with the frozen ones at least this well
@@ -47,14 +50,33 @@ STORED_SETTINGS = {
     "waveforms": ["ms_before", "ms_after"],
     "templates": ["ms_before", "ms_after"],
 }
+# What the probe's own settings say of its built-in high-pass filter and of its reference, site by
+# site: fact -> the name the settings are stored under
+PROBE_SETTINGS = {"probe's built-in high-pass filter": "ap_hp_filters", "probe's reference": "references"}
+CHAIN_COLUMNS = ["probe", "fact", "reference", "new", "blocking"]
+REPLICATION_COLUMNS = (
+    [
+        "analysis", "fit", "frozen_round", "new_session", "frozen_classes", "frozen_reading_1", "frozen_reading_2",
+        "new_units", "new_no_features", "verdict", "earlier_classes", "new_classes", "class_shares_p",
+        "unmatched_units", "unmatched_share", "unmatched_p",
+    ]
+    + [f"gain_two_over_one_{entry}" for entry in ["gain", "low", "high", "p", "share_of_largest"]]
+    + [f"gain_three_over_two_{entry}" for entry in ["gain", "low", "high", "p", "share_of_largest"]]
+    + [
+        "classifier_accuracy", "classifier_p", "sessions_differ", "new_reading_1", "new_reading_2",
+        "new_bic_classes", "new_p_one_two", "rand_index",
+    ]
+    + list(DETECTION_COLUMNS)
+)
 
 
 def earlier_sessions(new_session):
-    """The sessions listed before the new one in sessions.py. Stops the run if there is none."""
+    """The sessions listed before the new one in sessions.py, without those marked as a different
+    chain. Stops the run if there is none."""
     known = list(SESSIONS)
     if new_session not in known or known.index(new_session) == 0:
         raise SystemExit(f"Name a session listed after the first one. Known sessions: {', '.join(known)}")
-    return known[: known.index(new_session)]
+    return [session for session in known[: known.index(new_session)] if not is_different_chain(session)]
 
 
 def load_frozen(earlier):
@@ -75,9 +97,10 @@ def load_frozen(earlier):
 
 def chain_facts(session, probe):
     """What is compared between sessions for one probe, as {fact: value}: the sampling rate, the
-    list of processing steps, the settings of the high-pass filter and of the reference, how the
-    stored waveforms and templates were cut, what the sorted files hold, and three facts that are
-    recorded only: the gain, the probe and the number of artifact events."""
+    list of processing steps, the settings of the high-pass filter and of the reference, the
+    probe's own built-in filter and reference, how the stored waveforms and templates were cut,
+    what the sorted files hold, and three facts that are recorded only: the gain, the probe and
+    the number of artifact events."""
     analyzer = load_analyzer(session, probe)
     steps = load_processing_chain(session, probe, analyzer)
     facts = {"sampling rate (Hz)": float(analyzer.sampling_frequency)}
@@ -100,6 +123,11 @@ def chain_facts(session, probe):
     facts["gain (uV per bit)"] = ", ".join(str(gain) for gain in gains)
     probe_notes = analyzer.get_probe().annotations
     facts["probe"] = f"{probe_notes.get('model_name', 'unknown')}, serial {probe_notes.get('serial_number', 'unknown')}"
+    site_settings = analyzer.get_probe().contact_annotations
+    for fact, stored_name in PROBE_SETTINGS.items():
+        if stored_name in site_settings:
+            values = np.unique(site_settings[stored_name])  # one value if every site is set alike
+            facts[fact] = ", ".join(str(value) for value in values)
     return facts
 
 
@@ -132,14 +160,16 @@ def is_blocking(fact, reference_value, new_value):
 
 def chain_differences(new_session, reference_session):
     """One row per fact that differs between the new session and the reference session, probe by
-    probe, with whether it makes the new session a different chain. A probe or a fact that only
-    one session has counts as a difference."""
+    probe, with whether it makes the new session a different chain. A fact that only one session
+    has counts as a difference. A probe that the new session lacks is recorded only: it adds no
+    units. A probe that only the new session has cannot be compared, so it is a different chain."""
     rows = []
+    for probe in SESSIONS[new_session]["probes"]:
+        if probe not in SESSIONS[reference_session]["probes"]:
+            rows.append({"probe": probe, "fact": "probe recorded", "reference": "no", "new": "yes", "blocking": True})
     for probe in SESSIONS[reference_session]["probes"]:
         if probe not in SESSIONS[new_session]["probes"]:
-            rows.append({
-                "probe": probe, "fact": "probe recorded", "reference": "yes", "new": "no", "blocking": True,
-            })
+            rows.append({"probe": probe, "fact": "probe recorded", "reference": "yes", "new": "no", "blocking": False})
             continue
         reference_facts = chain_facts(reference_session, probe)
         new_facts = chain_facts(new_session, probe)
@@ -208,7 +238,8 @@ def held_out_gain(smaller, larger, points, seed):
     mean over the units of the difference in log-density. Returns a dict: the gain, its 95%
     interval and one-sided p from GAIN_RESAMPLES resamples of the units (p = (1 + resampled means
     at or below 0) / (1 + resamples)), and the share of the summed gain that the LARGEST_UNITS
-    units with the largest gains contribute (NaN if the summed gain is not positive)."""
+    units with the largest gains contribute (NaN if the summed gain is not positive; above 1 when
+    the other units together lose)."""
     gains = unit_log_densities(points, larger) - unit_log_densities(points, smaller)
     rng = np.random.default_rng(seed)
     means = np.zeros(GAIN_RESAMPLES)
@@ -278,11 +309,29 @@ def shares_text(counts):
 
 def fit_points(table, analysis, fit, scaling):
     """The main units of one area that have every feature of an analysis: (their rows of the
-    table, their scaled points)."""
+    table, their scaled points, the number of the area's main units that lack a feature)."""
     points = classes.to_points(table, analysis, scaling)
-    members = (versions(table)[classes.MAIN] & (table.area == fit)).to_numpy()
-    positions = np.flatnonzero(members & ~np.isnan(points).any(axis=1))
-    return table.iloc[positions].reset_index(drop=True), points[positions]
+    members = (versions(table)[classes.MAIN] & classes.in_fit(table, fit)).to_numpy()
+    measured = ~np.isnan(points).any(axis=1)
+    positions = np.flatnonzero(members & measured)
+    return table.iloc[positions].reset_index(drop=True), points[positions], int(np.sum(members & ~measured))
+
+
+def not_tested_reason(analysis, fit, new_session, units, lacking, reliability, adopted):
+    """Why an analysis is not tested on the new session in one area, or "" if it is. In this
+    order: the area has fewer than MIN_TRANSFER_UNITS main units (rule 14); more than 5% of them
+    lack a feature of the analysis (rule 1); or the analysis makes no claim there, because a
+    feature's reliability in the new session is below 0.8 or the new units are more than twice
+    the largest calibrated size (rules 13 and 11). `units` are the area's main units that have
+    every feature and `lacking` those that do not."""
+    if units + lacking < MIN_TRANSFER_UNITS:
+        return f"not tested: fewer than {MIN_TRANSFER_UNITS} main units"
+    if lacking / (units + lacking) > classes.MAX_MISSING_SHARE:
+        return f"not tested: {lacking} of {units + lacking} main units lack a feature"
+    reason = no_claim_reason(analysis, fit, units, [new_session], reliability, adopted)
+    if reason != "":
+        return f"no claim: {reason}"
+    return ""
 
 
 def transfer(saved, earlier_points, new_points, seed):
@@ -369,17 +418,22 @@ def plot_panels(new_session, panels, scaling):
 def main(new_session):
     """Test one new session against the round frozen before it. Writes the differences in the
     processing chain and, unless the chain differs, the replication table and figure. The refits
-    and the classifiers run PROCESSES at a time, each in a process of its own on one thread."""
+    and the classifiers run PROCESSES at a time, each in a process of its own on one thread. A
+    fit whose refit or classifier fails is written as "error" with the reason. The run ends with
+    an error, after the table is written, if one failed or the table had to be written under
+    another name."""
     earlier = earlier_sessions(new_session)
     model, frozen_statements = load_frozen(earlier)
-    differences = pd.DataFrame(
-        chain_differences(new_session, REFERENCE_SESSION), columns=["probe", "fact", "reference", "new", "blocking"]
-    )
+    differences = pd.DataFrame(chain_differences(new_session, REFERENCE_SESSION), columns=CHAIN_COLUMNS)
     differences.to_csv(OUTPUT_DIR / f"class_replication_chain_{new_session}.csv", index=False)
     if differences.blocking.any():
         print(differences[differences.blocking].to_string(index=False))
-        raise SystemExit(f"{new_session} is a different chain: it is neither a replication nor pooled")
+        raise SystemExit(
+            f"{new_session} is a different chain: it is neither a replication nor pooled. "
+            f'Mark it in sessions.py with "different_chain": True'
+        )
     settings, adopted = adopted_settings()
+    reliability = load_reliability([new_session])
     scaling = model["scaling"]
     new_table = classes.load_table([new_session])
     earlier_table = classes.load_table(earlier)
@@ -387,29 +441,33 @@ def main(new_session):
     versions_listed = list(versions(new_table))
     rows = []
     panels = []
+    errors = 0
     tasks = {}  # (analysis, fit, "classifier" or "refit") -> the task that computes it
     os.environ["OMP_NUM_THREADS"] = "1"  # read by the processes started below
-    with ProcessPoolExecutor(max_workers=PROCESSES) as pool:
+    pool = ProcessPoolExecutor(max_workers=PROCESSES)
+    try:
         for analysis in classes.STATEMENT_ANALYSES:
             for fit in classes.analysed_areas(earlier):
                 if fit not in model["fits"][analysis]:
-                    continue  # the analysis had not started in this area when the round was frozen
+                    continue  # the analysis had not been fitted in this area when the round was frozen
                 saved = model["fits"][analysis][fit]
                 frozen = frozen_statements[
                     (frozen_statements.analysis == analysis) & (frozen_statements.fit == fit)
                     & (frozen_statements.version == classes.MAIN)
                 ].iloc[0]
-                new_units, new_points = fit_points(new_table, analysis, fit, scaling)
+                new_units, new_points, lacking = fit_points(new_table, analysis, fit, scaling)
                 row = {
                     "analysis": analysis, "fit": fit, "frozen_round": dataset_name(earlier), "new_session": new_session,
                     "frozen_classes": saved["chosen"], "frozen_reading_1": frozen.reading_1,
-                    "frozen_reading_2": frozen.reading_2, "new_units": len(new_points),
+                    "frozen_reading_2": frozen.reading_2, "new_units": len(new_points), "new_no_features": lacking,
                 }
                 rows.append(row)
-                if len(new_points) < MIN_TRANSFER_UNITS:
-                    row["verdict"] = f"not tested: fewer than {MIN_TRANSFER_UNITS} main units"
+                reason = not_tested_reason(analysis, fit, new_session, len(new_points), lacking, reliability, adopted)
+                if reason != "":
+                    row["verdict"] = reason
+                    print(f"{analysis}, {fit}: {reason}", flush=True)
                     continue
-                earlier_units, earlier_points = fit_points(earlier_table, analysis, fit, scaling)
+                earlier_units, earlier_points, earlier_lacking = fit_points(earlier_table, analysis, fit, scaling)
                 seed = REPLICATION_SEED + classes.fit_seed(analysis, fit, classes.MAIN, fits_listed, versions_listed)
                 entries, assigned, numbers = transfer(saved, earlier_points, new_points, seed)
                 row.update(entries)
@@ -427,7 +485,15 @@ def main(new_session):
             key = (row["analysis"], row["fit"])
             if key + ("classifier",) not in tasks:
                 continue
-            row["classifier_accuracy"], row["classifier_p"] = tasks[key + ("classifier",)].result()  # waits for it
+            failure = tasks[key + ("classifier",)].exception()  # waits for it
+            if failure is None and key + ("refit",) in tasks:
+                failure = tasks[key + ("refit",)].exception()
+            if failure is not None:
+                errors += 1
+                row["verdict"] = f"error: {failure!r}"
+                print(f"{key[0]}, {key[1]}: {row['verdict']}", flush=True)
+                continue
+            row["classifier_accuracy"], row["classifier_p"] = tasks[key + ("classifier",)].result()
             row["sessions_differ"] = bool(row["classifier_p"] <= DIFFER_LEVEL)
             if key + ("refit",) in tasks:
                 row.update(tasks[key + ("refit",)].result())
@@ -436,8 +502,15 @@ def main(new_session):
                 row["verdict"] = "refit not run: two classes are not eligible in the new session alone"
             row.update(detection_rates(adopted, len(classes.ANALYSES[row["analysis"]]), row["new_units"]))
             print(f"{key[0]}, {key[1]}: {row['verdict']}", flush=True)
-    pd.DataFrame(rows).to_csv(OUTPUT_DIR / f"class_replication_{new_session}.csv", index=False)
+    finally:
+        pool.shutdown(cancel_futures=True)  # after an interrupt, the tasks not yet started are dropped
+    path = OUTPUT_DIR / f"class_replication_{new_session}.csv"
+    written = write_table(rows, REPLICATION_COLUMNS, path)
     plot_panels(new_session, panels, scaling)
+    if errors > 0:
+        raise SystemExit(f"{errors} fits could not be tested: see verdict in the replication table")
+    if written != path:
+        raise SystemExit(f"Written under another name, because the file could not be replaced: {written.name}")
 
 
 if __name__ == "__main__":
