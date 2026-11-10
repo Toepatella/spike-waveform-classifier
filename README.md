@@ -15,14 +15,17 @@ steps before it, and also runs on its own with the same argument:
 5. `uv run firing.py <session>`: firing rate and LvR outside the artifact windows, saved as `outputs/firing_<session>.csv`.
 6. `uv run report.py <session>`: Task 2. Narrow shares per area for every version, saved as `outputs/narrow_shares_<session>.csv`.
 
-`uv run pytest` runs the tests of the measurement code in `tests/` on synthetic waveforms and
-spike trains; they need no recordings. `uv run checks.py <session>` checks a session's outputs
-against the reference unit table and independent recounts, printing PASS, FAIL or SKIP for each
-check. Rules fixed before later analyses are in `analysis_plan.md`.
+`uv run pytest` runs the tests of the measurement and class code in `tests/` on synthetic
+waveforms, spike trains and units; they need no recordings and take about two minutes.
+`uv run checks.py <session>` checks a session's outputs against reference copies and independent
+recounts, printing PASS, FAIL or SKIP for each check; with the first and the last session of a
+run it checks each of those sessions and the class tables fitted to them together. Rules fixed
+before later analyses are in `analysis_plan.md`.
 
-`outputs/` is not tracked by git, and the scripts recreate everything in it. `reference/0cb6002/`
-(also not tracked) holds copies of the unit table and metric histograms made with commit 0cb6002,
-which `checks.py` compares the current unit table against.
+`outputs/` is not tracked by git, and the scripts recreate everything in it. `reference/` (also
+not tracked) holds copies that `checks.py` compares the current tables against: in `0cb6002/` the
+unit table and metric histograms made with that commit, and in `05a67d1/` the unit, feature,
+firing and narrow-share tables and the processing record as they were before the class code.
 
 ## Good-cell rule
 
@@ -157,6 +160,143 @@ check, the SNR-only check, and the main analysis without the units with `rp_cont
 above 0.20, without the `near_wm_limit` units, and without the `bombcell_non_somatic` units.
 Columns: `units`, `no_ttp` (units without a trough-to-peak), `narrow`, and `narrow_share` (narrow
 over units with a trough-to-peak).
+
+## Classes by spike shape
+
+These scripts ask whether the main units of an area form classes by spike shape. Their rules were
+fixed in `analysis_plan.md` ("Objective 1: classes") before any class was fitted. `main.py` does
+not run them. Each takes one session, or the first and the last of a run of sessions listed in
+`sessions.py`, and fits the units of those sessions together. Output names carry the session, or
+`<first>_to_<last>`.
+
+1. `uv run reliability.py <session>`: how repeatable each feature is, per area.
+2. `uv run class_calibration.py all <features> <processes>`, then `uv run class_calibration.py summary`: the rules applied to simulated units.
+3. `uv run classes.py <sessions>`: the fits, each unit's class, the model file and the figures.
+4. `uv run class_statements.py <sessions>`: what each fit shows, as two readings.
+5. `uv run class_outside.py <sessions>`: how the classes differ in things that did not form them.
+6. `uv run replication.py <new session>`: a new session against the model frozen before it.
+
+Steps 2, 4 and 6 run several processes at once and take hours. The fits are small, so each
+process uses one thread; the number of threads changes the time and not the numbers.
+
+### Analyses, fits and versions
+
+| Analysis | Features | Units for two classes | For three |
+|---|---|---|---|
+| `two_feature` | `trough_to_peak_ms`, `peak_decay_ms` | 33 | 51 |
+| `four_feature` | `trough_to_peak_ms`, `half_width_ms`, `peak_trough_ratio`, `recovery_slope` | 87 | 132 |
+| `nine_feature` | those four, `peak_decay_ms`, `falling_phase_ms`, `rising_phase_ms`, `fall_slope`, `rise_slope` | 327 | 492 |
+| `width` (side check, no statement) | `trough_to_peak_ms` | 15 | 24 |
+
+- Each feature enters as its log10 (the log10 of its size for the two downward slopes), then as a
+  z-score with the mean and SD of the main units of the reference session (`REFERENCE_SESSION` in
+  `sessions.py`). The constants stay fixed when sessions are added.
+- A *fit* is one analysis in one area. The fit named `all_areas` holds every analysed area and is
+  descriptive only, because area and probe cannot be told apart.
+- The model is a Gaussian mixture in which each class has its own centre and its own spread in
+  every direction (a full covariance). A number of classes from 1 to 5 is *eligible* when the units
+  number at least 3 per free parameter. An analysis starts in an area once two classes are
+  eligible there; before that its row reads `not yet estimable`.
+- *BIC* scores a fit by its likelihood with a penalty per parameter; lower is better. The number
+  of classes is the eligible one with the lowest BIC, among the fits whose smallest class has 5
+  units or more. *ICL* is BIC with a further penalty for units that sit between classes.
+- Classes are numbered by their members' mean trough-to-peak, class 1 the narrowest. They are
+  named by shape (narrow-, intermediate-, broad-waveform), not by cell type. The unit table, the
+  summary and the outside checks use the number of classes chosen by BIC; whether those are
+  shown to be separate classes is what the statements say.
+- The *versions* are the six of the narrow-share report. The strict and SNR-only versions decide
+  their own eligible numbers of classes; the other three use the main version's.
+
+### Statements
+
+Each analysis, area and version (main, strict, SNR-only) gets two readings.
+
+- *Test by simulation* of K against K + 1 classes: both are fitted and the gain in likelihood is
+  taken. The same is done to 999 data sets drawn from the K-class fit. p is the share of those
+  with a gain at least as large as the units', counting the units' own.
+- *Valley ratio* of two classes: along the line of highest density joining their centres, the
+  lowest density between the two peaks over the lower peak. 1 means there is no dip.
+- *Stable*: in 200 random subsets of 80% of the units, at least 80% choose that many classes or
+  more, and each class reappears with a mean Jaccard overlap (units in both versions of the class
+  over units in either) of at least 0.75.
+- Reading 1: `no classes shown` (BIC chooses one class, or the test of 1 against 2 does not
+  reject); `two classes` (the two-class fit has a valley and is stable); otherwise `two components,
+  not shown to be separate classes`; `not testable` where two classes are not eligible.
+- Reading 2: `not run` after `no classes shown`; `not testable` where three classes are not
+  eligible; `no third component shown` (BIC chooses fewer than three, or the test of 2 against 3
+  does not reject); `more than two classes (candidate)` when BIC and ICL both choose three or
+  more, every pair of classes has a valley, the fit is stable and the intermediate-class check
+  does not object (`..., intermediate-class check pending` until that check has run); otherwise `a
+  third component, not shown to be a class`, with the first condition that failed.
+- A candidate is counted as support for more than two classes only after a later session
+  confirms it.
+- A main reading is *fragile* when the strict or SNR-only version reads differently although the
+  same number of classes is eligible there.
+
+`class_calibration.py` applies these rules to simulated units with one class, two classes and
+more, some skewed or with scattered units added. A *cell* is one such truth at one number of
+units. The test level and the valley limit (the *setting*) are the first of five listed pairs
+under which every cell of the smallest two sizes, 300 simulated sets each, gives at most 21 false
+calls. `outputs/class_calibration.csv` has one row per cell and setting: the readings' counts, the
+false calls with their exact 95% interval, whether the cell passes, and whether its rows were made
+with the current `mixture.py` and `class_rules.py` (`code_matches`). A change to either file means
+the calibration is run again. The table also shows how often real classes are found: the
+statements carry those rates at the nearest simulated size (`detect_...` columns).
+
+### Class outputs
+
+| File in `outputs/` | One row per | Holds |
+|---|---|---|
+| `feature_reliability_<session>.csv` | area and feature | the Spearman correlation between the feature measured on the odd and on the even stored spikes, that correlation corrected to a full template (`reliability`), and the share of broad units whose trough-to-peak moves by 0.1 ms or more between the halves |
+| `class_fits_<name>.csv` | analysis, fit, version and number of classes | units, units lacking a feature, parameters, log-likelihood, BIC, ICL, the smallest class, and which number was chosen |
+| `class_units_<name>.csv` | analysis, fit and main unit | its class, its probability of each class, its distance to each class in units of that class's spread, `uncertain` (probability of its class under 0.9) and `unmatched` (farther from every class than the threshold in the model file) |
+| `class_summary_<name>.csv` | analysis, fit and class | units, share with its 95% interval, range of trough-to-peak, medians of the features, rate and LvR, areas and sessions |
+| `class_model_<name>.json` | | the scaling constants, and per analysis and fit the mixture of every eligible number of classes, the number chosen and the unmatched threshold |
+| `class_statements_<name>.csv` | analysis, fit and tested version | the numbers behind the readings (`p_one_two`, `two_valley`, `two_share`, `two_overlap`, `p_two_three`, and `many_...` for the claim of more than two), the dip test on trough-to-peak, the two readings, the failed condition, what an extra class is called, the detection rates and the fragile marks |
+| `class_versions_<name>.csv` | analysis, fit and version | the classes chosen, their shares, and the adjusted Rand index against the main version (1 for the same classes, about 0 for chance agreement) |
+| `class_agreement_<name>.csv` | fit and pair of analyses | the adjusted Rand index between the two analyses' classes |
+| `class_outside_<name>.csv` | analysis, fit, version and variable | the narrowest class against the broadest: units, medians, the AUC (the chance that a unit of the first has the higher value; 0.5 is no difference) with its interval, and for rate and LvR a test across the classes |
+| `class_outside_by_class_<name>.csv` | analysis, fit, version and class | medians of rate, LvR, SNR, amplitude, spike count, contamination and depth, the units with the Bombcell flag, the footprint, and the correlation of rate and of LvR with trough-to-peak inside the class |
+
+Figures: `class_map_<name>_<analysis>_<fit>.png` (the classes on trough-to-peak against each other
+feature, the trough-to-peak histogram by class, BIC and ICL, and each class's mean waveform),
+`waveform_pca_<name>.png` (the waveform vectors' first two components by area, session and class;
+no fit uses them) and `class_outside_<name>.png` (LvR against rate by class).
+
+### Outside checks
+
+`class_outside.py` uses the classes chosen by BIC.
+
+- Three directions were stated before any fit: rate is higher in the narrowest class than in the
+  broadest in PFC and in CA3, and LvR is lower in the narrowest class in CA3. `met` needs a
+  one-sided p of 0.05 or less after the Holm correction over the three, read in the main version.
+  LvR in PFC has no stated direction.
+- A feature that formed an analysis's classes is not tested in that analysis. The other reliable
+  features get an AUC only.
+- The footprint decay length is the distance along the feature channel's column of sites at which
+  the peak-to-peak amplitude falls to 1/e of that channel's. Under 30 µm is called an axon-like
+  footprint. It is read on the PFC probe only (the other probe's columns are 103 µm apart), and it
+  changes no unit's inclusion or class.
+
+### A new session
+
+A session is opened only after the round before it is frozen: `uv run freeze.py <sessions>`
+copies `class_model_<name>.json` and `class_statements_<name>.csv` to `models/` (tracked by git;
+they hold no recordings) and prints the SHA-256 of each, which is written in `analysis_plan.md`.
+`replication.py` then tests the new session before it is fitted together with the earlier ones:
+
+- `class_replication_chain_<session>.csv`: every recorded difference in processing from the
+  reference session. A blocking difference (sampling rate, the high-pass filter, the reference,
+  how the waveforms were cut, what the sorted files hold) stops the run.
+- `class_replication_<session>.csv`, per analysis and area: the frozen classes' shares among the
+  new units and among the earlier ones; the new units that are unmatched; the gain in log-density
+  per new unit of the frozen two-class mixture over the one-class one, and of the three-class over
+  the two-class one; how well a classifier tells the new session from the earlier ones; the
+  readings of the new session fitted alone; and the `verdict` (`replicated`, `not replicated` or
+  `nothing to replicate`). A positive gain says the frozen classes describe the new units better
+  than a mixture with one class fewer; it does not show that every class is present among them,
+  which the class shares and the refit address.
+- `class_replication_<session>.png`: the new units over the frozen classes.
 
 ## Manual review
 

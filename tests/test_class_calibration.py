@@ -144,6 +144,45 @@ def test_file_hash_ignores_line_endings(tmp_path, monkeypatch):
     assert cal.file_hash("unix.py") != cal.file_hash("other.py")
 
 
+def test_rows_are_added_and_repeats_left(tmp_path, monkeypatch):
+    """A cell without a file has every repeat left; each row added takes its repeat off the list;
+    a truth and size that is not a cell is an error."""
+    monkeypatch.setattr(cal, "CELL_DIR", tmp_path)
+    assert cal.repeats_left("one_class", 51, 2) == list(range(GATING_REPEATS))
+    for repeat in [0, 2]:
+        cal.add_row({"truth": "one_class", "dimensions": 2, "units": 51, "repeat": repeat, "p_one_two": 0.5})
+    left = cal.repeats_left("one_class", 51, 2)
+    assert left[:3] == [1, 3, 4]
+    assert len(left) == GATING_REPEATS - 2
+    rows = pd.read_csv(cal.cell_path("one_class", 51, 2))
+    assert list(rows.repeat) == [0, 2]
+    assert list(rows.columns) == ["truth", "dimensions", "units", "repeat", "p_one_two"]
+    with pytest.raises(ValueError):
+        cal.repeats_left("one_class", 52, 2)
+
+
+def test_run_repeat():
+    """One repeat gives one row with the cell, the numbers of the rules and the hashes given, and
+    the same numbers when it is run again."""
+    hashes = {"mixture_sha256": "a", "class_rules_sha256": "b"}
+    row = cal.run_repeat("one_class", 51, 2, 0, hashes)
+    again = cal.run_repeat("one_class", 51, 2, 0, hashes)
+    assert row["truth"] == "one_class"
+    assert row["units"] == 51
+    assert row["repeat"] == 0
+    assert row["two_eligible"] is True
+    assert row["three_eligible"] is True
+    assert 0 < row["p_one_two"] <= 1
+    assert row["mixture_sha256"] == "a"
+    for key in row:
+        if key == "seconds":
+            continue
+        same = row[key] == again[key] or (np.isnan(row[key]) and np.isnan(again[key]))
+        assert same, key
+    other = cal.run_repeat("one_class", 51, 2, 1, hashes)
+    assert other["gain_one_two"] != row["gain_one_two"]  # another repeat is another draw
+
+
 def test_exact_interval():
     """The exact 95% interval of 21 of 300, against the beta quantiles that define it."""
     low, high = cal.exact_interval(21, 300)

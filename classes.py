@@ -532,6 +532,7 @@ def main(sessions):
     keyed = main_units.merge(own_area[["session", "probe", "unit_id", "class"]], on=["session", "probe", "unit_id"], how="left")
     plot_waveform_pca(name, main_units, vectors, keyed["class"].fillna(0).astype(int).to_numpy())
     chosen = fits_table[(fits_table.version == MAIN) & (fits_table.status == "fitted") & fits_table.chosen.astype(bool)]
+    chosen = chosen.astype({"classes": int, "smallest_class": int})  # whole numbers, read as decimals beside empty cells
     print("Classes chosen by BIC, main version:")
     print(chosen[["analysis", "fit", "units", "classes", "smallest_class"]].to_string(index=False))
     waiting = fits_table[(fits_table.version == MAIN) & (fits_table.status == "not yet estimable")]

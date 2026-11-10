@@ -6,7 +6,7 @@ that are.
 one row per repeat to outputs/class_calibration/<truth>_<features>d_<units>.csv, skipping repeats
 already there. `class_calibration.py list <features>` prints the cells of that number of features,
 gating cells first. `class_calibration.py all <features> <processes>` runs every cell of that
-number of features in that order, <processes> cells at a time. `class_calibration.py summary`
+number of features in that order, <processes> repeats at a time. `class_calibration.py summary`
 writes outputs/class_calibration.csv and the setting adopted for each number of features."""
 
 import csv
@@ -14,7 +14,7 @@ import hashlib
 import os
 import sys
 import time
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, as_completed
 
 import numpy as np
 import pandas as pd
@@ -184,59 +184,100 @@ def cell_path(truth, units, dimensions):
     return CELL_DIR / f"{truth}_{dimensions}d_{units}.csv"
 
 
-def run_cell(truth, units, dimensions):
-    """Run the repeats of one cell that are not in its file yet, adding one row per repeat: the
-    numbers of class_rules.decide, the seconds it took, and the hashes of the rule code."""
-    repeats = None
-    for listed_truth, listed_units, listed_repeats in cells(dimensions):
+def planned_repeats(truth, units, dimensions):
+    """The number of repeats planned for one cell. Raises ValueError if it is not a cell."""
+    for listed_truth, listed_units, repeats in cells(dimensions):
         if listed_truth == truth and listed_units == units:
-            repeats = listed_repeats
-    if repeats is None:
-        raise ValueError(f"{truth} at {units} units is not a cell of {dimensions} features")
-    CELL_DIR.mkdir(parents=True, exist_ok=True)
-    path = cell_path(truth, units, dimensions)
+            return repeats
+    raise ValueError(f"{truth} at {units} units is not a cell of {dimensions} features")
+
+
+def repeats_left(truth, units, dimensions):
+    """The repeats of one cell that are not in its file yet, in order."""
     done = set()
+    path = cell_path(truth, units, dimensions)
     if path.exists():
         done = set(pd.read_csv(path).repeat)
+    left = []
+    for repeat in range(planned_repeats(truth, units, dimensions)):
+        if repeat not in done:
+            left.append(repeat)
+    return left
+
+
+def rule_code_hashes():
+    """The SHA-256 of the two files of rule code, as the columns that every row carries."""
+    return {"mixture_sha256": file_hash("mixture.py"), "class_rules_sha256": file_hash("class_rules.py")}
+
+
+def run_repeat(truth, units, dimensions, repeat, hashes):
+    """One repeat of one cell, as a row: the cell and the repeat, the numbers of
+    class_rules.decide on its simulated units, the seconds it took, and the hashes given."""
+    started = time.perf_counter()
+    # the data and the rules use different random numbers: the data's come from the cell and the
+    # repeat, the rules' from a seed apart for each repeat
     truth_names = list(TRUTHS) + [FOUR_CLASS]
+    rng = np.random.default_rng([truth_names.index(truth), units, dimensions, repeat])
+    if truth == FOUR_CLASS:
+        points = draw_four_class(units, rng)
+    else:
+        points = draw_truth(truth, units, dimensions, rng)
     counts = eligible_class_counts(units, dimensions)
-    hashes = {"mixture_sha256": file_hash("mixture.py"), "class_rules_sha256": file_hash("class_rules.py")}
-    for repeat in range(repeats):
-        if repeat in done:
-            continue
-        started = time.perf_counter()
-        # the data and the rules use different random numbers: the data's come from the cell and
-        # the repeat, the rules' from a seed apart for each repeat
-        rng = np.random.default_rng([truth_names.index(truth), units, dimensions, repeat])
-        if truth == FOUR_CLASS:
-            points = draw_four_class(units, rng)
-        else:
-            points = draw_truth(truth, units, dimensions, rng)
-        numbers, fits = decide(points, counts, 10000 * (repeat + 1), TEST_REPEATS, SUBSETS, STOP_AFTER)
-        row = {"truth": truth, "dimensions": dimensions, "units": units, "repeat": repeat}
-        row.update(numbers)
-        row["seconds"] = round(time.perf_counter() - started, 2)
-        row.update(hashes)
-        is_new = not path.exists()
-        with open(path, "a", newline="", encoding="utf-8") as f:
-            writer = csv.DictWriter(f, fieldnames=list(row))
-            if is_new:
-                writer.writeheader()
-            writer.writerow(row)
-    print(f"{truth} {units} units, {dimensions} features: {repeats} repeats in {path.name}", flush=True)
+    numbers, fits = decide(points, counts, 10000 * (repeat + 1), TEST_REPEATS, SUBSETS, STOP_AFTER)
+    row = {"truth": truth, "dimensions": dimensions, "units": units, "repeat": repeat}
+    row.update(numbers)
+    row["seconds"] = round(time.perf_counter() - started, 2)
+    row.update(hashes)
+    return row
+
+
+def add_row(row):
+    """Add one repeat's row to the end of its cell's file, with the column names if the file is
+    new."""
+    CELL_DIR.mkdir(parents=True, exist_ok=True)
+    path = cell_path(row["truth"], row["units"], row["dimensions"])
+    is_new = not path.exists()
+    with open(path, "a", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=list(row))
+        if is_new:
+            writer.writeheader()
+        writer.writerow(row)
+
+
+def run_cell(truth, units, dimensions):
+    """Run the repeats of one cell that are not in its file yet, one after another."""
+    hashes = rule_code_hashes()
+    for repeat in repeats_left(truth, units, dimensions):
+        add_row(run_repeat(truth, units, dimensions, repeat, hashes))
+    print(f"{truth} {units} units, {dimensions} features: every repeat is in {cell_path(truth, units, dimensions).name}")
 
 
 def run_cells(dimensions, processes):
-    """Run every cell of one number of features, in the order of cells(), `processes` cells at a
-    time. Each cell runs in a process of its own, on one thread: the fits are small, and they run
-    faster on one thread each than when every process starts as many threads as the machine has."""
+    """Run every repeat that is not in a file yet, of every cell of one number of features, in the
+    order of cells(), `processes` repeats at a time.
+
+    Each repeat runs in one of `processes` processes, each on one thread: the fits are small, and
+    they run faster on one thread each than when every process starts as many threads as the
+    machine has. Only this process writes the files, one row as each repeat finishes. A repeat
+    that fails is printed and left out; the others go on.
+    """
     os.environ["OMP_NUM_THREADS"] = "1"  # read by the processes started below
+    hashes = rule_code_hashes()
+    failed = 0
     with ProcessPoolExecutor(max_workers=processes) as pool:
-        started = []
+        started = {}  # each repeat's task -> the cell and repeat it runs
         for truth, units, repeats in cells(dimensions):
-            started.append(pool.submit(run_cell, truth, units, dimensions))
-        for cell in started:
-            cell.result()  # an error inside a cell is raised here
+            for repeat in repeats_left(truth, units, dimensions):
+                task = pool.submit(run_repeat, truth, units, dimensions, repeat, hashes)
+                started[task] = (truth, units, repeat)
+        print(f"{dimensions} features: {len(started)} repeats to run", flush=True)
+        for task in as_completed(started):
+            if task.exception() is None:
+                add_row(task.result())
+            else:
+                failed += 1
+                print(f"FAILED {started[task]}: {task.exception()!r}", flush=True)
+    print(f"{dimensions} features: finished, {failed} repeats failed", flush=True)
 
 
 def reading_counts(rows, level, valley_limit):

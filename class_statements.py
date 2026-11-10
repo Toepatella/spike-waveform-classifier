@@ -4,6 +4,9 @@ setting the calibration adopted for its number of features. All six versions are
 main, and the analyses with each other. The rules are in analysis_plan.md under "Objective 1:
 classes"."""
 
+import os
+from concurrent.futures import ProcessPoolExecutor
+
 import numpy as np
 import pandas as pd
 from sklearn.metrics import adjusted_rand_score
@@ -17,6 +20,7 @@ from sessions import dataset_name, sessions_from_command_line
 
 TEST_REPEATS = 999  # simulated data sets per test
 SUBSETS = 200  # stability subsets
+PROCESSES = 6  # versions read at the same time
 TESTED_VERSIONS = [classes.MAIN, "strict check", "SNR-only check"]  # the versions that get readings
 QUARTER = 0.25  # an intermediate-width class lies at least this share of the gap from both ends
 # The calibration truths whose detection rates are printed beside the readings: column -> (truth,
@@ -178,7 +182,8 @@ def agreement_rows(fit, main_fits):
 def main(sessions):
     """Write the statements of every analysis that has started (main, strict and SNR-only
     versions of each area's fit), the comparison of all six versions with main, and the agreement
-    between analyses."""
+    between analyses. The versions are read PROCESSES at a time, each in a process of its own on
+    one thread."""
     name = dataset_name(sessions)
     settings, adopted = adopted_settings()
     table = classes.load_table(sessions)
@@ -186,43 +191,56 @@ def main(sessions):
     areas = classes.analysed_areas(sessions)
     fits_listed = classes.fit_names(sessions)
     scaling = classes.fit_scaling(table, masks[classes.MAIN] & table.area.isin(areas))
-    statement_rows = []
     all_version_rows = []
     all_agreement_rows = []
-    for fit in areas:
-        main_fits = {}
-        for analysis in classes.ANALYSES:
-            dimensions = len(classes.ANALYSES[analysis])
-            inputs = classes.version_inputs(table, masks, analysis, fit, areas, scaling, fits_listed)
-            fit_rows, fitted = classes.fit_versions(analysis, fit, inputs)
-            if classes.MAIN not in fitted:
-                continue
-            main_fits[analysis] = fitted[classes.MAIN]
-            all_version_rows = all_version_rows + version_rows(analysis, fit, fitted)
-            if analysis not in classes.STATEMENT_ANALYSES:
-                continue  # the width side check gets no statement
-            if dimensions not in settings:
-                raise SystemExit(f"No setting adopted for {dimensions} features: the calibration is not complete")
-            level, valley_limit = settings[dimensions]
-            rows = []
-            for version in TESTED_VERSIONS:
-                base = {
-                    "analysis": analysis, "fit": fit, "version": version, "level": level,
-                    "valley_limit": valley_limit,
-                }
-                if version in fitted:
-                    base["eligible"] = " ".join(str(count) for count in fitted[version]["counts"])
-                    base.update(read_version(fitted[version], level, valley_limit))
-                    base.update(detection_rates(adopted, dimensions, base["units"]))
-                else:
-                    base["units"] = len(inputs[version]["points"])
-                    base["reading_1"] = "not testable"
-                    base["reading_2"] = "not testable"
-                rows.append(base)
-                print(f"{analysis}, {fit}, {version}: {base['reading_1']} / {base['reading_2']}", flush=True)
+    groups = []  # for each analysis and fit with statements: the rows of its tested versions, main first
+    readings = {}  # (analysis, fit, version) -> the task that reads that version
+    os.environ["OMP_NUM_THREADS"] = "1"  # read by the processes started below
+    with ProcessPoolExecutor(max_workers=PROCESSES) as pool:
+        for fit in areas:
+            main_fits = {}
+            for analysis in classes.ANALYSES:
+                dimensions = len(classes.ANALYSES[analysis])
+                inputs = classes.version_inputs(table, masks, analysis, fit, areas, scaling, fits_listed)
+                fit_rows, fitted = classes.fit_versions(analysis, fit, inputs)
+                if classes.MAIN not in fitted:
+                    continue
+                main_fits[analysis] = fitted[classes.MAIN]
+                all_version_rows = all_version_rows + version_rows(analysis, fit, fitted)
+                if analysis not in classes.STATEMENT_ANALYSES:
+                    continue  # the width side check gets no statement
+                if dimensions not in settings:
+                    raise SystemExit(f"No setting adopted for {dimensions} features: the calibration is not complete")
+                level, valley_limit = settings[dimensions]
+                rows = []
+                for version in TESTED_VERSIONS:
+                    row = {
+                        "analysis": analysis, "fit": fit, "version": version, "level": level,
+                        "valley_limit": valley_limit,
+                    }
+                    if version in fitted:
+                        row["eligible"] = " ".join(str(count) for count in fitted[version]["counts"])
+                        readings[(analysis, fit, version)] = pool.submit(
+                            read_version, fitted[version], level, valley_limit
+                        )
+                    else:
+                        row["units"] = len(inputs[version]["points"])
+                        row["reading_1"] = "not testable"
+                        row["reading_2"] = "not testable"
+                    rows.append(row)
+                groups.append(rows)
+            all_agreement_rows = all_agreement_rows + agreement_rows(fit, main_fits)
+        statement_rows = []
+        for rows in groups:
+            for row in rows:
+                key = (row["analysis"], row["fit"], row["version"])
+                if key in readings:
+                    row.update(readings[key].result())  # waits until that version has been read
+                    dimensions = len(classes.ANALYSES[row["analysis"]])
+                    row.update(detection_rates(adopted, dimensions, row["units"]))
+                print(f"{key[0]}, {key[1]}, {key[2]}: {row['reading_1']} / {row['reading_2']}", flush=True)
             mark_fragile(rows)
             statement_rows = statement_rows + rows
-        all_agreement_rows = all_agreement_rows + agreement_rows(fit, main_fits)
     pd.DataFrame(statement_rows).to_csv(OUTPUT_DIR / f"class_statements_{name}.csv", index=False)
     pd.DataFrame(all_version_rows).to_csv(OUTPUT_DIR / f"class_versions_{name}.csv", index=False)
     pd.DataFrame(all_agreement_rows).to_csv(OUTPUT_DIR / f"class_agreement_{name}.csv", index=False)

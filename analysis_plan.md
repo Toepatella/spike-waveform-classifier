@@ -182,24 +182,33 @@ Rules:
 12. **Outside checks**, for every analysis and all six versions; "met" is judged on main.
     - log10 firing rate and LvR by class (Mann–Whitney for two classes, Kruskal–Wallis for more;
       the AUC with a bootstrap 95% interval). Every unit counts in its most probable class; a
-      unit whose probability of that class is under 0.9 is marked uncertain.
+      unit whose probability of that class is under 0.9 is marked uncertain. The classes are
+      those of the number chosen by BIC. The AUC is that of the narrowest class against the
+      broadest; its interval is the 2.5th to 97.5th percentile over 2,000 resamples of each
+      class's units.
     - Directions, stated after the unit table, the narrow shares, the trough-to-peak histograms
       and the rate–LvR figure of the first session had been seen: rate is higher in the narrowest
       than in the broadest class in the prefrontal fit and in CA3; LvR is lower in the narrowest
       class in CA3. Met: that sign with a one-sided p of 0.05 or less, Holm-corrected over the
-      three. LvR in the prefrontal fit has no stated direction (published results conflict, and 9
-      of the 21 narrow main units of the first session are known to be bursty): two-sided, with
-      the distributions shown. Broad CA3 against broad prefrontal units is descriptive.
+      three; a direction that cannot be tested, because its fit has one class or the analysis has
+      not started there, still counts as one of the three. LvR in the prefrontal fit has no
+      stated direction (published results conflict, and 9 of the 21 narrow main units of the
+      first session are known to be bursty): two-sided, with the distributions shown. The
+      broadest class of CA3 against the broadest class of the prefrontal fit is descriptive: the
+      AUC and its interval, no test.
     - The Spearman correlation of rate and of LvR with trough-to-peak inside each class.
     - Each remaining reliable feature's AUC between classes. `pre_peak_ratio` and
       `pre_peak_width_ms` are reported, not interpreted (a zero-phase high-pass filter makes a
       lobe before the trough). No test is run on a feature that formed the classes.
     - By class: SNR, amplitude, spike count, contamination, depth, session, the share with the
-      Bombcell flag, and the footprint decay length (the distance along the feature channel's
-      column at which the peak-to-peak amplitude falls to 1/e of that channel's) with the share
-      under 30 µm, called an axon-like footprint. The footprint is read in the prefrontal fit
-      only: on the hippocampal probe the columns are 103 µm apart. Expected: axon-like units
-      concentrate in the narrowest class. It changes no unit's inclusion or class.
+      Bombcell flag, and the footprint decay length with the share under 30 µm, called an
+      axon-like footprint. The decay length is the distance from the feature channel, along its
+      own column of sites, at which the peak-to-peak amplitude first falls below 1/e of that
+      channel's (on the straight line between the two sites either side), averaged over the
+      upward and downward directions that reach it within the unit's stored channels. The
+      footprint is read in the prefrontal fit only: on the hippocampal probe the columns are
+      103 µm apart. Expected: axon-like units concentrate in the narrowest class. It changes no
+      unit's inclusion or class.
 13. **Reliability gate**, on every session before its units are fitted (measurement only).
     Split-half reliability of each feature within each area's main units: the features are
     measured on the average of the odd-numbered and of the even-numbered stored spikes, and the
@@ -210,15 +219,21 @@ Rules:
     recovery slope 0.87 / 0.92 / 0.91; falling phase 0.99 / 0.98 / 0.97; rising phase 1.00 / 0.99 /
     0.99; fall slope 0.99 / 0.99 / 0.97; rise slope 0.99 / 0.96 / 0.95. No analysis is held back.
 14. **Every new session is tested before it is pooled.** A session is opened only after the round
-    before it is frozen: its model is copied to `models/` and its SHA-256 is recorded below.
+    before it is frozen: its model and its statements table are copied to `models/`, and the
+    SHA-256 of each file's text (with Unix line endings) is recorded below.
     - The session's processing record is compared with the reference session's. A difference in
       sampling rate, in the high-pass filter's corner, order or direction, in the reference, in
       the template window or the cap on spikes per template, in the sorter or the state of
       curation, or a missing metric column, makes the session "different chain": it is neither a
       replication nor pooled. Gain, probe serial and the number of events are recorded only.
+      Two sampling rates count as the same within 1 Hz, because each probe's clock is calibrated
+      and the stored rates differ after the decimal point. The sorted files do not name the
+      sorter: what is compared is the kind of saved sorting and the properties saved with it,
+      and the sorter's name and version are recorded from whoever sorted the data.
     - Transfer, in each area with at least 10 main units, for each analysis that had started: the
       frozen model labels the new units. Class shares are compared with the earlier sessions'
-      (Fisher's exact test; a seeded Monte Carlo version for more than two classes). A unit is
+      (Fisher's exact test for two classes; for more, the chi-square statistic of the
+      sessions-by-classes table against 9,999 seeded shuffles of which units are new). A unit is
       *unmatched* if its distance to the nearest class is above the threshold: the k-th smallest
       of the n such distances of the frozen model's own units, each scored by a model fitted
       without it (10-fold), with k the smallest whole number at or above 0.95 × (n + 1). The share
@@ -228,16 +243,21 @@ Rules:
       the new session "two classes" with an adjusted Rand index of 0.8 or more against the
       transferred labels is *replicated*; frozen "two classes" and anything else is *not
       replicated*, printed with the detection rate at that size; frozen anything else is *nothing
-      to replicate*.
+      to replicate*. The new session is read under the setting of the frozen round. The adjusted
+      Rand index is between the new session's own two-class labels and the frozen two-class
+      mixture's labels of the same units.
     - Held-out gain: the mean, over the new units, of the difference in log-density between the
       frozen two-class and one-class models, and between the frozen three-class and two-class
-      models where three were eligible; with a 95% interval and a one-sided p from 9,999 resamples
-      of the units, and the share of the gain that the five largest units contribute.
-    - Session against the earlier sessions: the balanced accuracy of a logistic regression on the
-      analysis's features (stratified 10-fold, repeated 10 times) and its p from 1,999 shuffles of
-      the session labels. It is a lower bound on session-to-session variation on one track. If p
-      is 0.05 or less, the next round's tables are headed "sessions differ" and its model is not
-      named the reference without a dated decision.
+      models where three were eligible; with a 95% interval (the 2.5th to 97.5th percentile) and a
+      one-sided p from 9,999 resamples of the units, p = (1 + resampled means at or below 0) /
+      (1 + 9,999), and the share of the summed gain that the five units with the largest gains
+      contribute.
+    - Session against the earlier sessions: the balanced accuracy of a logistic regression with
+      balanced class weights on the analysis's scaled features (stratified 10-fold, repeated 10
+      times) and its p from 1,999 shuffles of the session labels. It is a lower bound on
+      session-to-session variation on one track. If p is 0.05 or less, the replication table marks
+      "sessions differ" and the next round's model is not named the reference without a dated
+      decision.
     - The next round fits all sessions together by the same rules, with a class-by-session table.
       Analyses that have become eligible start there. From three sessions on, each analysis is
       also fitted with each session left out in turn, and the left-out session's transferred

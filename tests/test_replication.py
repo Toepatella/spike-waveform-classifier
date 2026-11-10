@@ -1,0 +1,166 @@
+"""Tests of the parts of the replication that need no recordings: the comparison of class shares,
+the unmatched test, the held-out gain, the session classifier, the refit and the verdict, on
+made-up points and labels."""
+
+import numpy as np
+import pytest
+from scipy import stats
+
+import replication
+from mixture import fit_mixture
+
+# The rule's numbers as analysis_plan.md states them, written out here rather than imported
+MIN_TRANSFER_UNITS = 10
+REPLICATED_RAND = 0.8
+RATE_TOLERANCE_HZ = 1.0
+
+
+def two_groups(seed, sizes, distance):
+    """Points in two dimensions from two round groups of SD 1, `distance` apart on the first axis."""
+    rng = np.random.default_rng(seed)
+    points = rng.normal(0.0, 1.0, size=(sizes[0] + sizes[1], 2))
+    points[sizes[0]:, 0] += distance
+    return points
+
+
+def test_stated_numbers():
+    """The numbers the rule states."""
+    assert replication.MIN_TRANSFER_UNITS == MIN_TRANSFER_UNITS
+    assert replication.REPLICATED_RAND == REPLICATED_RAND
+    assert replication.RATE_TOLERANCE_HZ == RATE_TOLERANCE_HZ
+    assert replication.SHARE_SHUFFLES == 9999
+    assert replication.GAIN_RESAMPLES == 9999
+    assert replication.LARGEST_UNITS == 5
+    assert (replication.CLASSIFIER_FOLDS, replication.CLASSIFIER_REPEATS, replication.CLASSIFIER_SHUFFLES) == (10, 10, 1999)
+    assert replication.DIFFER_LEVEL == 0.05
+
+
+def test_class_counts_and_text():
+    """Units per class, and the text that lists them with their shares."""
+    labels = np.array([1, 1, 2, 3, 3, 3, 3, 3])
+    assert replication.class_counts(labels, 3) == [2, 1, 5]
+    assert replication.class_counts(labels, 4) == [2, 1, 5, 0]
+    assert replication.shares_text([1, 3]) == "class 1: 1 (0.25); class 2: 3 (0.75)"
+
+
+def test_class_shares_p(monkeypatch):
+    """Two classes use Fisher's exact test; more use shuffles: equal shares give a large p, very
+    different shares the smallest p the shuffles allow; one class gives no p."""
+    monkeypatch.setattr(replication, "SHARE_SHUFFLES", 499)
+    earlier = np.array([1] * 20 + [2] * 30)
+    new = np.array([1] * 25 + [2] * 15)
+    by_fisher = stats.fisher_exact([[20, 30], [25, 15]]).pvalue
+    assert replication.class_shares_p(earlier, new, 2, 0) == pytest.approx(by_fisher)
+    earlier = np.array([1] * 20 + [2] * 20 + [3] * 20)
+    same = np.array([1] * 10 + [2] * 10 + [3] * 10)
+    different = np.array([1] * 28 + [2] * 1 + [3] * 1)
+    assert replication.class_shares_p(earlier, same, 3, 0) > 0.9
+    assert replication.class_shares_p(earlier, different, 3, 0) == 1 / 500
+    assert replication.class_shares_p(earlier, same, 3, 0) == replication.class_shares_p(earlier, same, 3, 0)
+    assert np.isnan(replication.class_shares_p(np.ones(10), np.ones(5), 1, 0))
+
+
+def test_unmatched_p_against_simulation():
+    """The beta-binomial p equals how often at least that many new units lie beyond a threshold
+    that was itself the 50th smallest of 51 like units."""
+    rng = np.random.default_rng(0)
+    runs = 20000
+    at_least_five = 0
+    for run in range(runs):
+        threshold = np.sort(rng.random(51))[50 - 1]
+        if np.sum(rng.random(40) > threshold) >= 5:
+            at_least_five += 1
+    assert replication.unmatched_p(5, 40, 51, 50) == pytest.approx(at_least_five / runs, abs=0.01)
+    assert replication.unmatched_p(0, 40, 51, 50) == 1.0
+    assert replication.unmatched_p(30, 40, 51, 50) < 1e-6
+
+
+def test_held_out_gain(monkeypatch):
+    """A second class that is there predicts new units better; a second class that is not there
+    does not. The same seed gives the same numbers."""
+    monkeypatch.setattr(replication, "GAIN_RESAMPLES", 999)
+    earlier = two_groups(1, [60, 90], 5.0)
+    new = two_groups(2, [40, 60], 5.0)
+    real = replication.held_out_gain(fit_mixture(earlier, 1, 5, 0), fit_mixture(earlier, 2, 5, 0), new, 3)
+    assert real["gain"] > 0.3
+    assert real["low"] > 0
+    assert real["low"] < real["gain"] < real["high"]
+    assert real["p"] <= 0.01
+    assert 0 < real["share_of_largest"] < 0.5
+    assert real == replication.held_out_gain(fit_mixture(earlier, 1, 5, 0), fit_mixture(earlier, 2, 5, 0), new, 3)
+    one_group = two_groups(3, [150, 0], 0.0)
+    more_of_it = two_groups(4, [100, 0], 0.0)
+    none = replication.held_out_gain(fit_mixture(one_group, 1, 5, 0), fit_mixture(one_group, 2, 5, 0), more_of_it, 3)
+    assert none["gain"] < 0.05
+    assert none["p"] > 0.05
+
+
+def test_unit_log_densities():
+    """One round class of SD 1 at the origin: the log-density at the centre is -ln(2 pi)."""
+    numbers = {"weights": np.array([1.0]), "means": np.zeros((1, 2)), "covariances": np.array([np.eye(2)])}
+    values = replication.unit_log_densities(np.array([[0.0, 0.0], [1.0, 0.0]]), numbers)
+    assert values[0] == pytest.approx(-np.log(2 * np.pi))
+    assert values[1] == pytest.approx(-np.log(2 * np.pi) - 0.5)
+
+
+def test_session_classifier(monkeypatch):
+    """Units from one distribution cannot be told apart by session; units shifted by 3 SD can."""
+    monkeypatch.setattr(replication, "CLASSIFIER_REPEATS", 1)
+    monkeypatch.setattr(replication, "CLASSIFIER_SHUFFLES", 39)
+    earlier = two_groups(5, [80, 0], 0.0)
+    alike = two_groups(6, [40, 0], 0.0)
+    accuracy, p = replication.session_classifier(earlier, alike, 0)
+    assert 0.3 < accuracy < 0.65
+    assert p > 0.05
+    shifted = alike + np.array([3.0, 0.0])
+    accuracy, p = replication.session_classifier(earlier, shifted, 0)
+    assert accuracy > 0.9
+    assert p == 1 / 40
+
+
+def test_refit_and_verdict(monkeypatch):
+    """New units with the same two groups as the frozen mixture read "two classes" and agree with
+    its labels: replicated. One group only is not replicated; a frozen fit without two classes has
+    nothing to replicate."""
+    monkeypatch.setattr(replication, "TEST_REPEATS", 19)
+    monkeypatch.setattr(replication, "SUBSETS", 10)
+    frozen_two = fit_mixture(two_groups(1, [40, 60], 6.0), 2, 20, 0)
+    new = two_groups(2, [25, 35], 6.0)
+    result = replication.refit(new, [1, 2, 3], 0, 0.05, 1.0, frozen_two)
+    assert result["new_reading_1"] == "two classes"
+    assert result["rand_index"] > 0.9
+    assert replication.verdict("two classes", result["new_reading_1"], result["rand_index"]) == "replicated"
+    one_group = two_groups(3, [60, 0], 0.0)
+    result = replication.refit(one_group, [1, 2, 3], 0, 0.05, 1.0, frozen_two)
+    assert result["new_reading_1"] == "no classes shown"
+    assert replication.verdict("two classes", result["new_reading_1"], result["rand_index"]) == "not replicated"
+    assert replication.verdict("two classes", "two classes", 0.79) == "not replicated"
+    assert replication.verdict("two classes", "two classes", REPLICATED_RAND) == "replicated"
+    assert replication.verdict("no classes shown", "two classes", 1.0) == "nothing to replicate"
+    assert replication.verdict("two components, not shown to be separate classes", "two classes", 1.0) == "nothing to replicate"
+
+
+def test_is_blocking():
+    """Sampling rates within 1 Hz are the same chain; the step list and the saved results are
+    recorded only; a missing metric column or a changed filter setting is a different chain."""
+    assert not replication.is_blocking("sampling rate (Hz)", 30000.158, 30000.216)
+    assert replication.is_blocking("sampling rate (Hz)", 30000.158, 25000.0)
+    assert not replication.is_blocking("processing steps", "a > b", "a > b > c")
+    assert not replication.is_blocking("saved results", "templates, waveforms", "templates")
+    assert not replication.is_blocking("metric columns", "num_spikes, snr", "num_spikes, snr, extra")
+    assert replication.is_blocking("metric columns", "num_spikes, snr", "num_spikes")
+    assert replication.is_blocking("sorting properties", "group, original_cluster_id", "group")
+    assert replication.is_blocking("HighpassFilterRecording freq_min", "300", "150")
+    assert replication.is_blocking("waveforms ms_after", "2.0", "3.0")
+    assert replication.is_blocking("kind of sorting", "NumpySorting", "PhySortingExtractor")
+
+
+def test_earlier_sessions(monkeypatch):
+    """The sessions listed before the new one; the first session, or an unknown one, stops the run."""
+    monkeypatch.setattr(replication, "SESSIONS", {"first": {}, "second": {}, "third": {}})
+    assert replication.earlier_sessions("third") == ["first", "second"]
+    assert replication.earlier_sessions("second") == ["first"]
+    with pytest.raises(SystemExit):
+        replication.earlier_sessions("first")
+    with pytest.raises(SystemExit):
+        replication.earlier_sessions("unknown")
