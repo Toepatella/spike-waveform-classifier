@@ -93,7 +93,9 @@ Rules:
    calibration and on recorded units alike. One class is fitted by formula: the mean, and the
    covariance with divisor n plus the 0.001. The log-likelihood is computed from the fitted
    weights, means and covariances. Classes are numbered by their members' mean trough-to-peak in
-   ms, narrowest first.
+   ms, narrowest first. A fit that stops at the 1,000 iterations without having converged is
+   marked in the table of fits; a round that holds one is not frozen until a dated note here
+   says what is done with it.
 5. **Eligible numbers of classes.** K from 1 to 5, as long as the units number at least 3 times
    the free parameters of the mixture, (K − 1) + K·d + K·d(d + 1)/2 for d features. Two classes
    need 33 units with two features, 87 with four and 327 with nine; three classes need 51, 132 and

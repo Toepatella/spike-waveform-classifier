@@ -217,7 +217,8 @@ table.
   other analyses go on. No class is fitted, the side check included, before some number of
   features has an adopted setting.
 - `classes.py` prints the fits that did not converge within 1,000 iterations, if any; the fits
-  table has the mark (`converged`).
+  table has the mark (`converged`). `checks.py` fails a round that holds one: the rules say that
+  such a round is not frozen until a dated note in `analysis_plan.md` settles it.
 - *BIC* scores a fit by its likelihood with a penalty per parameter; lower is better. The number
   of classes is the eligible one with the lowest BIC, among the fits whose smallest class has 5
   units or more. *ICL* is BIC with a further penalty for units that sit between classes.
@@ -312,17 +313,26 @@ with its own code and its own copies of the rules' numbers:
   footprint from the stored templates);
 - the calibration: every cell's counts, false calls and interval under the adopted setting;
 - a new session's test: the class counts, the p of the shares, the unmatched units and their p,
-  the held-out gains and the verdict;
-- a frozen round: the SHA-256 of both frozen files, and that they equal the files in `outputs/`.
+  the held-out gains, the new session's own number of classes and its Rand index (fitted again
+  from the seed in the table), the verdict, and that the test rests on 999 data sets, 200 subsets,
+  1,999 shuffles and 10 repeats; in the chain table, each row's blocking mark from its own fact
+  and values; and for a session pooled in a round, that it was tested;
+- a frozen round: the SHA-256 of both frozen files, and that they equal the files in `outputs/`;
+- each session's reliability table, from the stored spikes (the features of each half are
+  measured by `features.py`).
 
-It cannot recount what needs the simulations or the classifier run again: the p-values, gains and
+It cannot recount what needs the simulations or the classifier run again: the p-values and
 stability numbers of the statements (it checks that they are there, lie on the grid of 999 data
-sets or 200 subsets, and give the readings), a new session's own readings and Rand index, and the
-classifier's accuracy and p. An interval from resampling (of an AUC, of a held-out gain) and a p
-from shuffles are compared with the check's own resamples, within the range in which two such
-estimates differ. An empty detection rate is accepted: its calibration cell was unfinished when
-the statements were written. The facts of the chain table come from the recording files and are
-not recounted.
+sets or 200 subsets, and give the readings), the p and the stability behind a new session's own
+readings (it checks that the first reading is one that the session's fits and p allow), and the
+classifier's accuracy and p. The observed gains of the tests are not recounted either. An
+interval from resampling (of an AUC, of a held-out gain) and a p from shuffles are compared with
+the check's own resamples, within the range in which two such estimates differ: an interval of a
+level between about 89% and 98.5% passes as 95% for an AUC, between about 92% and 98% for a gain.
+An empty detection rate is accepted: its calibration cell was unfinished when the table was
+written. Likewise a `no claim` that names a smaller calibrated size than today's is accepted if
+the fit had more than twice that many units: the calibration has gone on since. The facts of the
+chain table come from the recording files and are not recounted.
 
 ### Outside checks
 
@@ -361,9 +371,10 @@ holds no blocking difference.
 - `class_replication_<session>.csv`, per analysis and area: the frozen classes' shares among the
   new units and among the earlier ones; the new units that are unmatched; the gain in log-density
   per new unit of the frozen two-class mixture over the one-class one, and of the three-class over
-  the two-class one; how well a classifier tells the new session from the earlier ones; the
-  readings of the new session fitted alone; and the `verdict` (`replicated`, `not replicated` or
-  `nothing to replicate`). A positive gain says the frozen classes describe the new units better
+  the two-class one; how well a classifier tells the new session from the earlier ones, with the
+  shuffles and repeats it ran; the readings of the new session fitted alone, with the simulated
+  data sets and subsets behind them and the seed of its fits; and the `verdict` (`replicated`,
+  `not replicated` or `nothing to replicate`). A positive gain says the frozen classes describe the new units better
   than a mixture with one class fewer; it does not show that every class is present among them,
   which the class shares and the refit address. The share of the gain from the five units with
   the largest gains is above 1 when the other units together lose.

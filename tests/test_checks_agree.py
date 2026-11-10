@@ -539,16 +539,17 @@ def test_share_p_recount_agrees(monkeypatch):
     rng = np.random.default_rng(14)
     earlier = rng.integers(1, 3, 60)
     new = rng.integers(1, 3, 40)
-    p, tolerance = checks.shares_p_recount(earlier, new, 2)
-    assert tolerance == 0.0
+    p = checks.shares_p_recount(earlier, new, 2)
     assert abs(p - replication.class_shares_p(earlier, new, 2, 0)) <= 1e-9
     for shift in [0.0, 0.25]:  # the same shares, and a class that is more common among the new units
         earlier = rng.choice([1, 2, 3], 120, p=[0.3, 0.3, 0.4])
         new = rng.choice([1, 2, 3], 70, p=[0.3 + shift, 0.3 - shift, 0.4])
-        p, tolerance = checks.shares_p_recount(earlier, new, 3)
+        p = checks.shares_p_recount(earlier, new, 3)
         for seed in range(3):
-            assert abs(p - replication.class_shares_p(earlier, new, 3, seed)) <= tolerance
-    assert np.isnan(checks.shares_p_recount(earlier, new, 1)[0])
+            by_code = replication.class_shares_p(earlier, new, 3, seed)
+            assert abs(p - by_code) <= checks.shuffled_p_tolerance(by_code, p)
+    assert np.isnan(checks.shares_p_recount(earlier, new, 1))
+    assert checks.shuffled_p_tolerance(np.nan, 0.3) == 0.0
 
 
 def test_gain_recount_agrees():
@@ -576,3 +577,120 @@ def test_gain_recount_agrees():
         assert not recount["low_from"] <= by_code["low"] + 0.2 * width <= recount["low_to"]
         assert not recount["high_from"] <= by_code["high"] - 0.2 * width <= recount["high_to"]
     assert checks.percentile_bracket(0.025, 9999) == pytest.approx((0.0112, 0.0409), abs=0.0005)
+
+
+def test_chain_marks_agree():
+    """The checks' own reading of rule 14's list of differences against replication.is_blocking,
+    and the marks that replication.chain_differences gives a fact or a probe that only one
+    session has."""
+    steps = "PhaseShiftRecording > HighpassFilterRecording > CommonReferenceRecording"
+    differences = [
+        ("sampling rate (Hz)", 30000.158, 30000.216), ("sampling rate (Hz)", 30000.158, 25000.0),
+        ("sampling rate (Hz)", 30000.0, 30001.0), ("sampling rate (Hz)", 30000.0, 30001.5),
+        ("processing steps", steps, steps + " > InterpolateMotionRecording"),
+        ("processing steps", steps, steps + " > BandpassFilterRecording"),
+        ("processing steps", steps, "PhaseShiftRecording > HighpassFilterRecording"),
+        ("processing steps", steps, "PhaseShiftRecording > CommonReferenceRecording > HighpassFilterRecording"),
+        ("saved results", "templates, waveforms", "templates"), ("gain (uV per bit)", "2.3438", "4.6875"),
+        ("probe", "NP1015, serial 1", "NP1015, serial 2"), ("artifact events", "640", "512"),
+        ("metric columns", "num_spikes, snr", "num_spikes, snr, extra"), ("metric columns", "num_spikes, snr", "num_spikes"),
+        ("sorting properties", "group, original_cluster_id", "group"),
+        ("HighpassFilterRecording freq_min", "300", "150"), ("HighpassFilterRecording margin_ms", "5.0", "10.0"),
+        ("CommonReferenceRecording operator", "median", "average"), ("waveforms ms_after", "2.0", "3.0"),
+        ("kind of sorting", "NumpySorting", "PhySortingExtractor"),
+        ("probe's built-in high-pass filter", "0", "1"), ("probe's reference", "0", "1"),
+    ]
+    blocking = 0
+    for fact, reference, new in differences:
+        by_code = replication.is_blocking(fact, reference, new)
+        assert checks.chain_row_blocks(fact, reference, new) == by_code, fact
+        assert checks.chain_row_blocks(fact, str(reference), str(new)) == by_code, fact  # as read back from the table
+        blocking += by_code
+    assert 0 < blocking < len(differences)
+    # a fact that one session lacks: a different chain unless the fact is recorded only
+    assert checks.chain_row_blocks("HighpassFilterRecording direction", "missing", "forward-backward")
+    assert checks.chain_row_blocks("probe's reference", "0", "missing")
+    assert not checks.chain_row_blocks("artifact events", "640", "missing")
+    # a probe that the new session lacks is recorded only; one that only it has is a different chain
+    assert not checks.chain_row_blocks("probe recorded", "yes", "no")
+    assert checks.chain_row_blocks("probe recorded", "no", "yes")
+
+
+def test_chain_marks_of_written_rows_agree(monkeypatch):
+    """Every row that replication.chain_differences writes carries the mark the checks derive from
+    it: a difference in a setting, a fact only one session records, a probe only one session has."""
+    made_up = {
+        "reference": {"probes": {"PFC": ["PFC"], "HPC": ["CA3"]}},
+        "new": {"probes": {"PFC": ["PFC"], "HPC2": ["DG"]}},
+    }
+    monkeypatch.setattr(replication, "SESSIONS", made_up)
+    facts = {
+        "reference": {"sampling rate (Hz)": 30000.2, "HighpassFilterRecording freq_min": "300", "artifact events": "640"},
+        "new": {"sampling rate (Hz)": 30000.9, "HighpassFilterRecording freq_min": "150", "probe's reference": "0"},
+    }
+
+    def made_up_facts(session, probe):
+        return facts[session]
+
+    monkeypatch.setattr(replication, "chain_facts", made_up_facts)
+    rows = replication.chain_differences("new", "reference")
+    assert len(rows) == 6
+    for row in rows:
+        assert checks.chain_row_blocks(row["fact"], row["reference"], row["new"]) == row["blocking"], row
+
+
+def test_waited_at_an_earlier_size():
+    """A "no claim" for size that names a size the calibration had reached before is accepted once
+    the calibration has gone on; any other text is not."""
+    rows = []
+    for units in [51, 100, 217]:
+        for truth in checks.ONE_CLASS_TRUTHS + checks.TWO_CLASS_TRUTHS:
+            rows.append({"dimensions": 2, "truth": truth, "units": units, "repeats_done": 100, "repeats_planned": 100})
+    now = pd.DataFrame(rows)  # the largest calibrated size is now 217; it was 100 when the table was written
+    assert checks.largest_calibrated(now, 2) == 217
+    earlier = "202 units are more than twice the largest calibrated size (100)"
+    assert checks.waited_at_an_earlier_size(earlier, "", 202, 2, now)
+    still = "500 units are more than twice the largest calibrated size (217)"
+    assert checks.waited_at_an_earlier_size("500 units are more than twice the largest calibrated size (100)", still, 500, 2, now)
+    assert not checks.waited_at_an_earlier_size("202 units are more than twice the largest calibrated size (150)", "", 202, 2, now)
+    assert not checks.waited_at_an_earlier_size("202 units are more than twice the largest calibrated size (51)", "", 202, 2, now)
+    assert not checks.waited_at_an_earlier_size("203 units are more than twice the largest calibrated size (100)", "", 202, 2, now)
+    assert not checks.waited_at_an_earlier_size("130 units are more than twice the largest calibrated size (100)", "", 130, 2, now)
+    assert not checks.waited_at_an_earlier_size(earlier, "reliability of peak_decay_ms is 0.50 in S1", 202, 2, now)
+    assert not checks.waited_at_an_earlier_size("", "", 202, 2, now)
+    before = now[now.units <= 100]  # the calibration as it was: nothing to accept, the texts must agree
+    assert not checks.waited_at_an_earlier_size(earlier, earlier, 202, 2, before)
+
+
+def test_refit_recount_agrees(monkeypatch):
+    """A new session's own number of classes by BIC and its Rand index against the frozen
+    two-class mixture, recounted by the checks from the seed, equal those of replication.refit."""
+    monkeypatch.setattr(replication, "TEST_REPEATS", 19)  # quick readings: the fits are the same
+    monkeypatch.setattr(replication, "SUBSETS", 10)
+    rng = np.random.default_rng(16)
+    earlier = np.vstack([rng.normal(0.0, 1.0, (40, 2)), rng.normal([5.0, 0.0], 1.0, (60, 2))])
+    frozen_two = mixture.fit_mixture(earlier, 2, 20, 0)
+    seen = []
+    for new in [
+        np.vstack([rng.normal(0.0, 1.0, (25, 2)), rng.normal([5.0, 0.0], 1.0, (35, 2))]),  # the same two groups
+        rng.normal(2.5, 1.0, (60, 2)),  # one group between them
+    ]:
+        counts = mixture.eligible_class_counts(len(new), 2)
+        by_code = replication.refit(new, counts, 4321, 0.05, 1.0, frozen_two)
+        recount = checks.refit_recount(new, 2, by_code["refit_seed"], classes.plain(frozen_two))
+        assert recount["bic_classes"] == by_code["new_bic_classes"]
+        assert abs(recount["rand_index"] - by_code["rand_index"]) <= 1e-9
+        seen.append(by_code["new_bic_classes"])
+        row = dict(by_code)
+        row["frozen_reading_1"] = "two classes"
+        row["verdict"] = replication.verdict("two classes", by_code["new_reading_1"], by_code["rand_index"])
+        monkeypatch.setattr(checks, "TEST_DATA_SETS", 19)
+        monkeypatch.setattr(checks, "STABILITY_SUBSETS", 10)
+        assert checks.refit_problems(row, recount, 0.05, 1.0) == []
+        changed = dict(row)
+        changed["rand_index"] = row["rand_index"] - 0.3
+        assert "rand_index" in checks.refit_problems(changed, recount, 0.05, 1.0)
+        changed = dict(row)
+        changed["new_reading_1"] = "two classes" if row["new_reading_1"] == "no classes shown" else "no classes shown"
+        assert len(checks.refit_problems(changed, recount, 0.05, 1.0)) > 0
+    assert seen == [2, 1]

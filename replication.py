@@ -63,8 +63,9 @@ REPLICATION_COLUMNS = (
     + [f"gain_two_over_one_{entry}" for entry in ["gain", "low", "high", "p", "share_of_largest"]]
     + [f"gain_three_over_two_{entry}" for entry in ["gain", "low", "high", "p", "share_of_largest"]]
     + [
-        "classifier_accuracy", "classifier_p", "sessions_differ", "new_reading_1", "new_reading_2",
-        "new_bic_classes", "new_p_one_two", "rand_index",
+        "classifier_accuracy", "classifier_p", "classifier_shuffles", "classifier_repeats", "sessions_differ",
+        "new_reading_1", "new_reading_2", "new_bic_classes", "new_p_one_two", "new_drawn_one_two", "new_subsets",
+        "refit_seed", "rand_index",
     ]
     + list(DETECTION_COLUMNS)
 )
@@ -224,8 +225,12 @@ def unmatched_p(unmatched_units, new_units, threshold_units, rank):
     """One-sided p of at least this many of the new units being unmatched, if the new units were
     like the frozen model's own. The threshold is the rank-th smallest of threshold_units
     distances, so the share of like units beyond it follows a beta distribution and their number
-    among the new units a beta-binomial one."""
-    return float(stats.betabinom.sf(unmatched_units - 1, new_units, threshold_units - rank + 1, rank))
+    among the new units a beta-binomial one. The chances of this many unmatched units and of
+    every larger number are added up, which keeps a very small p (one minus the chance of fewer
+    would lose it)."""
+    counts = np.arange(unmatched_units, new_units + 1)
+    chances = stats.betabinom.pmf(counts, new_units, threshold_units - rank + 1, rank)
+    return float(min(1.0, chances.sum()))
 
 
 def unit_log_densities(points, numbers):
@@ -261,7 +266,7 @@ def session_classifier(earlier_points, new_points, seed):
     """How well the new units can be told from the earlier ones: the balanced accuracy of a
     logistic regression with balanced class weights (stratified CLASSIFIER_FOLDS-fold, repeated
     CLASSIFIER_REPEATS times) and its p against CLASSIFIER_SHUFFLES shuffles of which units are
-    new. Returns (accuracy, p)."""
+    new. Returns a dict: the accuracy, its p, and the shuffles and repeats that were run."""
     points = np.vstack([earlier_points, new_points])
     is_new = np.array([0] * len(earlier_points) + [1] * len(new_points))
     folds = RepeatedStratifiedKFold(n_splits=CLASSIFIER_FOLDS, n_repeats=CLASSIFIER_REPEATS, random_state=seed)
@@ -269,13 +274,17 @@ def session_classifier(earlier_points, new_points, seed):
         LogisticRegression(class_weight="balanced", max_iter=1000), points, is_new,
         scoring="balanced_accuracy", cv=folds, n_permutations=CLASSIFIER_SHUFFLES, random_state=seed,
     )
-    return float(accuracy), float(p)
+    return {
+        "classifier_accuracy": float(accuracy), "classifier_p": float(p),
+        "classifier_shuffles": len(shuffled), "classifier_repeats": folds.get_n_splits() // CLASSIFIER_FOLDS,
+    }
 
 
 def refit(points, counts, seed, level, valley_limit, frozen_two):
     """The new units fitted on their own. Returns a dict: their two readings under the setting,
-    and the adjusted Rand index of their own two-class labels against the frozen two-class
-    mixture's labels of the same units."""
+    the number of classes by BIC and the first test's p behind them, how many simulated data sets
+    and subsets they rest on, the seed of the fits, and the adjusted Rand index of their own
+    two-class labels against the frozen two-class mixture's labels of the same units."""
     numbers, fits = decide(points, counts, seed, TEST_REPEATS, SUBSETS, None)
     check_reading = ""
     if not np.isnan(numbers["claimed_classes"]):
@@ -286,6 +295,7 @@ def refit(points, counts, seed, level, valley_limit, frozen_two):
     return {
         "new_reading_1": readings["reading_1"], "new_reading_2": readings["reading_2"],
         "new_bic_classes": numbers["bic_classes"], "new_p_one_two": numbers["p_one_two"],
+        "new_drawn_one_two": numbers["drawn_one_two"], "new_subsets": SUBSETS, "refit_seed": seed,
         "rand_index": float(adjusted_rand_score(frozen_labels, own_labels)),
     }
 
@@ -493,7 +503,7 @@ def main(new_session):
                 row["verdict"] = f"error: {failure!r}"
                 print(f"{key[0]}, {key[1]}: {row['verdict']}", flush=True)
                 continue
-            row["classifier_accuracy"], row["classifier_p"] = tasks[key + ("classifier",)].result()
+            row.update(tasks[key + ("classifier",)].result())
             row["sessions_differ"] = bool(row["classifier_p"] <= DIFFER_LEVEL)
             if key + ("refit",) in tasks:
                 row.update(tasks[key + ("refit",)].result())

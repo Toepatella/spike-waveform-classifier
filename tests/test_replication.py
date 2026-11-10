@@ -73,8 +73,13 @@ def test_unmatched_p_against_simulation():
         if np.sum(rng.random(40) > threshold) >= 5:
             at_least_five += 1
     assert replication.unmatched_p(5, 40, 51, 50) == pytest.approx(at_least_five / runs, abs=0.01)
-    assert replication.unmatched_p(0, 40, 51, 50) == 1.0
+    assert replication.unmatched_p(0, 40, 51, 50) == pytest.approx(1.0, abs=1e-12)
+    assert replication.unmatched_p(0, 40, 51, 50) <= 1.0
     assert replication.unmatched_p(30, 40, 51, 50) < 1e-6
+    # a very small p keeps its digits: one of 2 new units beyond the largest of 3 has the chance
+    # 1 - (3/4)(4/5) = 0.4, and all 60 new units beyond the 50th of 51 is far below 1e-15
+    assert replication.unmatched_p(1, 2, 3, 3) == pytest.approx(0.4, rel=1e-12)
+    assert 0 < replication.unmatched_p(60, 60, 51, 50) < 1e-20
 
 
 def test_held_out_gain(monkeypatch):
@@ -111,13 +116,14 @@ def test_session_classifier(monkeypatch):
     monkeypatch.setattr(replication, "CLASSIFIER_SHUFFLES", 39)
     earlier = two_groups(5, [80, 0], 0.0)
     alike = two_groups(6, [40, 0], 0.0)
-    accuracy, p = replication.session_classifier(earlier, alike, 0)
-    assert 0.3 < accuracy < 0.65
-    assert p > 0.05
+    result = replication.session_classifier(earlier, alike, 0)
+    assert 0.3 < result["classifier_accuracy"] < 0.65
+    assert result["classifier_p"] > 0.05
+    assert (result["classifier_shuffles"], result["classifier_repeats"]) == (39, 1)
     shifted = alike + np.array([3.0, 0.0])
-    accuracy, p = replication.session_classifier(earlier, shifted, 0)
-    assert accuracy > 0.9
-    assert p == 1 / 40
+    result = replication.session_classifier(earlier, shifted, 0)
+    assert result["classifier_accuracy"] > 0.9
+    assert result["classifier_p"] == 1 / 40
 
 
 def test_refit_and_verdict(monkeypatch):
@@ -131,6 +137,7 @@ def test_refit_and_verdict(monkeypatch):
     result = replication.refit(new, [1, 2, 3], 0, 0.05, 1.0, frozen_two)
     assert result["new_reading_1"] == "two classes"
     assert result["rand_index"] > 0.9
+    assert (result["new_drawn_one_two"], result["new_subsets"], result["refit_seed"]) == (19, 10, 0)
     assert replication.verdict("two classes", result["new_reading_1"], result["rand_index"]) == "replicated"
     one_group = two_groups(3, [60, 0], 0.0)
     result = replication.refit(one_group, [1, 2, 3], 0, 0.05, 1.0, frozen_two)
