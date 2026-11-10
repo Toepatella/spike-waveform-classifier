@@ -261,6 +261,37 @@ wheels = [
 ]
 
 [[package]]
+name = "diptest"
+version = "0.12.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/17/ea/ce9f60b50d03c25509d244db0eaefa049a16aa7954f0e13f3b6740afe130/diptest-0.12.0.tar.gz", hash = "sha256:ade99868da603b674521718ed38e53aee2eb5d9bf47b03930eb149169cb973cd", size = 89047, upload-time = "2026-10-18T19:18:52.514Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/9f/8f/72fe70c1190b15083dfb5def794f5c40387628b2157e2adaba899e0f59e8/diptest-0.12.0-cp313-cp313-macosx_13_0_arm64.whl", hash = "sha256:4f73b92cd8e171100a2b763ca4cd7f50242aa48557beae0bd50f30caa0b3e809", size = 384605, upload-time = "2026-10-18T19:18:15.265Z" },
+    { url = "https://files.pythonhosted.org/packages/45/29/6c84812e1b52187fa5f4341648d154ec8e8bee71a42a7629154cef9a400c/diptest-0.12.0-cp313-cp313-macosx_13_0_x86_64.whl", hash = "sha256:3a59a85139dea2a97e2fe6a937fc04114cf71804122b0398184456dbc5e6e8ed", size = 422846, upload-time = "2026-10-18T19:18:16.743Z" },
+    { url = "https://files.pythonhosted.org/packages/ad/83/1325e85dd662b7d135131e89c0eea7e909dc69fa84269c27b129f09049a2/diptest-0.12.0-cp313-cp313-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:be9e8b63aecc84213958e75df2aa3b2dac8aa63f256a7383053126c27b9e8180", size = 242869, upload-time = "2026-10-18T19:18:18.398Z" },
+    { url = "https://files.pythonhosted.org/packages/11/c3/bc13d20e142c82d8647faf1dc67dbe738742d28722b3cb3cf8edec14eb46/diptest-0.12.0-cp313-cp313-win_amd64.whl", hash = "sha256:b585496306c4a34a527520d045d45234b86c2914450e73128a7fd6d2b88530c5", size = 422815, upload-time = "2026-10-18T19:18:20.094Z" },
+    { url = "https://files.pythonhosted.org/packages/54/3f/2f6f515013a5eecc2e9349324d9216369e2fbae1f820f9c8f82e00d14c00/diptest-0.12.0-cp314-cp314-macosx_13_0_arm64.whl", hash = "sha256:9f704075be78896abdb564aebad1fa50e957aff4c043f8c71a35b8af8091646c", size = 384664, upload-time = "2026-10-18T19:18:21.663Z" },
+    { url = "https://files.pythonhosted.org/packages/c2/ef/f412f9ec314939da4e77a73942509c88dc115fe96b56442f967abcc6aad7/diptest-0.12.0-cp314-cp314-macosx_13_0_x86_64.whl", hash = "sha256:70f565bcca7d86930607ba13ee8f2ba1635de36c9c3d047e25ffbef89f04f708", size = 422938, upload-time = "2026-10-18T19:18:23.133Z" },
+    { url = "https://files.pythonhosted.org/packages/64/89/7054cf560d30c783c619ef9501ede2cf8e2e26a16f562f4426b58940e0b1/diptest-0.12.0-cp314-cp314-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:152b50793939afee0e55f7341410c788ce15f2105898b383563ccd89826889f4", size = 243063, upload-time = "2026-10-18T19:18:24.593Z" },
+    { url = "https://files.pythonhosted.org/packages/a2/c7/6052eb3a00797a9f39ddd5b670c8184128ccabd60bd02f28aeeb11292581/diptest-0.12.0-cp314-cp314-win_amd64.whl", hash = "sha256:1c9d30ba561e0b51530e2c373fcf8bb3b625a821ee5d5c6f96dd081f0f939394", size = 434907, upload-time = "2026-10-18T19:18:26.105Z" },
+    { url = "https://files.pythonhosted.org/packages/f3/a4/7cb426d5d3ab40cad54de6ffadeed2d4ba31593d227a01db611a41a58c2a/diptest-0.12.0-cp314-cp314t-macosx_13_0_arm64.whl", hash = "sha256:9113b2f4e9bd164fbadc5b673f362bc5f23ca304287e3525a1055f02e850732e", size = 389372, upload-time = "2026-10-18T19:18:27.557Z" },
+    { url = "https://files.pythonhosted.org/packages/e9/3d/d1938ff69800e68303ea81873cfcecd199d66613827d71da535b47f62ff5/diptest-0.12.0-cp314-cp314t-macosx_13_0_x86_64.whl", hash = "sha256:f0567ad9f4ad4198489e2b1720ccb7b83a243a9be32f851beb1d9f1f1f52f691", size = 426845, upload-time = "2026-10-18T19:18:29.11Z" },
+    { url = "https://files.pythonhosted.org/packages/b3/fd/f6bb167c09e430afedfa6095e517ebfc8abdf72affbe5efb8032a3cf8b96/diptest-0.12.0-cp314-cp314t-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:2093bf2b1bf92a36cd7a8a1225016021224288a64eb6f543ccf2ee08d3ad4715", size = 244163, upload-time = "2026-10-18T19:18:30.879Z" },
+    { url = "https://files.pythonhosted.org/packages/76/7b/020fd10be2204ff78e8eb5480f56fc05a706868cf28aa37622f8f83770cf/diptest-0.12.0-cp314-cp314t-win_amd64.whl", hash = "sha256:23ad9295f3b3aeca31f0eb019b728f4c46248dd9a5f8649802dd806547b0e51b", size = 439136, upload-time = "2026-10-18T19:18:32.312Z" },
+    { url = "https://files.pythonhosted.org/packages/55/9d/52efb3cd8dede7418b229a1cab827bee5bce2a8080aea5ba73b1d1345713/diptest-0.12.0-cp315-cp315-macosx_13_0_arm64.whl", hash = "sha256:a309d1ed1cf8c409fe1bd3297f76df6e0b4b6adc25489bc60df717f061ba115f", size = 384668, upload-time = "2026-10-18T19:18:34.05Z" },
+    { url = "https://files.pythonhosted.org/packages/07/55/b6919d6a267e80b59453f63622ca2a2d084b10774df0f78afbef38e3ae09/diptest-0.12.0-cp315-cp315-macosx_13_0_x86_64.whl", hash = "sha256:1b55b2eed1f5167e19b0713fc6d7bbe4f3c4e5a178c1207f2e4d2a441a21cc48", size = 422946, upload-time = "2026-10-18T19:18:35.721Z" },
+    { url = "https://files.pythonhosted.org/packages/e8/5d/393ae196d81172d8a9c0befe198452819140fde5ae19c8031dbdc2e2f4a5/diptest-0.12.0-cp315-cp315-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:d569d50e2aa3d67816248bd89036a9d5e6bc1889ff85279f7ef41501840af35e", size = 243061, upload-time = "2026-10-18T19:18:37.126Z" },
+    { url = "https://files.pythonhosted.org/packages/f2/77/c353d95910082ff4168d722814baccdc81ce37f23e3e2960ab8e17cbdbe8/diptest-0.12.0-cp315-cp315-win_amd64.whl", hash = "sha256:189bec7a90714bd6754243146973350bbccc508032d7cbf045cdbfca00e77451", size = 434904, upload-time = "2026-10-18T19:18:38.678Z" },
+    { url = "https://files.pythonhosted.org/packages/d3/08/d00e6263ec9e136e6f0a0ed5b2ee3d7df978331c6c755178bce743de8616/diptest-0.12.0-cp315-cp315t-macosx_13_0_arm64.whl", hash = "sha256:dafcdac32633ca697793cdde82158b48e6dc5b3ca2c04b7cb1d7033505761900", size = 389334, upload-time = "2026-10-18T19:18:40.115Z" },
+    { url = "https://files.pythonhosted.org/packages/f6/be/14473029b2c48d9df0a6dccd31a13c441676d08dd4abb8e13de39176657c/diptest-0.12.0-cp315-cp315t-macosx_13_0_x86_64.whl", hash = "sha256:ba8792497d5f55740ec4d45a47311a45789243dc096dbcb7aefd2f37943eeba3", size = 426754, upload-time = "2026-10-18T19:18:41.674Z" },
+    { url = "https://files.pythonhosted.org/packages/fe/ba/bf189891ec7aa4885b487538f3d6517fa936c919401baa00117bdf3c71e0/diptest-0.12.0-cp315-cp315t-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:29c33aaceec5678b03ce0abb831bd4e8d88aef3accb205147a40f01dd0476f25", size = 244355, upload-time = "2026-10-18T19:18:43.105Z" },
+    { url = "https://files.pythonhosted.org/packages/94/89/6fb79538942703bcd77b42cb4c8845e12dbb37de60bebba7d3ef77be7c28/diptest-0.12.0-cp315-cp315t-win_amd64.whl", hash = "sha256:c525512068d17675339b003ae19219b7b41becb7dda09d7cc6d80c40c76a84f1", size = 439111, upload-time = "2026-10-18T19:18:44.519Z" },
+]
+
+[[package]]
 name = "donfig"
 version = "0.8.1.post1"
 source = { registry = "https://pypi.org/simple" }
@@ -1205,6 +1236,7 @@ name = "spike-waveform-classifier"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
+    { name = "diptest" },
     { name = "matplotlib" },
     { name = "numcodecs", version = "0.15.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.14'" },
     { name = "numcodecs", version = "0.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.14'" },
@@ -1222,6 +1254,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "diptest", specifier = ">=0.12.0" },
     { name = "matplotlib", specifier = ">=3.11.2" },
     { name = "numcodecs", specifier = ">=0.15.2" },
     { name = "numpy", specifier = ">=2.5.4" },

@@ -2,20 +2,24 @@
 
 import sys
 
-# One entry per session, named like its folder in the data directory. "probes" maps each probe
-# folder to the areas analysed on it; the area names must match the probe's area-limits file.
-# animal, insertion and track are kept for pooling sessions later; no step reads them yet.
+# One entry per session, named like its folder in the data directory, in recording order. "probes"
+# maps each probe folder to the areas analysed on it; the area names must match the probe's
+# area-limits file. animal, insertion and track describe how sessions relate; no step reads them.
 SESSIONS = {
     "2026-07-21": {
         "animal": "Mars",  # from the SpikeGLX folder name in the recording's provenance
-        "insertion": "unknown",  # acute or chronic: not recorded in the files
-        "track": "unknown",  # penetration track: not recorded in the files
+        "insertion": "acute",  # the probes are inserted anew each session, so each session's neurons are new
+        "track": "same trajectory each session",
         "probes": {
             "PFC": ["PFC"],
             "HPC": ["CA3", "DG"],
         },
     },
 }
+
+# The session whose main units give the scaling constants of the class fits. It stays the same when
+# sessions are added, so that saved class models remain comparable between rounds.
+REFERENCE_SESSION = "2026-07-21"
 
 
 def session_from_command_line():
@@ -26,3 +30,39 @@ def session_from_command_line():
         known = ", ".join(sorted(SESSIONS))
         raise SystemExit(f"Name one known session. Known sessions: {known}")
     return sys.argv[1]
+
+
+def sessions_between(first, last):
+    """Every session listed in SESSIONS from first to last, both included, in recording order.
+    Raises ValueError if either is unknown or last comes before first."""
+    known = list(SESSIONS)
+    if first not in known or last not in known:
+        raise ValueError(f"unknown session; known sessions: {', '.join(known)}")
+    start = known.index(first)
+    stop = known.index(last)
+    if stop < start:
+        raise ValueError(f"{last} is listed before {first}")
+    return known[start:stop + 1]
+
+
+def sessions_from_command_line():
+    """The sessions named on the command line: one session, or the first and the last of a run,
+    which stands for every session listed between them. Stops the run, listing the known sessions,
+    unless one or two known sessions are named in recording order."""
+    names = sys.argv[1:]
+    try:
+        if len(names) == 1:
+            return sessions_between(names[0], names[0])
+        if len(names) == 2:
+            return sessions_between(names[0], names[1])
+    except ValueError as error:
+        raise SystemExit(f"{error}")
+    known = ", ".join(SESSIONS)
+    raise SystemExit(f"Name one session, or the first and last of a run. Known sessions: {known}")
+
+
+def dataset_name(sessions):
+    """The name used in output file names: the session itself, or first_to_last for several."""
+    if len(sessions) == 1:
+        return sessions[0]
+    return f"{sessions[0]}_to_{sessions[-1]}"

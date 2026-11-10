@@ -119,6 +119,24 @@ half-width under 0.2 ms.
 `outputs/features_<session>_<probe>_<area>.png` shows the trough-to-peak distribution of the
 main-analysis units and 12 of their traces with the landmarks marked.
 
+### Slope names
+
+The three slopes are named by where they lie on a downward spike. Other sources name the same
+stretches differently, and "repolarization" is used for two different stretches:
+
+| Stretch | `features.py` | Ye et al. 2025, Allen Institute pipeline, SpikeInterface | Trainito et al. 2019, Ardid et al. 2015 | Recording lab's drawing (2026-11-09) |
+|---|---|---|---|---|
+| Descent into the trough | `fall_slope`, `falling_phase_ms` | no measure | no measure | not drawn |
+| Rise from the trough to the peak | `rise_slope`, `rising_phase_ms` | repolarization slope | part of trough-to-peak | depolarization slope (D) |
+| Decay after the peak | `recovery_slope`, `peak_decay_ms`, `repolarization_ms` | recovery slope | repolarization time | repolarization slope (R) |
+
+`features.py` takes the steepest point of each stretch on the scaled trace, in trough depths per
+ms. The other sources fit a line over a window on the voltage (Ye et al.: 0.3 ms from the trough
+and from the peak; SpikeInterface: from the trough to the first sample at or above zero, and
+0.7 ms from the peak), so their values are not comparable with these.
+`uv run slope_names.py <session>` draws the three stretches on one broad unit of the first
+analysed area (`outputs/slope_names_<session>.png`).
+
 ## Firing statistics
 
 `firing.py` leaves out the spikes inside the stretches replaced around artifact events (in
