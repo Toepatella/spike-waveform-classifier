@@ -2697,8 +2697,10 @@ def true_valley_recount(truth, features):
 
 def check_calibration():
     """The calibration, recounted from its rows: every row was made with the current rule code
-    (the SHA-256 of mixture.py and class_rules.py); the summary table counts the rows the cells
-    hold now. For every cell under an adopted setting: the repeats the plan gives it, the runs
+    (the SHA-256 of mixture.py and class_rules.py); the summary table counts the rows that each
+    finished cell holds (a cell that is still running may have gained rows since: nothing reads
+    its counts, and it is only counted). For every cell under an adopted setting that the
+    summary is up to date with: the repeats the plan gives it, the runs
     read "two classes" and "more than two classes", the valley ratio of the truth's own density,
     and for a truth without an extra class its false calls, their rate and exact interval, and
     whether a gating cell passes. For each number of features with a setting adopted, every
@@ -2726,11 +2728,16 @@ def check_calibration():
         cells[(rows.truth.iloc[0], int(rows.dimensions.iloc[0]), int(rows.units.iloc[0]))] = rows
     adopted = adopted_rows()
     cells_recounted = 0
+    run_on = 0  # unfinished cells that have gained rows, or started, since the summary was written
     for row in adopted.to_dict("records"):
         label = f"{row['truth']} {row['units']} units, {row['dimensions']} features"
         rows = cells.get((row["truth"], int(row["dimensions"]), int(row["units"])))
-        if rows is None or len(rows) != row["repeats_done"]:
-            problems.append(f"{label}: the summary is older than the cell's rows")
+        finished = row["repeats_done"] == row["repeats_planned"]
+        if rows is None or len(rows) < row["repeats_done"] or (finished and len(rows) != row["repeats_done"]):
+            problems.append(f"{label}: the summary does not match the cell's rows")
+            continue
+        if len(rows) != row["repeats_done"]:
+            run_on += 1  # still running: nothing reads an unfinished cell's counts
             continue
         if row["mixture_sha256"] != mixture_code or row["class_rules_sha256"] != rules_code:
             problems.append(f"{label}: summarised with other rule code")
@@ -2771,8 +2778,10 @@ def check_calibration():
             problems.append(f"{dimensions} features: adopted rows under more than one setting")
         for truth, cell_dimensions, units in cells:
             listed = adopted_cells[(adopted_cells.truth == truth) & (adopted_cells.units == units)]
-            if cell_dimensions == dimensions and len(listed) != 1:
-                problems.append(f"{truth} {units} units, {dimensions} features: {len(listed)} adopted rows for a cell that has rows")
+            if cell_dimensions == dimensions and len(listed) == 0:
+                run_on += 1  # a cell that started after the summary was written
+            elif cell_dimensions == dimensions and len(listed) != 1:
+                problems.append(f"{truth} {units} units, {dimensions} features: {len(listed)} adopted rows for one cell")
         for level, valley_limit in SETTINGS:
             not_passing = 0
             for units in GATING_SIZES[int(dimensions)]:
@@ -2801,7 +2810,7 @@ def check_calibration():
     detail = (
         f"{len(cells)} cells made with the current rule code; a setting adopted for "
         f"{adopted.dimensions.nunique()} numbers of features; {cells_recounted} cells under an adopted setting "
-        f"recounted, {gating_recounted} of them gating"
+        f"recounted, {gating_recounted} of them gating; {run_on} unfinished cells have run on since the summary"
     )
     return problems_result(name, problems, detail)
 

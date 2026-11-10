@@ -200,6 +200,35 @@ Rules:
       four-class truth, a class under these rules is recorded as stricter than that paper's.
     - The calibration is tied to the code that produced it: each run records the SHA-256 of
       `mixture.py` and `class_rules.py`, and a change to either means the calibration is run again.
+
+    **Adopted on 2026-11-10**, from the 24 gating cells of two and of four features (300 repeats
+    each), before any class was fitted to recorded units: test level 0.05 and valley limit 1,
+    the first setting tried, for two features and for four. False calls of 300 under it (the
+    limit is 21):
+
+    | Features | Units | One class | One skewed class | One class with scatter | Two classes | Two, the larger skewed | Two with scatter |
+    |---|---|---|---|---|---|---|---|
+    | 2 | 51 | 0 | 0 | 0 | 1 | 0 | 0 |
+    | 2 | 100 | 0 | 2 | 0 | 0 | 0 | 0 |
+    | 4 | 100 | 0 | 0 | 2 | 0 | 0 | 0 |
+    | 4 | 217 | 0 | 0 | 0 | 0 | 0 | 0 |
+
+    Exact 95% intervals: 0 of 300 is a rate of 0.000 (0.000 to 0.012); 1 of 300 is a rate of 0.003 (0.000 to 0.018); 2 of 300 is a rate of 0.007 (0.001 to 0.024).
+
+    In the same runs, how often two classes that were there (35% and 65% of the units, 4 SD
+    apart in one feature) read "two classes":
+
+    | Features | Units | Two classes | Two, the larger skewed | Two with scatter |
+    |---|---|---|---|---|
+    | 2 | 51 | 83 (28%) | 150 (50%) | 53 (18%) |
+    | 2 | 100 | 212 (71%) | 279 (93%) | 128 (43%) |
+    | 4 | 100 | 4 (1%) | 20 (7%) | 9 (3%) |
+    | 4 | 217 | 95 (32%) | 247 (82%) | 149 (50%) |
+
+    The rows were made with `mixture.py` fdef920b711073c7… and `class_rules.py` d0d26ba825d5621a… (SHA-256 of the text;
+    the full values are in every row of `outputs/class_calibration/`). The cells with nine
+    features have not been run: the nine-feature analysis waits. The other cells of two and four
+    features go on; their counts are in `outputs/class_calibration.csv` as they finish.
 12. **Outside checks**, for every analysis and all six versions; "met" is judged on main.
     - log10 firing rate and LvR by class (Mann–Whitney for two classes, Kruskal–Wallis for more;
       the AUC with a bootstrap 95% interval). Every unit counts in its most probable class; a
