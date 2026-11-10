@@ -203,25 +203,125 @@ def test_ridgeline_uses_only_the_two_classes():
     )
 
 
-def test_ratio_test_on_one_and_two_classes():
+def test_simulation_test_on_one_and_two_classes():
     """With 39 simulated data sets the smallest p is 0.025. One class gives a p above 0.05; two
-    classes 5 SD apart give the smallest p."""
+    classes 5 SD apart give the smallest p. The gain reported is that of the test's own 5-start
+    fits of the points."""
     one, truth = round_classes(7, [80], [0.0], 2)
-    ratio, p = mixture.ratio_test(one, 1, 39, 0, None)
+    gain, p, drawn = mixture.simulation_test(one, 1, 39, 0, None)
     assert p > 0.05
+    assert drawn == 39
+    own_gain, smaller = mixture.gain_of_one_more_class(one, 1, 0)
+    assert gain == own_gain
     two, truth = round_classes(8, [35, 45], [0.0, 5.0], 2)
-    ratio, p = mixture.ratio_test(two, 1, 39, 0, None)
+    gain, p, drawn = mixture.simulation_test(two, 1, 39, 0, None)
     assert p == pytest.approx(1 / 40)
+    assert gain > 30
 
 
-def test_ratio_test_stops_early():
-    """With stop_after, drawing ends once that many simulated ratios reach the observed one, and
-    the p reported is above stop_after / (repeats + 1)."""
+def test_simulation_test_stops_early():
+    """With stop_after, drawing ends once that many simulated gains reach the observed one: fewer
+    data sets are drawn, and p = (1 + stop_after) / (1 + data sets drawn)."""
     one, truth = round_classes(7, [80], [0.0], 2)
-    ratio, full_p = mixture.ratio_test(one, 1, 39, 0, None)
-    ratio, early_p = mixture.ratio_test(one, 1, 39, 0, 3)
-    assert full_p > 0.1  # so that three simulated ratios do reach the observed one
-    assert early_p > 3 / 40
+    gain, full_p, full_drawn = mixture.simulation_test(one, 1, 39, 0, None)
+    gain, early_p, early_drawn = mixture.simulation_test(one, 1, 39, 0, 3)
+    assert full_p > 0.1  # so that three simulated gains do reach the observed one
+    assert full_drawn == 39
+    assert early_drawn < 39
+    assert early_p == (1 + 3) / (1 + early_drawn)
+
+
+def test_stated_numbers():
+    """The rule's numbers that no other test depends on."""
+    assert mixture.N_INIT == N_INIT
+    assert mixture.TEST_STARTS == 5
+    assert mixture.MAX_ITERATIONS == MAX_ITERATIONS
+    assert mixture.TOLERANCE == TOLERANCE
+    assert mixture.REG_COVAR == REG_COVAR
+    assert mixture.RIDGELINE_POINTS == 201
+    assert mixture.MAX_CLASSES == 5
+    assert mixture.UNITS_PER_PARAMETER == 3
+
+
+def test_lowest_score_needs_five_units():
+    """A class count whose smallest class has 4 units is passed over although its score is the
+    lowest; one whose smallest class has exactly 5 units can be chosen."""
+    rows = [
+        {"classes": 1, "bic": 100.0, "smallest_class": 60},
+        {"classes": 2, "bic": 80.0, "smallest_class": 4},
+        {"classes": 3, "bic": 90.0, "smallest_class": 5},
+    ]
+    assert mixture.lowest_score(rows, "bic") == 3
+
+
+def test_sample_mixture_covariance():
+    """A large draw from one class has that class's centre and covariance."""
+    numbers = {
+        "weights": np.array([1.0]),
+        "means": np.array([[1.0, -2.0]]),
+        "covariances": np.array([[[1.0, 0.8], [0.8, 2.0]]]),
+    }
+    points = mixture.sample_mixture(numbers, 50000, np.random.default_rng(0))
+    assert np.allclose(points.mean(axis=0), [1.0, -2.0], atol=0.03)
+    assert np.allclose(np.cov(points.T), [[1.0, 0.8], [0.8, 2.0]], atol=0.05)
+
+
+def mirrored_classes(half_gap, correlation, dimensions):
+    """Two equal classes that are mirror images: centres at -half_gap and +half_gap on the first
+    axis, SD 1 in every feature, the first two features correlated by +correlation in the first
+    class and -correlation in the second."""
+    means = np.zeros((2, dimensions))
+    means[0, 0] = -half_gap
+    means[1, 0] = half_gap
+    covariances = np.array([np.eye(dimensions), np.eye(dimensions)])
+    covariances[0][0, 1] = correlation
+    covariances[0][1, 0] = correlation
+    covariances[1][0, 1] = -correlation
+    covariances[1][1, 0] = -correlation
+    return {"weights": np.array([0.5, 0.5]), "means": means, "covariances": covariances}
+
+
+@pytest.mark.parametrize("dimensions", [2, 4, 9])
+def test_ridgeline_valley_with_unequal_covariances(dimensions):
+    """Classes with unequal covariances have a curved ridgeline. Two mirror-image classes 6 apart
+    with correlations +0.6 and -0.6: the lowest point between the peaks is on the mirror line at
+    0.6 x 3 on the second axis, where each class has exp(-9/2) of its peak density, so the ratio
+    is 2 exp(-9/2), as for round classes. Halfway along the straight line between the centres the
+    density is far lower."""
+    ratio = mixture.ridgeline_valley(mirrored_classes(3.0, 0.6, dimensions), 0, 1)
+    assert ratio == pytest.approx(2 * np.exp(-4.5), rel=0.01)
+
+
+def test_ridgeline_valley_with_unequal_weights():
+    """The ratio is taken over the lower peak. Round classes 5 SD apart with weights 0.2 and 0.8,
+    against the density along the line through the centres at 100,001 points."""
+    numbers = {
+        "weights": np.array([0.2, 0.8]),
+        "means": np.array([[0.0, 0.0], [5.0, 0.0]]),
+        "covariances": np.array([np.eye(2), np.eye(2)]),
+    }
+    positions = np.linspace(0.0, 5.0, 100001)
+    density = (0.2 * np.exp(-positions**2 / 2) + 0.8 * np.exp(-((positions - 5.0) ** 2) / 2)) / (2 * np.pi)
+    lower_peak = density[positions < 1.0].max()
+    assert mixture.ridgeline_valley(numbers, 0, 1) == pytest.approx(density.min() / lower_peak, rel=0.01)
+
+
+def test_valley_ratio_from_heights():
+    """The valley ratio of made-up densities along a ridgeline."""
+    assert mixture.valley_ratio([1.0, 2.0, 3.0, 2.0, 1.0]) == 1.0  # a single peak
+    assert mixture.valley_ratio([1.0, 4.0, 2.0, 8.0, 1.0]) == 0.5  # the dip, 2, over the lower peak, 4
+    # three peaks (5, 3 and 4): the lowest value between the first and the last, 1, over the lower
+    # of those two, 4
+    assert mixture.valley_ratio([5.0, 1.0, 3.0, 2.0, 4.0]) == 0.25
+    assert mixture.valley_ratio([4.0, 2.0, 3.0]) == pytest.approx(2 / 3)  # the ends count as peaks
+    assert mixture.valley_ratio([1.0, 2.0, 2.0, 3.0]) == 1.0  # a flat step on the way up is no dip
+
+
+def test_ridgeline_heights_count():
+    """The ridgeline is followed at 201 points, from one centre to the other."""
+    heights = mixture.ridgeline_heights(two_class_numbers(4.0), 0, 1)
+    assert len(heights) == 201
+    assert heights[0] == pytest.approx(heights[-1])  # equal classes: the same density at both centres
 
 
 def test_class_distances():

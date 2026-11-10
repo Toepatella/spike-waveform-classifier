@@ -6,8 +6,8 @@ statements on recorded units both go through decide and statement."""
 import numpy as np
 
 from mixture import (
-    N_INIT, TEST_STARTS, choose_class_count, hard_labels, jaccard_by_class, lowest_score, ratio_test,
-    ridgeline_valley,
+    N_INIT, TEST_STARTS, choose_class_count, hard_labels, jaccard_by_class, lowest_score, ridgeline_valley,
+    simulation_test,
 )
 
 SUBSET_SHARE = 0.8  # each stability subset holds this share of the units
@@ -16,25 +16,20 @@ STABLE_OVERLAP = 0.75  # ...and every class's mean Jaccard overlap with its best
 LOOSEST_LEVEL = 0.05  # the first test level tried; the calibration may adopt a stricter one
 LOOSEST_VALLEY = 1.0  # the first valley limit tried: any dip counts
 
-READINGS_1 = ["no classes shown", "two components, not shown to be separate classes", "two classes"]
-READINGS_2 = [
-    "not run", "not testable", "no third component shown", "a third component, not shown to be a class",
-    "more than two classes (candidate)", "more than two classes (candidate), intermediate-class check pending",
-]
 # Readings of the intermediate-class check (analysis_plan.md) that stop a third class being claimed
 BLOCKING_CHECK_READINGS = ["possibly contaminated", "unstable"]
 
 
-def subset_stability(points, numbers, counts, subsets, seed):
-    """How well the classes of a fit reappear in random subsets of the units.
+def subset_stability(points, fit, counts, subsets, seed):
+    """How well the classes of a fitted mixture reappear in random subsets of the units.
 
     Each subset holds SUBSET_SHARE of the units, drawn without replacement. In each, the class
     count is chosen again by BIC among `counts`, and a mixture with the fit's own class count is
     compared with the fit's labels on the same units. Returns (share of subsets choosing at least
     the fit's class count, the lowest of the classes' mean Jaccard overlaps).
     """
-    classes = len(numbers["weights"])
-    full_labels = hard_labels(points, numbers)
+    classes = len(fit["weights"])
+    full_labels = hard_labels(points, fit)
     size = int(round(SUBSET_SHARE * len(points)))
     rng = np.random.default_rng(seed)
     chose_as_many = 0
@@ -54,22 +49,23 @@ def subset_stability(points, numbers, counts, subsets, seed):
     return chose_as_many / subsets, lowest_mean
 
 
-def widest_valley_ratio(numbers):
-    """The largest valley ratio over every pair of classes of a fit: the pair least separated."""
-    classes = len(numbers["weights"])
+def largest_valley_ratio(fit):
+    """The largest valley ratio over every pair of classes of a fitted mixture: that of the pair
+    least separated."""
+    classes = len(fit["weights"])
     largest = 0.0
     for first in range(classes):
         for second in range(first + 1, classes):
-            largest = max(largest, ridgeline_valley(numbers, first, second))
+            largest = max(largest, ridgeline_valley(fit, first, second))
     return largest
 
 
 def decide(points, counts, seed, repeats, subsets, stop_after):
     """The numbers a statement needs, for one set of points and its eligible class counts.
 
-    The tests draw `repeats` simulated data sets (`stop_after` as in mixture.ratio_test), and the
-    stability uses `subsets` random subsets. The second test, and each stability, is computed only
-    when the conditions before it hold at the loosest setting (LOOSEST_LEVEL, LOOSEST_VALLEY);
+    The tests draw `repeats` simulated data sets (`stop_after` as in mixture.simulation_test), and
+    the stability uses `subsets` random subsets. The second test, and each stability, is computed
+    only when the conditions before it hold at the loosest setting (LOOSEST_LEVEL, LOOSEST_VALLEY);
     otherwise its entry stays NaN, and no stricter setting could use it. Returns (numbers, fits):
     the numbers as a dict, and the fitted mixtures by class count.
     """
@@ -78,12 +74,17 @@ def decide(points, counts, seed, repeats, subsets, stop_after):
         "units": len(points),
         "bic_classes": chosen,
         "icl_classes": lowest_score(rows, "icl"),
+        "two_eligible": 2 in counts,
         "three_eligible": 3 in counts,
+        "gain_one_two": np.nan,
         "p_one_two": np.nan,
+        "drawn_one_two": np.nan,
         "two_valley": np.nan,
         "two_share": np.nan,
         "two_overlap": np.nan,
+        "gain_two_three": np.nan,
         "p_two_three": np.nan,
+        "drawn_two_three": np.nan,
         "claimed_classes": np.nan,
         "many_valley": np.nan,
         "many_share": np.nan,
@@ -91,7 +92,9 @@ def decide(points, counts, seed, repeats, subsets, stop_after):
     }
     if 2 not in counts:
         return numbers, fits
-    ratio, numbers["p_one_two"] = ratio_test(points, 1, repeats, seed + 100, stop_after)
+    numbers["gain_one_two"], numbers["p_one_two"], numbers["drawn_one_two"] = simulation_test(
+        points, 1, repeats, seed + 100, stop_after
+    )
     numbers["two_valley"] = ridgeline_valley(fits[2], 0, 1)
     first_rejects = numbers["bic_classes"] >= 2 and numbers["p_one_two"] <= LOOSEST_LEVEL
     if not first_rejects:
@@ -100,11 +103,13 @@ def decide(points, counts, seed, repeats, subsets, stop_after):
         numbers["two_share"], numbers["two_overlap"] = subset_stability(points, fits[2], counts, subsets, seed + 300)
     if 3 not in counts:
         return numbers, fits
-    ratio, numbers["p_two_three"] = ratio_test(points, 2, repeats, seed + 200, stop_after)
-    claimed = min(numbers["bic_classes"], numbers["icl_classes"])  # K*: the smaller of the two choices
+    numbers["gain_two_three"], numbers["p_two_three"], numbers["drawn_two_three"] = simulation_test(
+        points, 2, repeats, seed + 200, stop_after
+    )
+    claimed = min(numbers["bic_classes"], numbers["icl_classes"])  # the smaller of the two choices
     if claimed >= 3 and numbers["p_two_three"] <= LOOSEST_LEVEL:
         numbers["claimed_classes"] = claimed
-        numbers["many_valley"] = widest_valley_ratio(fits[claimed])
+        numbers["many_valley"] = largest_valley_ratio(fits[claimed])
         if numbers["many_valley"] < LOOSEST_VALLEY:
             numbers["many_share"], numbers["many_overlap"] = subset_stability(
                 points, fits[claimed], counts, subsets, seed + 400
@@ -115,6 +120,12 @@ def decide(points, counts, seed, repeats, subsets, stop_after):
 def rejects(p, level):
     """Whether a test with this p rejects at this level. A test that was not run (NaN) does not."""
     return bool(p <= level)  # a comparison with NaN is False
+
+
+def has_valley(ratio, valley_limit):
+    """Whether a valley ratio counts as a valley under this limit. A ratio that was not computed
+    (NaN) does not."""
+    return bool(ratio < valley_limit)  # a comparison with NaN is False
 
 
 def is_stable(share, overlap):
@@ -128,14 +139,20 @@ def statement(numbers, level, valley_limit, check_reading):
     `check_reading` is what the intermediate-class check says of the fit's classes other than the
     narrowest and broadest: "" when there is nothing to check or the check passed, "pending" when
     it has not been run, or one of its readings. Returns a dict: reading_1, reading_2 and
-    failed_condition (why a third component is not a class; "" otherwise).
+    failed_condition (why a third component is not a class; "" otherwise). Raises ValueError for a
+    setting looser than (LOOSEST_LEVEL, LOOSEST_VALLEY), for which decide computed nothing.
     """
+    if level > LOOSEST_LEVEL or valley_limit > LOOSEST_VALLEY:
+        raise ValueError("the setting is looser than the one the numbers were computed for")
     result = {"reading_1": "", "reading_2": "not run", "failed_condition": ""}
+    if not numbers["two_eligible"]:
+        result["reading_1"] = "not testable"
+        result["reading_2"] = "not testable"
+        return result
     if numbers["bic_classes"] == 1 or not rejects(numbers["p_one_two"], level):
         result["reading_1"] = "no classes shown"
         return result
-    two_separate = numbers["two_valley"] < valley_limit and is_stable(numbers["two_share"], numbers["two_overlap"])
-    if two_separate:
+    if has_valley(numbers["two_valley"], valley_limit) and is_stable(numbers["two_share"], numbers["two_overlap"]):
         result["reading_1"] = "two classes"
     else:
         result["reading_1"] = "two components, not shown to be separate classes"
@@ -148,7 +165,7 @@ def statement(numbers, level, valley_limit, check_reading):
     failed = ""  # the first condition of a class that the third component does not meet
     if numbers["icl_classes"] < 3:
         failed = "ICL chooses fewer than three"
-    elif not numbers["many_valley"] < valley_limit:
+    elif not has_valley(numbers["many_valley"], valley_limit):
         failed = "a pair of classes has no valley"
     elif not is_stable(numbers["many_share"], numbers["many_overlap"]):
         failed = "not stable over subsets"

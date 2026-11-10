@@ -1,0 +1,544 @@
+"""Objective 1's fits: the analyses and their features, the scaling, the fit of every analysis,
+area and version, each unit's class, the saved model and the figures. The rules are in
+analysis_plan.md under "Objective 1: classes"."""
+
+import json
+
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+from matplotlib.patches import Ellipse
+from scipy import stats
+from sklearn.decomposition import PCA
+
+from features import NARROW_TTP_MS
+from load_data import OUTPUT_DIR
+from mixture import (
+    N_INIT, choose_class_count, class_distances, eligible_class_counts, fit_mixture, hard_labels,
+    responsibilities,
+)
+from report import versions
+from sessions import REFERENCE_SESSION, SESSIONS, dataset_name, sessions_from_command_line
+
+# The features of each analysis (rule 2). "width" is the side check: it gets no statement.
+ANALYSES = {
+    "two_feature": ["trough_to_peak_ms", "peak_decay_ms"],
+    "four_feature": ["trough_to_peak_ms", "half_width_ms", "peak_trough_ratio", "recovery_slope"],
+    "nine_feature": [
+        "trough_to_peak_ms", "half_width_ms", "peak_trough_ratio", "recovery_slope", "peak_decay_ms",
+        "falling_phase_ms", "rising_phase_ms", "fall_slope", "rise_slope",
+    ],
+    "width": ["trough_to_peak_ms"],
+}
+STATEMENT_ANALYSES = ["two_feature", "four_feature", "nine_feature"]
+NEGATIVE_FEATURES = ["fall_slope", "recovery_slope"]  # downward slopes: the log is taken of their size
+ALL_AREAS = "all_areas"  # the descriptive fit of every analysed area together
+MAIN = "main"
+OWN_ELIGIBILITY = ["strict check", "SNR-only check"]  # versions that decide their own eligible class counts
+MAX_COLUMNS = 5  # probability_1 .. _5 and distance_1 .. _5 in the unit table
+UNCERTAIN_BELOW = 0.9  # a unit is uncertain if its probability of its class is under this
+UNMATCHED_SHARE = 0.95  # the unmatched threshold lets this share of the model's own units through
+FOLDS = 10
+MAX_MISSING_SHARE = 0.05  # stop if more than this share of an area's main units lack a feature
+CLASS_COLOURS = ["tab:blue", "tab:orange", "tab:green", "tab:red", "tab:purple"]
+
+
+def load_table(sessions):
+    """One row per unit of the listed sessions: the unit table, the features and the firing
+    statistics joined on session, probe and unit."""
+    tables = []
+    for session in sessions:
+        units = pd.read_csv(OUTPUT_DIR / f"good_cells_{session}.csv")
+        measured = pd.read_csv(OUTPUT_DIR / f"features_{session}.csv")
+        measured = measured.drop(columns=["phy_cluster_id", "area"])  # already in the unit table
+        fired = pd.read_csv(OUTPUT_DIR / f"firing_{session}.csv")
+        table = units.merge(measured, on=["session", "probe", "unit_id"])
+        table = table.merge(fired, on=["session", "probe", "unit_id"])
+        tables.append(table)
+    return pd.concat(tables, ignore_index=True)
+
+
+def analysed_areas(sessions):
+    """The analysed areas of the listed sessions, in the order sessions.py lists them."""
+    areas = []
+    for session in sessions:
+        for probe_areas in SESSIONS[session]["probes"].values():
+            for area in probe_areas:
+                if area not in areas:
+                    areas.append(area)
+    return areas
+
+
+def fit_names(sessions):
+    """The fits: one per analysed area, then all areas together."""
+    return analysed_areas(sessions) + [ALL_AREAS]
+
+
+def in_fit(table, fit, areas):
+    """True for each unit in the area of a fit (any analysed area for the all-areas fit)."""
+    if fit == ALL_AREAS:
+        return table.area.isin(areas)
+    return table.area == fit
+
+
+def log_features(table, names):
+    """log10 of the size of each named feature, one column per feature. A missing value, or one
+    that is zero or of the wrong sign for a log, is NaN."""
+    logs = pd.DataFrame(index=table.index)
+    for name in names:
+        values = table[name].astype(float)
+        if name in NEGATIVE_FEATURES:
+            values = -values
+        logs[name] = np.log10(values.where(values > 0))
+    return logs
+
+
+def fit_scaling(table, members):
+    """The mean and SD of each feature's log10 over the reference session's main units of the
+    analysed areas: {feature: {"mean": ..., "sd": ...}}."""
+    reference = table[members & (table.session == REFERENCE_SESSION)]
+    if len(reference) == 0:
+        raise ValueError(f"the reference session {REFERENCE_SESSION} is not among the sessions given")
+    logs = log_features(reference, ANALYSES["nine_feature"])
+    scaling = {}
+    for name in logs.columns:
+        scaling[name] = {"mean": float(logs[name].mean()), "sd": float(logs[name].std(ddof=0))}
+    return scaling
+
+
+def to_points(table, analysis, scaling):
+    """The scaled points of one analysis: units x features, each feature's log10 as a z-score with
+    the saved means and SDs. A unit missing a feature has NaN in its row."""
+    logs = log_features(table, ANALYSES[analysis])
+    columns = []
+    for name in ANALYSES[analysis]:
+        columns.append((logs[name].to_numpy() - scaling[name]["mean"]) / scaling[name]["sd"])
+    return np.column_stack(columns)
+
+
+def fit_seed(analysis, fit, version, fits_listed, versions_listed):
+    """The seed of one fit, fixed by the places of its analysis, fit and version in their lists and
+    far enough from every other fit's for the seeds derived from it."""
+    analysis_place = list(ANALYSES).index(analysis)
+    fit_place = fits_listed.index(fit)
+    version_place = versions_listed.index(version)
+    return 10_000_000 * (analysis_place + 1) + 100_000 * (fit_place + 1) + 10_000 * version_place
+
+
+def number_by_width(numbers, points, width_ms):
+    """The same mixture with its classes in order of their members' mean trough-to-peak (ms),
+    narrowest first. A class without members goes last."""
+    labels = hard_labels(points, numbers)
+    means = []
+    for k in range(len(numbers["weights"])):
+        members = width_ms[labels == k]
+        if len(members) > 0:
+            means.append(float(np.mean(members)))
+        else:
+            means.append(np.inf)
+    order = np.argsort(means, kind="stable")
+    return {
+        "weights": np.asarray(numbers["weights"])[order],
+        "means": np.asarray(numbers["means"])[order],
+        "covariances": np.asarray(numbers["covariances"])[order],
+    }
+
+
+def nearest_distances(points, numbers):
+    """Each point's distance to its nearest class."""
+    return class_distances(points, numbers).min(axis=1)
+
+
+def threshold_rank(units):
+    """Which of the sorted distances is the unmatched threshold: the smallest whole number at or
+    above UNMATCHED_SHARE x (units + 1). None when that is more than the units there are."""
+    rank = int(np.ceil(UNMATCHED_SHARE * (units + 1)))
+    if rank > units:
+        return None
+    return rank
+
+
+def unmatched_threshold(points, numbers, seed):
+    """The distance beyond which a unit is unmatched: the k-th smallest of the model's own units'
+    distances to their nearest class, each unit scored by a mixture fitted without its fold (10
+    folds, the model's number of classes). Returns a dict: threshold, units, rank (k), and the
+    same rank's distance scored in-sample, for comparison. The thresholds are None with too few
+    units for the rank."""
+    units = len(points)
+    rank = threshold_rank(units)
+    result = {"threshold": None, "units": units, "rank": rank, "in_sample_threshold": None}
+    if rank is None:
+        return result
+    classes = len(numbers["weights"])
+    order = np.random.default_rng(seed).permutation(units)
+    scores = np.zeros(units)
+    for fold in range(FOLDS):
+        held_out = order[fold::FOLDS]
+        kept = np.setdiff1d(order, held_out)
+        fold_fit = fit_mixture(points[kept], classes, N_INIT, seed + 1 + fold)
+        scores[held_out] = nearest_distances(points[held_out], fold_fit)
+    result["threshold"] = float(np.sort(scores)[rank - 1])
+    result["in_sample_threshold"] = float(np.sort(nearest_distances(points, numbers))[rank - 1])
+    return result
+
+
+def assign(numbers, points, threshold):
+    """Each point's class under a mixture whose classes are in width order: a table with class
+    (1 for the narrowest), probability_1 .. and distance_1 .. for each class, uncertain (its
+    probability of its class is under UNCERTAIN_BELOW) and unmatched (its distance to the nearest
+    class is above the threshold; False when there is no threshold)."""
+    probabilities = responsibilities(points, numbers)
+    distances = class_distances(points, numbers)
+    assigned = pd.DataFrame({"class": probabilities.argmax(axis=1) + 1})
+    for k in range(MAX_COLUMNS):
+        if k < probabilities.shape[1]:
+            assigned[f"probability_{k + 1}"] = probabilities[:, k]
+            assigned[f"distance_{k + 1}"] = distances[:, k]
+        else:
+            assigned[f"probability_{k + 1}"] = np.nan
+            assigned[f"distance_{k + 1}"] = np.nan
+    assigned["uncertain"] = probabilities.max(axis=1) < UNCERTAIN_BELOW
+    if threshold is None:
+        assigned["unmatched"] = False
+    else:
+        assigned["unmatched"] = distances.min(axis=1) > threshold
+    return assigned
+
+
+def plain(numbers):
+    """A mixture's weights, means and covariances as nested lists, for the model file."""
+    return {
+        "weights": np.asarray(numbers["weights"]).tolist(),
+        "means": np.asarray(numbers["means"]).tolist(),
+        "covariances": np.asarray(numbers["covariances"]).tolist(),
+    }
+
+
+def from_plain(saved):
+    """The arrays of a mixture read back from the model file."""
+    return {
+        "weights": np.array(saved["weights"]),
+        "means": np.array(saved["means"]),
+        "covariances": np.array(saved["covariances"]),
+    }
+
+
+def version_counts(points_by_version, dimensions):
+    """The eligible class counts of each version of one fit (rule 5): decided on the main version
+    and reused for the three "main without" versions; the strict and SNR-only versions decide
+    their own."""
+    main_counts = eligible_class_counts(len(points_by_version[MAIN]), dimensions)
+    counts = {}
+    for version, points in points_by_version.items():
+        if version in OWN_ELIGIBILITY:
+            counts[version] = eligible_class_counts(len(points), dimensions)
+        else:
+            counts[version] = main_counts
+    return counts
+
+
+def version_inputs(table, masks, analysis, fit, areas, scaling, fits_listed):
+    """What each version of one analysis in one fit is fitted to: {version: a dict} with the
+    table positions of its units that have every feature, their table rows and points, the number
+    of its units lacking a feature, its eligible class counts (rule 5) and its seed. Raises
+    ValueError if more than MAX_MISSING_SHARE of the main version's units lack a feature."""
+    points_all = to_points(table, analysis, scaling)
+    measured = ~np.isnan(points_all).any(axis=1)
+    area_members = in_fit(table, fit, areas).to_numpy()
+    versions_listed = list(masks)  # the six reporting versions, in report.py's order
+    points_by_version = {}
+    inputs = {}
+    for version in versions_listed:
+        members = masks[version].to_numpy() & area_members
+        positions = np.flatnonzero(members & measured)
+        points_by_version[version] = points_all[positions]
+        inputs[version] = {
+            "positions": positions,
+            "units": table.iloc[positions].reset_index(drop=True),
+            "points": points_all[positions],
+            "no_features": int(np.sum(members & ~measured)),
+            "seed": fit_seed(analysis, fit, version, fits_listed, versions_listed),
+        }
+    main_units = len(inputs[MAIN]["points"]) + inputs[MAIN]["no_features"]
+    if main_units > 0 and inputs[MAIN]["no_features"] / main_units > MAX_MISSING_SHARE:
+        raise ValueError(
+            f"{analysis}, {fit}: {inputs[MAIN]['no_features']} of {main_units} main units lack a feature, "
+            f"more than {MAX_MISSING_SHARE:.0%}"
+        )
+    counts = version_counts(points_by_version, points_all.shape[1])
+    for version in versions_listed:
+        inputs[version]["counts"] = counts[version]
+    return inputs
+
+
+def has_started(inputs, version):
+    """Whether a version of an analysis is fitted in a fit: two classes must be eligible in the
+    main version and in the version itself."""
+    return 2 in inputs[MAIN]["counts"] and 2 in inputs[version]["counts"]
+
+
+def fit_versions(analysis, fit, inputs):
+    """Fit every version of one analysis in one fit that has enough units.
+
+    Returns (rows, fitted): one row per version and class count for the fits table (a single row
+    with status "not yet estimable" for a version where two classes are not eligible), and for
+    each fitted version its inputs with the chosen class count and the fitted mixtures, their
+    classes in width order.
+    """
+    rows = []
+    fitted = {}
+    for version, version_input in inputs.items():
+        base = {
+            "analysis": analysis, "fit": fit, "version": version, "units": len(version_input["points"]),
+            "no_features": version_input["no_features"],
+        }
+        if not has_started(inputs, version):
+            row = dict(base)
+            row["status"] = "not yet estimable"  # too few units for two classes (rule 5)
+            rows.append(row)
+            continue
+        points = version_input["points"]
+        chosen, fit_rows, fits = choose_class_count(points, version_input["counts"], N_INIT, version_input["seed"])
+        for fit_row in fit_rows:
+            row = dict(base)
+            row["status"] = "fitted"
+            row.update(fit_row)
+            row["chosen"] = fit_row["classes"] == chosen
+            rows.append(row)
+        width_ms = version_input["units"].trough_to_peak_ms.to_numpy()
+        ordered = {}
+        for classes, numbers in fits.items():
+            ordered[classes] = number_by_width(numbers, points, width_ms)
+        fitted[version] = dict(version_input)
+        fitted[version]["chosen"] = chosen
+        fitted[version]["fits"] = ordered
+    return rows, fitted
+
+
+def class_summary(analysis, fit, units, assigned):
+    """One row per class of a fit's main version: its units and share with an exact 95% interval,
+    its members' trough-to-peak range and each feature's median, the medians of rate and LvR, and
+    its members by area and by session."""
+    rows = []
+    for label in sorted(assigned["class"].unique()):
+        members = units[(assigned["class"] == label).to_numpy()]
+        interval = stats.binomtest(len(members), len(units)).proportion_ci(method="exact")
+        row = {
+            "analysis": analysis, "fit": fit, "class": int(label), "units": len(members),
+            "share": len(members) / len(units), "share_low": float(interval.low), "share_high": float(interval.high),
+            "trough_to_peak_min_ms": float(members.trough_to_peak_ms.min()),
+            "trough_to_peak_max_ms": float(members.trough_to_peak_ms.max()),
+            "uncertain_units": int(assigned["uncertain"][(assigned["class"] == label).to_numpy()].sum()),
+        }
+        for name in ANALYSES["nine_feature"]:
+            row[f"median_{name}"] = float(members[name].median())
+        row["median_rate_hz"] = float(members.rate_hz.median())
+        row["median_lvr"] = float(members.lvr.median())
+        row["by_area"] = "; ".join(f"{area} {count}" for area, count in members.area.value_counts().items())
+        row["by_session"] = "; ".join(f"{name} {count}" for name, count in members.session.value_counts().items())
+        rows.append(row)
+    return rows
+
+
+def width_boundaries(numbers, scaling):
+    """For the width side check: the trough-to-peak (ms) at which the most probable class changes,
+    scanned from the narrowest class's centre to the broadest's on a fine grid of log10 ms."""
+    centres = np.asarray(numbers["means"])[:, 0]
+    grid = np.linspace(centres.min(), centres.max(), 2001).reshape(-1, 1)
+    labels = hard_labels(grid, numbers)
+    boundaries = []
+    for i in range(1, len(grid)):
+        if labels[i] != labels[i - 1]:
+            log_ms = (grid[i, 0] + grid[i - 1, 0]) / 2 * scaling["trough_to_peak_ms"]["sd"]
+            boundaries.append(float(10 ** (log_ms + scaling["trough_to_peak_ms"]["mean"])))
+    return boundaries
+
+
+def load_vectors(sessions, units):
+    """The stored waveform vector of each unit in `units` (rows in the same order), and the times
+    (ms from the trough) of the vector's samples."""
+    by_unit = {}
+    times_ms = None
+    for session in sessions:
+        stored = np.load(OUTPUT_DIR / f"waveform_vectors_{session}.npz")
+        times_ms = stored["times_ms"]
+        for probe, unit_id, vector in zip(stored["probe"], stored["unit_id"], stored["vectors"]):
+            by_unit[(session, str(probe), int(unit_id))] = vector
+    vectors = []
+    for unit in units.itertuples():
+        vectors.append(by_unit[(unit.session, unit.probe, int(unit.unit_id))])
+    return np.array(vectors), times_ms
+
+
+def draw_class_ellipse(ax, numbers, k, first, second, scaling, names, colour):
+    """Draw class k's 2 SD ellipse on the panel of features `first` against `second`, in log10
+    units of the features."""
+    sds = np.array([scaling[names[first]]["sd"], scaling[names[second]]["sd"]])
+    centre_z = np.array([numbers["means"][k][first], numbers["means"][k][second]])
+    centre = centre_z * sds + np.array([scaling[names[first]]["mean"], scaling[names[second]]["mean"]])
+    covariance_z = np.array([
+        [numbers["covariances"][k][first][first], numbers["covariances"][k][first][second]],
+        [numbers["covariances"][k][second][first], numbers["covariances"][k][second][second]],
+    ])
+    covariance = covariance_z * np.outer(sds, sds)
+    values, vectors = np.linalg.eigh(covariance)  # the ellipse's axes: lengths from values, directions from vectors
+    angle = np.degrees(np.arctan2(vectors[1, 1], vectors[0, 1]))
+    ax.add_patch(Ellipse(
+        centre, width=4 * np.sqrt(values[1]), height=4 * np.sqrt(values[0]), angle=angle,
+        facecolor="none", edgecolor=colour, linewidth=1.5,
+    ))
+
+
+def plot_map(name, analysis, fit, main, assigned, fit_rows, scaling, vectors, times_ms):
+    """One figure per analysis and fit: trough-to-peak against each other feature with the classes
+    and their 2 SD ellipses; the trough-to-peak histogram by class with the 0.40 ms cut; BIC and
+    ICL against the number of classes; and each class's mean waveform over its units' traces."""
+    names = ANALYSES[analysis]
+    units = main["units"]
+    numbers = main["fits"][main["chosen"]]
+    labels = assigned["class"].to_numpy()
+    logs = log_features(units, names)
+    others = len(names) - 1
+    columns = max(3, min(4, others))
+    scatter_rows = int(np.ceil(others / columns))
+    fig, axes = plt.subplots(scatter_rows + 1, columns, figsize=(4.5 * columns, 4 * (scatter_rows + 1)), squeeze=False)
+    for ax in axes.flat:
+        ax.set_visible(False)
+    for other in range(1, len(names)):
+        ax = axes[(other - 1) // columns][(other - 1) % columns]
+        ax.set_visible(True)
+        for label in sorted(np.unique(labels)):
+            chosen = labels == label
+            colour = CLASS_COLOURS[label - 1]
+            ax.scatter(logs[names[0]][chosen], logs[names[other]][chosen], s=14, color=colour, label=f"class {label}")
+            draw_class_ellipse(ax, numbers, label - 1, 0, other, scaling, names, colour)
+        ax.set_xlabel(f"log10 {names[0]}")
+        ax.set_ylabel(f"log10 size of {names[other]}")
+        if other == 1:
+            ax.legend(fontsize=7)
+    bottom = axes[scatter_rows]
+    for ax in bottom[:3]:
+        ax.set_visible(True)
+    bins = np.arange(0, 1.25, 0.04)
+    stacked = []
+    colours = []
+    for label in sorted(np.unique(labels)):
+        stacked.append(units.trough_to_peak_ms[labels == label])
+        colours.append(CLASS_COLOURS[label - 1])
+    bottom[0].hist(stacked, bins=bins, stacked=True, color=colours)
+    bottom[0].axvline(NARROW_TTP_MS, color="gray", linestyle="--")
+    bottom[0].set_xlabel("trough-to-peak (ms); dashed: the 0.40 ms cut")
+    bottom[0].set_ylabel("units")
+    main_rows = [row for row in fit_rows if row["version"] == MAIN and row["status"] == "fitted"]
+    counts = [row["classes"] for row in main_rows]
+    bottom[1].plot(counts, [row["bic"] for row in main_rows], marker="o", label="BIC")
+    bottom[1].plot(counts, [row["icl"] for row in main_rows], marker="s", label="ICL")
+    bottom[1].set_xticks(counts)
+    bottom[1].set_xlabel("number of classes (lower is better)")
+    bottom[1].legend(fontsize=7)
+    for label in sorted(np.unique(labels)):
+        chosen = labels == label
+        colour = CLASS_COLOURS[label - 1]
+        for vector in vectors[chosen]:
+            bottom[2].plot(times_ms, vector, color=colour, linewidth=0.3, alpha=0.3)
+        bottom[2].plot(times_ms, vectors[chosen].mean(axis=0), color=colour, linewidth=2.2)
+    bottom[2].set_xlabel("time from the trough (ms)")
+    bottom[2].set_ylabel("scaled trace")
+    fig.suptitle(
+        f"{analysis}, {fit}: {len(units)} main units, {main['chosen']} classes by BIC "
+        f"(eligible: {main['counts']})"
+    )
+    fig.tight_layout()
+    fig.savefig(OUTPUT_DIR / f"class_map_{name}_{analysis}_{fit}.png", dpi=110)
+    plt.close(fig)
+
+
+def plot_waveform_pca(name, units, vectors, class_labels):
+    """The first two principal components of the main units' waveform vectors, coloured by area,
+    by session and by class (the two-feature analysis's class in the unit's own area). A picture
+    only: no fit uses these components."""
+    components = PCA(n_components=2).fit_transform(vectors - vectors.mean(axis=0))
+    groupings = [("area", units.area.to_numpy()), ("session", units.session.to_numpy()), ("class", class_labels)]
+    fig, axes = plt.subplots(1, 3, figsize=(16, 5))
+    for ax, (title, groups) in zip(axes, groupings):
+        for group in pd.unique(groups):
+            chosen = groups == group
+            ax.scatter(components[chosen, 0], components[chosen, 1], s=12, label=f"{group} ({int(chosen.sum())})")
+        ax.set_title(f"by {title}")
+        ax.set_xlabel("waveform component 1")
+        ax.set_ylabel("waveform component 2")
+        ax.legend(fontsize=7)
+    fig.tight_layout()
+    fig.savefig(OUTPUT_DIR / f"waveform_pca_{name}.png", dpi=110)
+    plt.close(fig)
+
+
+def main(sessions):
+    """Fit every analysis in every fit and version of the listed sessions. Writes the fits table,
+    each main unit's class, the class summary, the model file and the figures."""
+    name = dataset_name(sessions)
+    table = load_table(sessions)
+    masks = versions(table)
+    areas = analysed_areas(sessions)
+    fits_listed = fit_names(sessions)
+    scaling = fit_scaling(table, masks[MAIN] & table.area.isin(areas))
+    fit_rows = []
+    unit_tables = []
+    summary_rows = []
+    model = {"reference_session": REFERENCE_SESSION, "sessions": sessions, "scaling": scaling, "fits": {}}
+    for analysis in ANALYSES:
+        model["fits"][analysis] = {}
+        for fit in fits_listed:
+            inputs = version_inputs(table, masks, analysis, fit, areas, scaling, fits_listed)
+            rows, fitted = fit_versions(analysis, fit, inputs)
+            fit_rows = fit_rows + rows
+            if MAIN not in fitted:
+                continue
+            main_fit = fitted[MAIN]
+            numbers = main_fit["fits"][main_fit["chosen"]]
+            unmatched = unmatched_threshold(main_fit["points"], numbers, main_fit["seed"] + 5000)
+            assigned = assign(numbers, main_fit["points"], unmatched["threshold"])
+            units = main_fit["units"]
+            identity = units[["session", "probe", "unit_id", "phy_cluster_id", "area"]].copy()
+            identity.insert(0, "fit", fit)
+            identity.insert(0, "analysis", analysis)
+            unit_tables.append(pd.concat([identity, assigned], axis=1))
+            summary = class_summary(analysis, fit, units, assigned)
+            if analysis == "width":
+                boundaries = width_boundaries(numbers, scaling)
+                for row in summary:
+                    row["width_boundaries_ms"] = "; ".join(f"{value:.3f}" for value in boundaries)
+            summary_rows = summary_rows + summary
+            saved_fits = {}
+            for classes, class_numbers in main_fit["fits"].items():
+                saved_fits[str(classes)] = plain(class_numbers)
+            model["fits"][analysis][fit] = {
+                "features": ANALYSES[analysis], "units": len(units), "eligible": main_fit["counts"],
+                "chosen": main_fit["chosen"], "numbers": saved_fits, "unmatched": unmatched,
+            }
+            if analysis in STATEMENT_ANALYSES and fit != ALL_AREAS:
+                vectors, times_ms = load_vectors(sessions, units)
+                plot_map(name, analysis, fit, main_fit, assigned, rows, scaling, vectors, times_ms)
+    fits_table = pd.DataFrame(fit_rows)
+    fits_table.to_csv(OUTPUT_DIR / f"class_fits_{name}.csv", index=False)
+    unit_table = pd.concat(unit_tables, ignore_index=True)
+    unit_table.to_csv(OUTPUT_DIR / f"class_units_{name}.csv", index=False)
+    pd.DataFrame(summary_rows).to_csv(OUTPUT_DIR / f"class_summary_{name}.csv", index=False)
+    with open(OUTPUT_DIR / f"class_model_{name}.json", "w", encoding="utf-8") as f:
+        json.dump(model, f, indent=1)
+    main_units = table[masks[MAIN] & table.area.isin(areas)].reset_index(drop=True)
+    vectors, times_ms = load_vectors(sessions, main_units)
+    own_area = unit_table[(unit_table.analysis == "two_feature") & (unit_table.fit == unit_table.area)]
+    keyed = main_units.merge(own_area[["session", "probe", "unit_id", "class"]], on=["session", "probe", "unit_id"], how="left")
+    plot_waveform_pca(name, main_units, vectors, keyed["class"].fillna(0).astype(int).to_numpy())
+    chosen = fits_table[(fits_table.version == MAIN) & (fits_table.status == "fitted") & fits_table.chosen.astype(bool)]
+    print("Classes chosen by BIC, main version:")
+    print(chosen[["analysis", "fit", "units", "classes", "smallest_class"]].to_string(index=False))
+    waiting = fits_table[(fits_table.version == MAIN) & (fits_table.status == "not yet estimable")]
+    if len(waiting) > 0:
+        print("Not yet estimable (two classes need 3 units per parameter):")
+        print(waiting[["analysis", "fit", "units"]].to_string(index=False))
+
+
+if __name__ == "__main__":
+    main(sessions_from_command_line())

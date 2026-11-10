@@ -21,7 +21,262 @@ Decided on 2026-11-06:
 - `repolarization_ms` stays in the feature table but is not in the clustering feature set: with a
   split-half reliability of 0.40, it mostly measures noise on 500-spike templates.
 
+Decided on 2026-11-10: the feature sets Objective 1 uses are those of its rule 2 below, and each
+session's features pass the reliability gate of its rule 13 before any fit.
+
+## Objective 1: classes
+
+Fixed on 2026-11-10, before any class was fitted to recorded units. The rules do not depend on the
+number of units. They say when a fit can be made, and every round applies them unchanged. A
+*round* is one pass over all the sessions received so far, ending in a frozen model.
+
+Terms:
+
+- *Test by simulation* of K against K + 1 classes: the test fits both mixtures to the units with
+  5 starts and takes the gain, twice the difference in log-likelihood. It draws data sets of the
+  same size from its K-class fit (each unit drawn independently, so the class sizes vary) and
+  computes the gain of each in exactly the same way. p = (1 + the simulated gains at least as
+  large as the observed one) / (1 + the data sets drawn). A test rejects when p is at or below
+  the level. The test's fits are its own, so that the units and the simulated data sets are
+  treated alike: its gain can differ from the difference between the 20-start fits that give the
+  classes, and it is reported beside them.
+- *Valley ratio* of two classes: the density of those two classes alone (weights rescaled to sum
+  to 1) is followed along the ridgeline between their centres (Ray & Lindsay 2005) at 201 evenly
+  spaced points, the two centres included. A peak is a point higher than the point before it and
+  not lower than the point after it; the two ends count. The ratio is the lowest density between
+  the first and the last peak over the lower of those peaks, and 1 when there is a single peak. A
+  *valley* counts when the ratio is below the valley limit.
+- *Stable*: each random subset holds the nearest whole number to 80% of the units, drawn without
+  replacement, and chooses among the numbers of classes eligible in the full fit, by BIC with its
+  own number of units. At least 80% of subsets must choose the claimed number of classes or more.
+  Each subset is also fitted with the claimed number of classes; each class of the full fit is
+  matched with the class of that fit it overlaps most (Jaccard overlap on the subset's units), and
+  the overlaps are averaged over the subsets. The lowest of these class means must be at least
+  0.75.
+- *Setting*: a test level and a valley limit, adopted per number of features by rule 11.
+
+Rules:
+
+1. **Units and fits.** Main-analysis units of every session received. One fit per analysed area,
+   each with statements: the prefrontal fit tests Hypothesis 1 (more than two classes, some of
+   intermediate width); the CA3 and DG fits are reference fits, read descriptively. A fit of all
+   areas together is descriptive only (the number of classes by BIC and ICL, the class-by-area
+   table, figures; no tests and no statement), because area is confounded with probe. A unit
+   missing a feature of a set is left out of that set's fits and counted; the analysis stops if
+   that is more than 5% of an area's main units.
+2. **Three analyses, declared in advance, each fitted in its own features, and one side check.**
+   - Two features: `trough_to_peak_ms`, `peak_decay_ms`.
+   - Four features: `trough_to_peak_ms`, `half_width_ms`, `peak_trough_ratio`, `recovery_slope`.
+     If the project's supervision names another slope as the fourth feature, this analysis is
+     rerun with it and the change is dated.
+   - Nine features: those four and `peak_decay_ms`, `falling_phase_ms`, `rising_phase_ms`,
+     `fall_slope`, `rise_slope`.
+   - Side check: `trough_to_peak_ms` alone: the number of classes by BIC, the boundary in ms, and
+     the agreement with the analyses. No statement.
+   - An analysis starts in an area in the first round where two classes are eligible there
+     (rule 5). Each analysis makes its own statement. The summary says where the analyses agree; a
+     class seen with one feature set and not another is reported as such.
+3. **Transform and scaling.** log10 of the durations, of the ratio and of the size of each slope,
+   then z-scores with the means and SDs of the main units of the reference session (2026-07-21,
+   all analysed areas together), saved with the model. A full-covariance fit does not depend on
+   these constants; they stay fixed so that distances and saved models are comparable between
+   rounds.
+4. **Model.** A Gaussian mixture with a full covariance per class (scikit-learn's
+   `GaussianMixture`), 0.001 added to each variance (`reg_covar`), tolerance 1e-5 (`tol`), at most
+   1,000 iterations, fixed seeds. Each start is a k-means partition of the units (scikit-learn's
+   default) and the start with the highest likelihood is kept. 20 starts for every fit that gives
+   classes; 5 starts for every fit inside a test by simulation or a stability subset, in the
+   calibration and on recorded units alike. One class is fitted by formula: the mean, and the
+   covariance with divisor n plus the 0.001. The log-likelihood is computed from the fitted
+   weights, means and covariances. Classes are numbered by their members' mean trough-to-peak in
+   ms, narrowest first.
+5. **Eligible numbers of classes.** K from 1 to 5, as long as the units number at least 3 times
+   the free parameters of the mixture, (K − 1) + K·d + K·d(d + 1)/2 for d features. Two classes
+   need 33 units with two features, 87 with four and 327 with nine; three classes need 51, 132 and
+   492. This is decided once per fit and round, on the main version, and reused for that fit's
+   subsets, simulated data sets, the three "main without" versions and every refit of the
+   intermediate-class check. The strict and SNR-only versions decide their own. In every fit and
+   refit, a K whose best solution has a class of fewer than 5 units (each unit counted in its most
+   probable class) is not chosen, by BIC or by ICL; its fit still enters the tests and the valley
+   ratios. Three units per parameter is a convention; rule 11 is what measures how often a fit of
+   a given size is misread.
+6. **Number of components.** The eligible K with the lowest BIC (−2 × log-likelihood + free
+   parameters × ln(units)). ICL (BIC plus a penalty for units that sit between classes: −2 times
+   the sum of the log of each unit's probability of its most probable class) is reported beside
+   it, and the number of classes by ICL is the eligible K with the lowest ICL.
+7. **Tests and versions.** For each analysis, in the main, strict and SNR-only versions: the test
+   by simulation of 1 against 2 classes, and of 2 against 3 only if BIC chooses two or more, the
+   first test rejects at 0.05 and three classes are eligible, each with 999 simulated data sets.
+   All six versions get the number of classes by BIC, the class shares and the adjusted Rand
+   index against main. The tests, valleys and stability stop at three versions to limit cost.
+8. **Dip test** (Hartigan) on untransformed trough-to-peak: reported with every fit, not used in
+   the statements, because its power is low at these sizes.
+9. **Stability** uses 200 subsets.
+10. **Statements**, per analysis, fit and version, as two readings.
+    - *Reading 1.* "Not testable": two classes are not eligible, which can happen in the strict
+      or SNR-only version of an analysis that has started; reading 2 is then "not testable" too.
+      "No classes shown": BIC chooses one class, or the test of 1 against 2 does not reject.
+      Otherwise "two classes" if the two-class fit has a valley and is stable; otherwise "two
+      components, not shown to be separate classes" (a skewed or continuous distribution fits as
+      well). The two-class fit is used here whatever BIC chooses.
+    - *Reading 2.* "Not run" when reading 1 is "no classes shown". "Not testable": three classes
+      are not eligible. "No third component shown": BIC chooses fewer than three, or the test of
+      2 against 3 does not reject. "More than two classes (candidate)": BIC and ICL both choose
+      three or more; the test rejects; in the fit with the smaller of those two numbers of
+      classes, every pair of classes has a valley and the fit is stable; and no class other than
+      the narrowest and the broadest reads "possibly contaminated" or "unstable" in the
+      intermediate-class check. While the other conditions hold and that check has not been run
+      on the fit, the reading is "more than two classes (candidate), intermediate-class check
+      pending". Otherwise "a third component, not shown to be a class", naming the first
+      condition that failed, in this order: ICL, valley, stability, intermediate-class check.
+    - The extra class is called intermediate-width only if its mean trough-to-peak is at least a
+      quarter of the gap from both the narrowest and the broadest class. Otherwise it is "an
+      additional narrow-side (or broad-side) class", which does not support Hypothesis 1.
+    - Each reading is printed with the detection rate of rule 11 at the nearest size: "two
+      classes" at 3, 4 and 5 SD beside any weaker reading 1; a 20% third class at 3 SD beside any
+      weaker reading 2.
+    - *Fragile*: the strict or SNR-only reading differs although the same number of classes is
+      eligible there. Where it is not eligible, the version reads "not testable", not fragile.
+    - A candidate becomes "replicated in this animal" only through rule 14. The number of classes
+      is looked at again every round, so a candidate alone is not reported as support for
+      Hypothesis 1.
+11. **Calibration on simulated units**, before the first fit to recorded units with a given number
+    of features. The statements of rule 10, stability included (50 subsets, computed only when the
+    claim's other conditions hold; 99 simulated data sets per test, the drawing stopped once 5
+    simulated gains have reached the observed one), are applied to simulated units. Every class is
+    round with SD 1 in every feature and its centre lies on the first axis. A skewed class has its
+    first coordinate drawn from a skew-normal distribution with shape 4 (−4 when its tail must
+    point at the other class), shifted and scaled to mean 0 and SD 1. Scatter is 10% of the units
+    drawn from a round Gaussian at the overall mean with SD 3.
+
+    | Truth | Classes (weight at centre) | Counts as a false call |
+    |---|---|---|
+    | one class; one skewed class; one class with scatter | 1.0 at 0 | reading 1 "two classes", or reading 2 "more than two classes" |
+    | two classes; two with the larger skewed towards the smaller; two with scatter | 0.35 at 0, 0.65 at 4 | reading 2 "more than two classes" |
+    | two classes at other distances | 0.35 at 0, 0.65 at 2, 2.5, 3 or 5 | (detection of "two classes") |
+    | third class, 20% | 0.28 at 0, 0.20 at d, 0.52 at 2d, for d = 3 and d = 4 | (detection of "more than two classes") |
+    | third class, 10% | 0.315 at 0, 0.10 at 4, 0.585 at 8 | (detection of "more than two classes") |
+    | four classes as read from Fig. 1C of Trainito et al. 2019 (two features only), drawn in ms and passed through rule 3 with their own means and SDs | weights 0.078, 0.108, 0.123, 0.691; centres (0.18, 0.05), (0.27, 0.08), (0.39, 0.17), (0.63, 0.21) ms; SDs (0.02, 0.01), (0.025, 0.015), (0.035, 0.03), (0.085, 0.035) ms; correlations 0.4, 0, 0.5, 0.45 | (not a gate: figure-read values from another recording chain) |
+
+    | Features | Gating sizes (300 repeats of the first two rows) | Other sizes (100 repeats) | When |
+    |---|---|---|---|
+    | 2 | 51, 100 | 217, 450; the third-class and four-class truths also at 900 (50 repeats); the four-class truth at 2,207 (20 repeats) | before the first fit |
+    | 4 | 100, 217 | 450 | before the first fit |
+    | 9 | 350, 500 | 900 | before the nine-feature analysis starts |
+
+    - A gating cell (one truth at one size) passes with 21 or fewer false calls of 300.
+    - Settings are tried in this order, as (test level, valley limit): (0.05, 1.0), (0.05, 0.9),
+      (0.05, 0.8), (0.02, 0.8), (0.01, 0.8). For each number of features, the first setting under
+      which every gating cell passes is adopted for both tests and recorded here with each cell's
+      rate and its exact 95% interval. If none passes, no fit is made until the rule is revised
+      with a dated note.
+    - A fit of more than twice the largest calibrated size of its number of features waits until
+      the truths have been run at a size at least as large as that fit.
+    - The table of results also gives, for each truth, the valley ratio of the true density
+      (truths without a valley are not separate classes under these rules at any size), and for
+      each third-class truth the smallest size with 80% detection.
+    - If more than two classes are called in fewer than half of the 2,207-unit runs of the
+      four-class truth, a class under these rules is recorded as stricter than that paper's.
+    - The calibration is tied to the code that produced it: each run records the SHA-256 of
+      `mixture.py` and `class_rules.py`, and a change to either means the calibration is run again.
+12. **Outside checks**, for every analysis and all six versions; "met" is judged on main.
+    - log10 firing rate and LvR by class (Mann–Whitney for two classes, Kruskal–Wallis for more;
+      the AUC with a bootstrap 95% interval). Every unit counts in its most probable class; a
+      unit whose probability of that class is under 0.9 is marked uncertain.
+    - Directions, stated after the unit table, the narrow shares, the trough-to-peak histograms
+      and the rate–LvR figure of the first session had been seen: rate is higher in the narrowest
+      than in the broadest class in the prefrontal fit and in CA3; LvR is lower in the narrowest
+      class in CA3. Met: that sign with a one-sided p of 0.05 or less, Holm-corrected over the
+      three. LvR in the prefrontal fit has no stated direction (published results conflict, and 9
+      of the 21 narrow main units of the first session are known to be bursty): two-sided, with
+      the distributions shown. Broad CA3 against broad prefrontal units is descriptive.
+    - The Spearman correlation of rate and of LvR with trough-to-peak inside each class.
+    - Each remaining reliable feature's AUC between classes. `pre_peak_ratio` and
+      `pre_peak_width_ms` are reported, not interpreted (a zero-phase high-pass filter makes a
+      lobe before the trough). No test is run on a feature that formed the classes.
+    - By class: SNR, amplitude, spike count, contamination, depth, session, the share with the
+      Bombcell flag, and the footprint decay length (the distance along the feature channel's
+      column at which the peak-to-peak amplitude falls to 1/e of that channel's) with the share
+      under 30 µm, called an axon-like footprint. The footprint is read in the prefrontal fit
+      only: on the hippocampal probe the columns are 103 µm apart. Expected: axon-like units
+      concentrate in the narrowest class. It changes no unit's inclusion or class.
+13. **Reliability gate**, on every session before its units are fitted (measurement only).
+    Split-half reliability of each feature within each area's main units: the features are
+    measured on the average of the odd-numbered and of the even-numbered stored spikes, and the
+    Spearman correlation r between the halves is corrected to a full template as 2r / (1 + r). If
+    a feature of an analysis is below 0.8 in an area, that analysis makes no claim for that area
+    in that round. First session, PFC / CA3 / DG: trough-to-peak 1.00 / 0.98 / 0.98; half-width
+    1.00 / 1.00 / 0.99; peak/trough ratio 0.98 / 0.96 / 0.96; peak decay 0.92 / 0.88 / 0.85;
+    recovery slope 0.87 / 0.92 / 0.91; falling phase 0.99 / 0.98 / 0.97; rising phase 1.00 / 0.99 /
+    0.99; fall slope 0.99 / 0.99 / 0.97; rise slope 0.99 / 0.96 / 0.95. No analysis is held back.
+14. **Every new session is tested before it is pooled.** A session is opened only after the round
+    before it is frozen: its model is copied to `models/` and its SHA-256 is recorded below.
+    - The session's processing record is compared with the reference session's. A difference in
+      sampling rate, in the high-pass filter's corner, order or direction, in the reference, in
+      the template window or the cap on spikes per template, in the sorter or the state of
+      curation, or a missing metric column, makes the session "different chain": it is neither a
+      replication nor pooled. Gain, probe serial and the number of events are recorded only.
+    - Transfer, in each area with at least 10 main units, for each analysis that had started: the
+      frozen model labels the new units. Class shares are compared with the earlier sessions'
+      (Fisher's exact test; a seeded Monte Carlo version for more than two classes). A unit is
+      *unmatched* if its distance to the nearest class is above the threshold: the k-th smallest
+      of the n such distances of the frozen model's own units, each scored by a model fitted
+      without it (10-fold), with k the smallest whole number at or above 0.95 × (n + 1). The share
+      unmatched is tested one-sided against the beta-binomial distribution that allows for the
+      threshold having been estimated from n units.
+    - Refit, where two classes are eligible in the new session alone: frozen "two classes" and
+      the new session "two classes" with an adjusted Rand index of 0.8 or more against the
+      transferred labels is *replicated*; frozen "two classes" and anything else is *not
+      replicated*, printed with the detection rate at that size; frozen anything else is *nothing
+      to replicate*.
+    - Held-out gain: the mean, over the new units, of the difference in log-density between the
+      frozen two-class and one-class models, and between the frozen three-class and two-class
+      models where three were eligible; with a 95% interval and a one-sided p from 9,999 resamples
+      of the units, and the share of the gain that the five largest units contribute.
+    - Session against the earlier sessions: the balanced accuracy of a logistic regression on the
+      analysis's features (stratified 10-fold, repeated 10 times) and its p from 1,999 shuffles of
+      the session labels. It is a lower bound on session-to-session variation on one track. If p
+      is 0.05 or less, the next round's tables are headed "sessions differ" and its model is not
+      named the reference without a dated decision.
+    - The next round fits all sessions together by the same rules, with a class-by-session table.
+      Analyses that have become eligible start there. From three sessions on, each analysis is
+      also fitted with each session left out in turn, and the left-out session's transferred
+      labels are compared with its own fit (adjusted Rand index).
+    - "More than two classes (replicated in this animal)": a candidate in the frozen model of one
+      round, a held-out gain p of 0.05 or less on the next session, and an adjusted Rand index of
+      0.8 or more between the next round's labels and the frozen three-class labels. A class first
+      seen in a round is "not yet held out".
+    - If the area limits are relabelled, the frozen models stay as fitted and a second model,
+      marked with the date of the relabelling, is reported beside the current round's.
+    - Sessions from one animal on one track replicate across units, not across animals.
+15. **Names.** Narrow-, intermediate- and broad-waveform classes, with the number of members that
+    have an axon-like footprint. No cell-type names. The 0.40 ms cut of the narrow-share report
+    stays; the fitted boundary is printed beside it.
+
+Three points differ from the project proposal's Objective 1:
+
+- No contest between feature sets by the consistency of their classes over random subsets:
+  stability rewards the smallest set and the two-way split, and choosing by it and then reporting
+  it is circular. The three feature sets are declared in advance and each is fitted in full; the
+  consistency of each set's classes across left-out sessions is reported from three sessions on.
+- A class needs a test, a valley and stability, not only the score. Overlapping groups are
+  reported as components however many units there are.
+- A difference in firing rate or regularity between classes is a supporting check: any cut of a
+  continuum gives one.
+
+The test is in area 8/46, where the recordings were made, not the proposal's 9/46. Objective 2
+reuses these rules and their code, not the models: by the rule under "Comparing cultured and
+monkey neurons", the model is fitted again on monkey waveforms rebuilt through the dish chain.
+
 ## Intermediate-class check
+
+Notes of 2026-11-10, made before any class was fitted. (1) The check runs on every class that is
+neither the narrowest nor the broadest by mean trough-to-peak; the quarter-gap definition below
+still decides whether such a class is called intermediate-width. (2) Its refits use the numbers
+of classes eligible in the main fit (Objective 1, rule 5), and a refit does not choose a K whose
+best solution has a class of fewer than 5 units. (3) It is not run on the fit of all areas
+together, which makes no claim. (4) "The scaling fitted on the main set" is the scaling of
+Objective 1, rule 3. (5) Class means are the members' mean trough-to-peak in ms.
 
 Fixed on 2026-11-05, before any clustering. A unit that has picked up another neuron's spikes
 averages to a blended waveform, which can sit between narrow and broad. The check asks whether an
@@ -114,6 +369,22 @@ Thresholds set on the 2026-07-21 session, the test that reopens each on a new se
 reopening changes. The first-session figures in brackets are the review's own measurements, made
 with its feature code (cubic-spline interpolation, peak time at the maximum); `features.py` gives
 slightly different values, so each test is repeated with it.
+
+Notes of 2026-11-10, made before any class was fitted:
+
+- "Peak decay and the other features": no feature-set stability step is run (Objective 1 declares
+  its feature sets in advance). The row's test is the reliability gate of Objective 1, rule 13, on
+  every session; a feature below 0.8 in an area leaves the analyses that use it without a claim
+  there.
+- "Peak time": measured with the same odd and even halves, as the share of broad units
+  (trough-to-peak of 0.40 ms or more on the full template), over the analysed areas together,
+  whose trough-to-peak differs by 0.1 ms or more between the halves. First session: 7 of 152
+  (PFC 1 of 30, CA3 2 of 76, DG 4 of 46).
+- The two re-checks that blend or inject spikes (the first two rows) are deferred until after the
+  first replication. Any intermediate-class reading is provisional until the blend re-check has
+  run.
+- For each replication the unit rule is the frozen one, whatever the other re-checks show. A
+  threshold that is reopened is revisited afterwards, with a dated note.
 
 | Threshold | Test on the new session | Reopened if | Then |
 |---|---|---|---|

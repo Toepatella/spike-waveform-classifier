@@ -173,42 +173,46 @@ def sample_mixture(numbers, count, rng):
     return np.vstack(parts)
 
 
-def likelihood_ratio(points, classes, seed):
+def gain_of_one_more_class(points, classes, seed):
     """The gain of one more class: 2 x (log-likelihood with classes + 1 - log-likelihood with
-    classes), both fitted with TEST_STARTS starts. Returns (ratio, the numbers of the smaller fit)."""
+    classes), both mixtures fitted with TEST_STARTS starts. Returns (gain, the numbers of the
+    smaller fit). Raises ValueError if the gain is not a finite number."""
     smaller = fit_mixture(points, classes, TEST_STARTS, seed)
     larger = fit_mixture(points, classes + 1, TEST_STARTS, seed + 1)
-    return 2 * (larger["log_likelihood"] - smaller["log_likelihood"]), smaller
+    gain = 2 * (larger["log_likelihood"] - smaller["log_likelihood"])
+    if not np.isfinite(gain):
+        raise ValueError("the gain of one more class is not a finite number")
+    return gain, smaller
 
 
-def ratio_test(points, classes, repeats, seed, stop_after):
+def simulation_test(points, classes, repeats, seed, stop_after):
     """Test by simulation of `classes` against `classes + 1`.
 
-    Data sets of the same size are drawn from the fitted mixture with `classes` classes, and both
-    mixtures are fitted to each, exactly as to the points. p = (1 + simulated ratios at least as
-    large as the observed one) / (1 + data sets drawn). With `stop_after` set, the drawing stops
-    once that many simulated ratios have reached the observed one; p is then already above
-    stop_after / (repeats + 1). Returns (observed ratio, p).
+    The test makes its own fits of the points, with TEST_STARTS starts, and takes their gain. Data
+    sets of the same size are drawn from its fit with `classes` classes, and the gain of each is
+    computed exactly as for the points. p = (1 + simulated gains at least as large as the observed
+    one) / (1 + data sets drawn). With `stop_after` set, the drawing stops once that many
+    simulated gains have reached the observed one; p is then above stop_after / (repeats + 1).
+    Returns (observed gain, p, data sets drawn).
     """
-    observed, smaller = likelihood_ratio(points, classes, seed)
+    observed, smaller = gain_of_one_more_class(points, classes, seed)
     rng = np.random.default_rng(seed + 2)
     reached = 0
     drawn = 0
     for repeat in range(repeats):
         simulated = sample_mixture(smaller, len(points), rng)
-        ratio, simulated_fit = likelihood_ratio(simulated, classes, seed + 10 + 2 * repeat)
+        gain, simulated_fit = gain_of_one_more_class(simulated, classes, seed + 10 + 2 * repeat)
         drawn += 1
-        if ratio >= observed:
+        if gain >= observed:
             reached += 1
         if stop_after is not None and reached >= stop_after:
             break
-    return observed, (1 + reached) / (1 + drawn)
+    return observed, (1 + reached) / (1 + drawn), drawn
 
 
-def ridgeline_valley(numbers, first, second):
-    """The valley ratio between two classes of a mixture: along the ridgeline joining their
-    centres (Ray & Lindsay 2005), the lowest density between the first and the last peak, over the
-    lower of those two peaks. 1.0 when the density of the two classes alone has a single peak.
+def ridgeline_heights(numbers, first, second):
+    """The density of two classes of a mixture alone, at RIDGELINE_POINTS points along the
+    ridgeline joining their centres (Ray & Lindsay 2005), the two centres included.
 
     The two classes' weights are rescaled to sum to 1 and the other classes are left out. Every
     peak of a two-class density lies on the ridgeline x(a) = [(1 - a) P1 + a P2]^-1 [(1 - a) P1 m1
@@ -228,10 +232,18 @@ def ridgeline_valley(numbers, first, second):
         matrix = (1 - a) * precisions[0] + a * precisions[1]
         vector = (1 - a) * precisions[0] @ means[0] + a * precisions[1] @ means[1]
         point = np.linalg.solve(matrix, vector)
-        heights.append(weights[0] * densities[0].pdf(point) + weights[1] * densities[1].pdf(point))
-    # Peaks: positions where the density is higher than just before and not lower than just after.
-    # The ends of the ridgeline count, with nothing beyond them.
-    padded = [-np.inf] + heights + [-np.inf]
+        heights.append(float(weights[0] * densities[0].pdf(point) + weights[1] * densities[1].pdf(point)))
+    return heights
+
+
+def valley_ratio(heights):
+    """The valley ratio of densities listed along a ridgeline: the lowest density between the
+    first and the last peak, over the lower of those two peaks. 1.0 when there is a single peak.
+
+    A peak is a density higher than the one before it and not lower than the one after it. The
+    ends of the ridgeline count, with nothing beyond them.
+    """
+    padded = [-np.inf] + list(heights) + [-np.inf]
     peaks = []
     for i in range(len(heights)):
         if padded[i + 1] > padded[i] and padded[i + 1] >= padded[i + 2]:
@@ -242,6 +254,12 @@ def ridgeline_valley(numbers, first, second):
     last_peak = peaks[-1]
     lower_peak = min(heights[first_peak], heights[last_peak])
     return float(min(heights[first_peak:last_peak + 1]) / lower_peak)
+
+
+def ridgeline_valley(numbers, first, second):
+    """The valley ratio between two classes of a mixture: valley_ratio of their densities along
+    the ridgeline joining their centres."""
+    return valley_ratio(ridgeline_heights(numbers, first, second))
 
 
 def class_distances(points, numbers):
