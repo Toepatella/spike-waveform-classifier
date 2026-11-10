@@ -12,6 +12,7 @@ import pandas as pd
 from sklearn.metrics import adjusted_rand_score
 
 import classes
+from class_calibration import adopted_settings, largest_calibrated_size
 from class_rules import decide, statement
 from load_data import OUTPUT_DIR
 from mixture import dip_test, hard_labels
@@ -23,6 +24,8 @@ SUBSETS = 200  # stability subsets
 PROCESSES = 6  # versions read at the same time
 TESTED_VERSIONS = [classes.MAIN, "strict check", "SNR-only check"]  # the versions that get readings
 QUARTER = 0.25  # an intermediate-width class lies at least this share of the gap from both ends
+RELIABLE_FROM = 0.8  # an analysis makes no claim in an area where a feature's reliability is below this
+AGREEMENT_COLUMNS = ["fit", "analysis", "other_analysis", "units_shared", "classes", "other_classes", "rand_index"]
 # The calibration truths whose detection rates are printed beside the readings: column -> (truth,
 # the calibration column that counts its detections)
 DETECTION_COLUMNS = {
@@ -33,21 +36,39 @@ DETECTION_COLUMNS = {
 }
 
 
-def adopted_settings():
-    """The setting the calibration adopted for each number of features, as {features: (test level,
-    valley limit)}, and the calibration table's adopted rows. Stops the run if the calibration has
-    not been summarised, or was run with another version of the rule code."""
-    path = OUTPUT_DIR / "class_calibration.csv"
-    if not path.exists():
-        raise SystemExit("No calibration table: run class_calibration.py summary first")
-    adopted = pd.read_csv(path)
-    adopted = adopted[adopted.adopted]
-    if not adopted.code_matches.all():
-        raise SystemExit("The calibration was run with another version of mixture.py or class_rules.py")
-    settings = {}
-    for dimensions, rows in adopted.groupby("dimensions"):
-        settings[int(dimensions)] = (float(rows.level.iloc[0]), float(rows.valley_limit.iloc[0]))
-    return settings, adopted
+def load_reliability(sessions):
+    """The feature reliability table of every listed session, one under the other. Stops the run
+    if a session has none."""
+    tables = []
+    for session in sessions:
+        path = OUTPUT_DIR / f"feature_reliability_{session}.csv"
+        if not path.exists():
+            raise SystemExit(f"No reliability table for {session}: run reliability.py {session} first")
+        tables.append(pd.read_csv(path))
+    return pd.concat(tables, ignore_index=True)
+
+
+def no_claim_reason(analysis, fit, units, sessions, reliability, adopted):
+    """Why an analysis makes no claim in an area in this round, or "" if it can make one.
+
+    Two gates of analysis_plan.md. Rule 13: every feature of the analysis has a reliability of
+    RELIABLE_FROM or more in that area in every session of the round. Rule 11: the fit's main
+    units number at most twice the largest size at which the calibration has run. `reliability`
+    holds the sessions' reliability tables and `adopted` the calibration's adopted rows.
+    """
+    for feature in classes.ANALYSES[analysis]:
+        for session in sessions:
+            rows = reliability[
+                (reliability.session == session) & (reliability.area == fit) & (reliability.feature == feature)
+            ]
+            if len(rows) != 1:
+                return f"no reliability of {feature} in {session}"
+            if not rows.reliability.iloc[0] >= RELIABLE_FROM:  # an empty value fails too
+                return f"reliability of {feature} is {rows.reliability.iloc[0]:.2f} in {session}"
+    largest = largest_calibrated_size(adopted, len(classes.ANALYSES[analysis]))
+    if units > 2 * largest:
+        return f"{units} units are more than twice the largest calibrated size ({largest})"
+    return ""
 
 
 def detection_rates(adopted, dimensions, units):
@@ -114,18 +135,19 @@ def read_version(fitted_version, level, valley_limit):
 
 def mark_fragile(rows):
     """Mark each reading of the main version as fragile if the strict or SNR-only version reads
-    differently where the same number of classes is eligible. `rows` are one fit's statement rows,
-    the main version first; the marks are added to the main row."""
+    differently although the classes that reading is about are eligible in both versions: two
+    classes for the first reading, three for the second. `rows` are one fit's statement rows, the
+    main version first; the marks are added to the main row. A version that was not read (too few
+    units, or no claim) has no eligible classes."""
     main = rows[0]
     main["fragile_reading_1"] = False
     main["fragile_reading_2"] = False
     for row in rows[1:]:
-        if row["reading_1"] == "not testable":
-            continue  # too few units in this version for two classes
-        if row["reading_1"] != main["reading_1"]:
+        two_in_both = main.get("two_eligible", False) and row.get("two_eligible", False)
+        if two_in_both and row["reading_1"] != main["reading_1"]:
             main["fragile_reading_1"] = True
-        both_tested = "not testable" not in [row["reading_2"], main["reading_2"]]
-        if both_tested and row["reading_2"] != main["reading_2"]:
+        three_in_both = main.get("three_eligible", False) and row.get("three_eligible", False)
+        if three_in_both and row["reading_2"] != main["reading_2"]:
             main["fragile_reading_2"] = True
 
 
@@ -179,71 +201,102 @@ def agreement_rows(fit, main_fits):
     return rows
 
 
+def statement_groups(sessions, table, masks, settings, adopted, reliability):
+    """Fit every analysis in every area and lay out the statements, without reading any yet.
+
+    Returns (groups, to_read, version rows, agreement rows). `groups` holds, for each analysis and
+    area that gets statements, the rows of its tested versions, main first. `to_read` is
+    {(analysis, fit, version): (the fitted version, test level, valley limit)} for the versions
+    whose readings are still to be computed. A fit that can make no claim gets rows that say why.
+    Stops the run if an analysis has started without a setting adopted for its number of features.
+    """
+    areas = classes.analysed_areas(sessions)
+    fits_listed = classes.fit_names(sessions)
+    scaling = classes.round_scaling(table, masks)
+    groups = []
+    to_read = {}
+    all_version_rows = []
+    all_agreement_rows = []
+    for fit in areas:
+        main_fits = {}
+        for analysis in classes.ANALYSES:
+            dimensions = len(classes.ANALYSES[analysis])
+            inputs = classes.version_inputs(table, masks, analysis, fit, areas, scaling, fits_listed)
+            fit_rows, fitted = classes.fit_versions(analysis, fit, inputs)
+            if classes.MAIN not in fitted:
+                continue
+            main_fits[analysis] = fitted[classes.MAIN]
+            all_version_rows = all_version_rows + version_rows(analysis, fit, fitted)
+            if analysis not in classes.STATEMENT_ANALYSES:
+                continue  # the width side check gets no statement
+            if dimensions not in settings:
+                raise SystemExit(f"No setting adopted for {dimensions} features: the calibration is not complete")
+            level, valley_limit = settings[dimensions]
+            main_units = len(fitted[classes.MAIN]["points"])
+            reason = no_claim_reason(analysis, fit, main_units, sessions, reliability, adopted)
+            rows = []
+            for version in TESTED_VERSIONS:
+                row = {
+                    "analysis": analysis, "fit": fit, "version": version, "level": level,
+                    "valley_limit": valley_limit, "units": len(inputs[version]["points"]),
+                }
+                if reason != "":
+                    row["reading_1"] = "no claim"
+                    row["reading_2"] = "no claim"
+                    row["failed_condition"] = reason
+                elif version in fitted:
+                    row["eligible"] = " ".join(str(count) for count in fitted[version]["counts"])
+                    to_read[(analysis, fit, version)] = (fitted[version], level, valley_limit)
+                else:
+                    row["reading_1"] = "not testable"  # too few units in this version for two classes
+                    row["reading_2"] = "not testable"
+                rows.append(row)
+            groups.append(rows)
+        all_agreement_rows = all_agreement_rows + agreement_rows(fit, main_fits)
+    return groups, to_read, all_version_rows, all_agreement_rows
+
+
 def main(sessions):
     """Write the statements of every analysis that has started (main, strict and SNR-only
     versions of each area's fit), the comparison of all six versions with main, and the agreement
     between analyses. The versions are read PROCESSES at a time, each in a process of its own on
-    one thread."""
+    one thread. A version whose reading fails is written as "error" with the reason, and the run
+    ends with an error after the tables are written."""
     name = dataset_name(sessions)
     settings, adopted = adopted_settings()
+    reliability = load_reliability(sessions)
     table = classes.load_table(sessions)
     masks = versions(table)
-    areas = classes.analysed_areas(sessions)
-    fits_listed = classes.fit_names(sessions)
-    scaling = classes.fit_scaling(table, masks[classes.MAIN] & table.area.isin(areas))
-    all_version_rows = []
-    all_agreement_rows = []
-    groups = []  # for each analysis and fit with statements: the rows of its tested versions, main first
-    readings = {}  # (analysis, fit, version) -> the task that reads that version
+    groups, to_read, all_version_rows, all_agreement_rows = statement_groups(
+        sessions, table, masks, settings, adopted, reliability
+    )
+    statement_rows = []
+    errors = 0
     os.environ["OMP_NUM_THREADS"] = "1"  # read by the processes started below
     with ProcessPoolExecutor(max_workers=PROCESSES) as pool:
-        for fit in areas:
-            main_fits = {}
-            for analysis in classes.ANALYSES:
-                dimensions = len(classes.ANALYSES[analysis])
-                inputs = classes.version_inputs(table, masks, analysis, fit, areas, scaling, fits_listed)
-                fit_rows, fitted = classes.fit_versions(analysis, fit, inputs)
-                if classes.MAIN not in fitted:
-                    continue
-                main_fits[analysis] = fitted[classes.MAIN]
-                all_version_rows = all_version_rows + version_rows(analysis, fit, fitted)
-                if analysis not in classes.STATEMENT_ANALYSES:
-                    continue  # the width side check gets no statement
-                if dimensions not in settings:
-                    raise SystemExit(f"No setting adopted for {dimensions} features: the calibration is not complete")
-                level, valley_limit = settings[dimensions]
-                rows = []
-                for version in TESTED_VERSIONS:
-                    row = {
-                        "analysis": analysis, "fit": fit, "version": version, "level": level,
-                        "valley_limit": valley_limit,
-                    }
-                    if version in fitted:
-                        row["eligible"] = " ".join(str(count) for count in fitted[version]["counts"])
-                        readings[(analysis, fit, version)] = pool.submit(
-                            read_version, fitted[version], level, valley_limit
-                        )
-                    else:
-                        row["units"] = len(inputs[version]["points"])
-                        row["reading_1"] = "not testable"
-                        row["reading_2"] = "not testable"
-                    rows.append(row)
-                groups.append(rows)
-            all_agreement_rows = all_agreement_rows + agreement_rows(fit, main_fits)
-        statement_rows = []
+        readings = {}
+        for key, (fitted_version, level, valley_limit) in to_read.items():
+            readings[key] = pool.submit(read_version, fitted_version, level, valley_limit)
         for rows in groups:
             for row in rows:
                 key = (row["analysis"], row["fit"], row["version"])
-                if key in readings:
-                    row.update(readings[key].result())  # waits until that version has been read
-                    dimensions = len(classes.ANALYSES[row["analysis"]])
-                    row.update(detection_rates(adopted, dimensions, row["units"]))
+                if key in readings and readings[key].exception() is None:  # waits until that version has been read
+                    row.update(readings[key].result())
+                    row.update(detection_rates(adopted, len(classes.ANALYSES[row["analysis"]]), row["units"]))
+                elif key in readings:
+                    errors += 1
+                    row["reading_1"] = "error"
+                    row["reading_2"] = "error"
+                    row["failed_condition"] = repr(readings[key].exception())
                 print(f"{key[0]}, {key[1]}, {key[2]}: {row['reading_1']} / {row['reading_2']}", flush=True)
             mark_fragile(rows)
             statement_rows = statement_rows + rows
     pd.DataFrame(statement_rows).to_csv(OUTPUT_DIR / f"class_statements_{name}.csv", index=False)
     pd.DataFrame(all_version_rows).to_csv(OUTPUT_DIR / f"class_versions_{name}.csv", index=False)
-    pd.DataFrame(all_agreement_rows).to_csv(OUTPUT_DIR / f"class_agreement_{name}.csv", index=False)
+    agreement = pd.DataFrame(all_agreement_rows, columns=AGREEMENT_COLUMNS)
+    agreement.to_csv(OUTPUT_DIR / f"class_agreement_{name}.csv", index=False)
+    if errors > 0:
+        raise SystemExit(f"{errors} versions could not be read: see failed_condition in the statements table")
 
 
 if __name__ == "__main__":

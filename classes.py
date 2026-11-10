@@ -11,11 +11,12 @@ from matplotlib.patches import Ellipse
 from scipy import stats
 from sklearn.decomposition import PCA
 
+from class_calibration import adopted_settings
 from features import NARROW_TTP_MS
-from load_data import OUTPUT_DIR
+from load_data import OUTPUT_DIR, PROJECT_DIR
 from mixture import (
-    N_INIT, choose_class_count, class_distances, eligible_class_counts, fit_mixture, hard_labels,
-    responsibilities,
+    N_INIT, choose_class_count, class_distances, dip_test, eligible_class_counts, fit_mixture, hard_labels,
+    lowest_score, responsibilities,
 )
 from report import versions
 from sessions import REFERENCE_SESSION, SESSIONS, dataset_name, sessions_from_command_line
@@ -104,6 +105,30 @@ def fit_scaling(table, members):
     for name in logs.columns:
         scaling[name] = {"mean": float(logs[name].mean()), "sd": float(logs[name].std(ddof=0))}
     return scaling
+
+
+def round_scaling(table, masks):
+    """The scaling of a round's fits (rule 3). Once the reference session's own round is frozen,
+    the scaling is read from its frozen model, so that it is the same in every later round
+    whatever is added or relabelled; until then it is fitted on the reference session's main
+    units of that session's analysed areas."""
+    frozen = PROJECT_DIR / "models" / f"class_model_{REFERENCE_SESSION}.json"
+    if frozen.exists():
+        with open(frozen, encoding="utf-8") as f:
+            return json.load(f)["scaling"]
+    return fit_scaling(table, masks[MAIN] & table.area.isin(analysed_areas([REFERENCE_SESSION])))
+
+
+def require_calibration(inputs_by_fit, settings):
+    """Stop the run if an analysis that gets statements has started in a fit while the calibration
+    has adopted no setting for its number of features (rule 11). `inputs_by_fit` is
+    {(analysis, fit): the version inputs}; `settings` is {features: the adopted setting}."""
+    for (analysis, fit), inputs in inputs_by_fit.items():
+        features = len(ANALYSES[analysis])
+        if analysis in STATEMENT_ANALYSES and has_started(inputs, MAIN) and features not in settings:
+            raise SystemExit(
+                f"{analysis} can start in {fit}, but the calibration has adopted no setting for {features} features"
+            )
 
 
 def to_points(table, analysis, scaling):
@@ -240,8 +265,7 @@ def version_counts(points_by_version, dimensions):
 def version_inputs(table, masks, analysis, fit, areas, scaling, fits_listed):
     """What each version of one analysis in one fit is fitted to: {version: a dict} with the
     table positions of its units that have every feature, their table rows and points, the number
-    of its units lacking a feature, its eligible class counts (rule 5) and its seed. Raises
-    ValueError if more than MAX_MISSING_SHARE of the main version's units lack a feature."""
+    of its units lacking a feature, its eligible class counts (rule 5) and its seed."""
     points_all = to_points(table, analysis, scaling)
     measured = ~np.isnan(points_all).any(axis=1)
     area_members = in_fit(table, fit, areas).to_numpy()
@@ -259,12 +283,6 @@ def version_inputs(table, masks, analysis, fit, areas, scaling, fits_listed):
             "no_features": int(np.sum(members & ~measured)),
             "seed": fit_seed(analysis, fit, version, fits_listed, versions_listed),
         }
-    main_units = len(inputs[MAIN]["points"]) + inputs[MAIN]["no_features"]
-    if main_units > 0 and inputs[MAIN]["no_features"] / main_units > MAX_MISSING_SHARE:
-        raise ValueError(
-            f"{analysis}, {fit}: {inputs[MAIN]['no_features']} of {main_units} main units lack a feature, "
-            f"more than {MAX_MISSING_SHARE:.0%}"
-        )
     counts = version_counts(points_by_version, points_all.shape[1])
     for version in versions_listed:
         inputs[version]["counts"] = counts[version]
@@ -277,13 +295,21 @@ def has_started(inputs, version):
     return 2 in inputs[MAIN]["counts"] and 2 in inputs[version]["counts"]
 
 
+def too_many_lack_a_feature(inputs):
+    """Whether an analysis stops in a fit (rule 1): more than MAX_MISSING_SHARE of the fit's main
+    units lack one of its features."""
+    main_units = len(inputs[MAIN]["points"]) + inputs[MAIN]["no_features"]
+    return main_units > 0 and inputs[MAIN]["no_features"] / main_units > MAX_MISSING_SHARE
+
+
 def fit_versions(analysis, fit, inputs):
     """Fit every version of one analysis in one fit that has enough units.
 
-    Returns (rows, fitted): one row per version and class count for the fits table (a single row
-    with status "not yet estimable" for a version where two classes are not eligible), and for
-    each fitted version its inputs with the chosen class count and the fitted mixtures, their
-    classes in width order.
+    Returns (rows, fitted): one row per version and class count for the fits table, and for each
+    fitted version its inputs with the chosen class count and the fitted mixtures, their classes
+    in width order. A version where two classes are not eligible gets a single row with the status
+    "not yet estimable". If too many of the fit's main units lack a feature, every version that
+    would have been fitted gets a single row with the status "stopped: units lack a feature".
     """
     rows = []
     fitted = {}
@@ -297,15 +323,25 @@ def fit_versions(analysis, fit, inputs):
             row["status"] = "not yet estimable"  # too few units for two classes (rule 5)
             rows.append(row)
             continue
+        if too_many_lack_a_feature(inputs):
+            row = dict(base)
+            row["status"] = "stopped: units lack a feature"  # more than 5% of the main units (rule 1)
+            rows.append(row)
+            continue
         points = version_input["points"]
+        width_ms = version_input["units"].trough_to_peak_ms.to_numpy()
+        dip, dip_p = dip_test(width_ms)
         chosen, fit_rows, fits = choose_class_count(points, version_input["counts"], N_INIT, version_input["seed"])
+        chosen_by_icl = lowest_score(fit_rows, "icl")
         for fit_row in fit_rows:
             row = dict(base)
             row["status"] = "fitted"
             row.update(fit_row)
             row["chosen"] = fit_row["classes"] == chosen
+            row["chosen_by_icl"] = fit_row["classes"] == chosen_by_icl
+            row["dip"] = dip  # Hartigan's dip test on the version's trough-to-peak (ms)
+            row["dip_p"] = dip_p
             rows.append(row)
-        width_ms = version_input["units"].trough_to_peak_ms.to_numpy()
         ordered = {}
         for classes, numbers in fits.items():
             ordered[classes] = number_by_width(numbers, points, width_ms)
@@ -457,7 +493,8 @@ def plot_waveform_pca(name, units, vectors, class_labels):
     """The first two principal components of the main units' waveform vectors, coloured by area,
     by session and by class (the two-feature analysis's class in the unit's own area). A picture
     only: no fit uses these components."""
-    components = PCA(n_components=2).fit_transform(vectors - vectors.mean(axis=0))
+    # the full decomposition: scikit-learn's default switches to a randomized one above 500 units
+    components = PCA(n_components=2, svd_solver="full").fit_transform(vectors - vectors.mean(axis=0))
     groupings = [("area", units.area.to_numpy()), ("session", units.session.to_numpy()), ("class", class_labels)]
     fig, axes = plt.subplots(1, 3, figsize=(16, 5))
     for ax, (title, groups) in zip(axes, groupings):
@@ -477,11 +514,17 @@ def main(sessions):
     """Fit every analysis in every fit and version of the listed sessions. Writes the fits table,
     each main unit's class, the class summary, the model file and the figures."""
     name = dataset_name(sessions)
+    settings, calibration_rows = adopted_settings()
     table = load_table(sessions)
     masks = versions(table)
     areas = analysed_areas(sessions)
     fits_listed = fit_names(sessions)
-    scaling = fit_scaling(table, masks[MAIN] & table.area.isin(areas))
+    scaling = round_scaling(table, masks)
+    inputs_by_fit = {}
+    for analysis in ANALYSES:
+        for fit in fits_listed:
+            inputs_by_fit[(analysis, fit)] = version_inputs(table, masks, analysis, fit, areas, scaling, fits_listed)
+    require_calibration(inputs_by_fit, settings)
     fit_rows = []
     unit_tables = []
     summary_rows = []
@@ -489,8 +532,7 @@ def main(sessions):
     for analysis in ANALYSES:
         model["fits"][analysis] = {}
         for fit in fits_listed:
-            inputs = version_inputs(table, masks, analysis, fit, areas, scaling, fits_listed)
-            rows, fitted = fit_versions(analysis, fit, inputs)
+            rows, fitted = fit_versions(analysis, fit, inputs_by_fit[(analysis, fit)])
             fit_rows = fit_rows + rows
             if MAIN not in fitted:
                 continue
@@ -516,7 +558,7 @@ def main(sessions):
                 "features": ANALYSES[analysis], "units": len(units), "eligible": main_fit["counts"],
                 "chosen": main_fit["chosen"], "numbers": saved_fits, "unmatched": unmatched,
             }
-            if analysis in STATEMENT_ANALYSES and fit != ALL_AREAS:
+            if analysis in STATEMENT_ANALYSES:
                 vectors, times_ms = load_vectors(sessions, units)
                 plot_map(name, analysis, fit, main_fit, assigned, rows, scaling, vectors, times_ms)
     fits_table = pd.DataFrame(fit_rows)
@@ -539,6 +581,10 @@ def main(sessions):
     if len(waiting) > 0:
         print("Not yet estimable (two classes need 3 units per parameter):")
         print(waiting[["analysis", "fit", "units"]].to_string(index=False))
+    stopped = fits_table[(fits_table.version == MAIN) & (fits_table.status == "stopped: units lack a feature")]
+    if len(stopped) > 0:
+        print("Stopped (more than 5% of the main units lack a feature):")
+        print(stopped[["analysis", "fit", "units", "no_features"]].to_string(index=False))
 
 
 if __name__ == "__main__":

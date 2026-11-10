@@ -145,8 +145,14 @@ def test_is_blocking():
     recorded only; a missing metric column or a changed filter setting is a different chain."""
     assert not replication.is_blocking("sampling rate (Hz)", 30000.158, 30000.216)
     assert replication.is_blocking("sampling rate (Hz)", 30000.158, 25000.0)
-    assert not replication.is_blocking("processing steps", "a > b", "a > b > c")
+    steps = "PhaseShiftRecording > HighpassFilterRecording > CommonReferenceRecording"
+    assert not replication.is_blocking("processing steps", steps, steps + " > InterpolateMotionRecording")
+    assert replication.is_blocking("processing steps", steps, steps + " > BandpassFilterRecording")
+    assert replication.is_blocking("processing steps", steps, "PhaseShiftRecording > HighpassFilterRecording")
     assert not replication.is_blocking("saved results", "templates, waveforms", "templates")
+    assert not replication.is_blocking("gain (uV per bit)", "2.3438", "4.6875")
+    assert not replication.is_blocking("probe", "NP1015, serial 1", "NP1015, serial 2")
+    assert not replication.is_blocking("artifact events", "640", "512")
     assert not replication.is_blocking("metric columns", "num_spikes, snr", "num_spikes, snr, extra")
     assert replication.is_blocking("metric columns", "num_spikes, snr", "num_spikes")
     assert replication.is_blocking("sorting properties", "group, original_cluster_id", "group")

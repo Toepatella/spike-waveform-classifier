@@ -62,8 +62,8 @@ Rules:
    intermediate width); the CA3 and DG fits are reference fits, read descriptively. A fit of all
    areas together is descriptive only (the number of classes by BIC and ICL, the class-by-area
    table, figures; no tests and no statement), because area is confounded with probe. A unit
-   missing a feature of a set is left out of that set's fits and counted; the analysis stops if
-   that is more than 5% of an area's main units.
+   missing a feature of a set is left out of that set's fits and counted; an analysis stops in a
+   fit where that is more than 5% of the fit's main units, and goes on in the other fits.
 2. **Three analyses, declared in advance, each fitted in its own features, and one side check.**
    - Two features: `trough_to_peak_ms`, `peak_decay_ms`.
    - Four features: `trough_to_peak_ms`, `half_width_ms`, `peak_trough_ratio`, `recovery_slope`.
@@ -80,7 +80,8 @@ Rules:
    then z-scores with the means and SDs of the main units of the reference session (2026-07-21,
    all analysed areas together), saved with the model. A full-covariance fit does not depend on
    these constants; they stay fixed so that distances and saved models are comparable between
-   rounds.
+   rounds: once the reference session's own round is frozen, every later round reads them from
+   its frozen model.
 4. **Model.** A Gaussian mixture with a full covariance per class (scikit-learn's
    `GaussianMixture`), 0.001 added to each variance (`reg_covar`), tolerance 1e-5 (`tol`), at most
    1,000 iterations, fixed seeds. Each start is a k-means partition of the units (scikit-learn's
@@ -135,8 +136,11 @@ Rules:
     - Each reading is printed with the detection rate of rule 11 at the nearest size: "two
       classes" at 3, 4 and 5 SD beside any weaker reading 1; a 20% third class at 3 SD beside any
       weaker reading 2.
-    - *Fragile*: the strict or SNR-only reading differs although the same number of classes is
-      eligible there. Where it is not eligible, the version reads "not testable", not fragile.
+    - *Fragile*: the strict or SNR-only reading differs although the classes that reading is
+      about are eligible in both versions (two classes for reading 1, three for reading 2). Where
+      they are not eligible in the strict or SNR-only version, the main reading is not fragile.
+    - *No claim*: both readings of a fit that rule 11 makes wait or rule 13 excludes, with the
+      reason.
     - A candidate becomes "replicated in this animal" only through rule 14. The number of classes
       is looked at again every round, so a candidate alone is not reported as support for
       Hypothesis 1.
@@ -171,7 +175,11 @@ Rules:
       rate and its exact 95% interval. If none passes, no fit is made until the rule is revised
       with a dated note.
     - A fit of more than twice the largest calibrated size of its number of features waits until
-      the truths have been run at a size at least as large as that fit.
+      the truths have been run at a size at least as large as that fit. The largest calibrated
+      size is the largest at which every truth without an extra class has finished its repeats.
+      The fit of all areas makes no statement and does not wait.
+    - No analysis with statements is fitted to recorded units while its number of features has no
+      adopted setting.
     - The table of results also gives, for each truth, the valley ratio of the true density
       (truths without a valley are not separate classes under these rules at any size), and for
       each third-class truth the smallest size with 80% detection.
@@ -227,7 +235,9 @@ Rules:
       curation, or a missing metric column, makes the session "different chain": it is neither a
       replication nor pooled. Gain, probe serial and the number of events are recorded only.
       Two sampling rates count as the same within 1 Hz, because each probe's clock is calibrated
-      and the stored rates differ after the decimal point. The sorted files do not name the
+      and the stored rates differ after the decimal point. A filtering or re-referencing step that
+      only one of the two sessions has is a difference in the filter or the reference; any other
+      difference in the list of steps is recorded only. The sorted files do not name the
       sorter: what is compared is the kind of saved sorting and the properties saved with it,
       and the sorter's name and version are recorded from whoever sorted the data.
     - Transfer, in each area with at least 10 main units, for each analysis that had started: the
@@ -296,7 +306,11 @@ still decides whether such a class is called intermediate-width. (2) Its refits 
 of classes eligible in the main fit (Objective 1, rule 5), and a refit does not choose a K whose
 best solution has a class of fewer than 5 units. (3) It is not run on the fit of all areas
 together, which makes no claim. (4) "The scaling fitted on the main set" is the scaling of
-Objective 1, rule 3. (5) Class means are the members' mean trough-to-peak in ms.
+Objective 1, rule 3. (5) Class means are the members' mean trough-to-peak in ms. (6) The check is
+made on the fit that a claim of more than two classes is about (Objective 1, rule 10): the main
+version's fit with the smaller of the numbers of classes chosen by BIC and by ICL, when that is
+three or more. The strict and SNR-only statements of that fit use the main version's reading of
+the check.
 
 Fixed on 2026-11-05, before any clustering. A unit that has picked up another neuron's spikes
 averages to a blended waveform, which can sit between narrow and broad. The check asks whether an

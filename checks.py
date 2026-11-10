@@ -9,9 +9,11 @@ import hashlib
 import json
 import sys
 
+import diptest
 import numpy as np
 import pandas as pd
 from scipy import optimize, stats
+from sklearn.metrics import adjusted_rand_score
 
 from good_cells import contamination_from_pairs
 from load_data import OUTPUT_DIR, PROJECT_DIR, chain_steps, load_analyzer, load_broadband_provenance
@@ -60,6 +62,22 @@ GATING_REPEATS = 300
 MAX_FALSE_CALLS = 21
 # (fit, variable, how the narrowest class stands against the broadest), as stated before any fit
 STATED_DIRECTIONS = [("PFC", "rate_hz", "higher"), ("CA3", "rate_hz", "higher"), ("CA3", "lvr", "lower")]
+STATEMENT_ANALYSES = ["two_feature", "four_feature", "nine_feature"]  # the side check gets no statement
+MAX_MISSING_SHARE = 0.05  # an analysis stops in a fit where more of the main units lack a feature
+UNMATCHED_SHARE = 0.95
+RELIABLE_FROM = 0.8
+QUARTER = 0.25  # an intermediate-width class lies at least this share of the gap from both ends
+RELIABLE_FEATURES = ANALYSIS_FEATURES["nine_feature"] + ["pre_peak_ratio", "pre_peak_width_ms"]
+BROADEST_PAIR = ("CA3", "PFC")
+FOOTPRINT_FITS = ["PFC"]
+AXON_LIKE_BELOW_UM = 30.0
+# statement column -> (calibration truth, the calibration column that counts its detections)
+DETECTION_TRUTHS = {
+    "detect_two_at_3_sd": ("two_at_3.0", "two_classes"),
+    "detect_two_at_4_sd": ("two_classes", "two_classes"),
+    "detect_two_at_5_sd": ("two_at_5.0", "two_classes"),
+    "detect_20_percent_third_at_3_sd": ("third_20_at_3", "more_than_two"),
+}
 
 
 def print_result(name, passed, detail):
@@ -340,23 +358,33 @@ def text_sha256(path):
     return hashlib.sha256(path.read_text(encoding="utf-8").encode("utf-8")).hexdigest()
 
 
-def load_round(sessions):
-    """The unit tables and the feature tables of the listed sessions, one under the other with
-    matching rows, the reporting versions' masks, and each unit's key (session, probe and unit ID
-    as one text)."""
-    unit_tables = []
-    feature_tables = []
-    for session in sessions:
-        unit_tables.append(pd.read_csv(OUTPUT_DIR / f"good_cells_{session}.csv"))
-        feature_tables.append(pd.read_csv(OUTPUT_DIR / f"features_{session}.csv"))
-    units = pd.concat(unit_tables, ignore_index=True)
-    features = pd.concat(feature_tables, ignore_index=True)
-    return units, features, version_masks(units, features), unit_keys(units)
-
-
 def unit_keys(table):
     """Each row's session, probe and unit ID as one text."""
     return table.session.astype(str) + " " + table.probe.astype(str) + " " + table.unit_id.astype(str)
+
+
+def load_round(sessions):
+    """The unit, feature and firing tables of the listed sessions, each one under the other with
+    matching rows and with every unit's key (session, probe and unit ID as one text) as its index,
+    and the reporting versions' masks."""
+    unit_tables = []
+    feature_tables = []
+    firing_tables = []
+    for session in sessions:
+        unit_tables.append(pd.read_csv(OUTPUT_DIR / f"good_cells_{session}.csv"))
+        feature_tables.append(pd.read_csv(OUTPUT_DIR / f"features_{session}.csv"))
+        firing_tables.append(pd.read_csv(OUTPUT_DIR / f"firing_{session}.csv"))
+    units = pd.concat(unit_tables, ignore_index=True)
+    features = pd.concat(feature_tables, ignore_index=True)
+    firing = pd.concat(firing_tables, ignore_index=True)
+    masks = version_masks(units, features)
+    keys = unit_keys(units)
+    units.index = keys
+    features.index = keys
+    firing.index = unit_keys(firing)
+    for version in masks:
+        masks[version].index = keys
+    return units, features, firing, masks
 
 
 def analysed_areas(sessions):
@@ -392,6 +420,14 @@ def log_points(features, names):
     return np.column_stack(columns)
 
 
+def scaled_points(features, names, scaling):
+    """Each named feature's log10 as a z-score with a model's saved means and SDs."""
+    points = log_points(features, names)
+    for place, feature in enumerate(names):
+        points[:, place] = (points[:, place] - scaling[feature]["mean"]) / scaling[feature]["sd"]
+    return points
+
+
 def free_parameters(classes, features):
     """Free parameters of a mixture of this many classes, each with a full covariance, in this
     many features."""
@@ -414,29 +450,86 @@ def problems_result(name, problems, checked):
     return print_result(name, True, checked)
 
 
+def same_number(first, second, tolerance):
+    """Whether two numbers agree within a tolerance, or are both missing."""
+    if pd.isna(first) and pd.isna(second):
+        return True
+    return bool(abs(first - second) <= tolerance)  # False if only one is missing
+
+
+def fitted_rows(fits, analysis, fit, version):
+    """The fits table's rows of one fitted version, one per number of classes; no rows if that
+    version was not fitted."""
+    return fits[
+        (fits.analysis == analysis) & (fits.fit == fit) & (fits.version == version) & (fits.status == "fitted")
+    ]
+
+
+def lowest_classes(rows, column):
+    """The number of classes with the lowest value in a score column, among the fitted rows whose
+    smallest class has 5 units or more; None if there is none."""
+    best = None
+    for row in rows.to_dict("records"):
+        if row["smallest_class"] >= MIN_CLASS_UNITS and (best is None or row[column] < best[column]):
+            best = row
+    if best is None:
+        return None
+    return int(best["classes"])
+
+
+def expected_fits(fits, areas, analyses):
+    """The (analysis, fit) pairs whose main version was fitted, in the order of the lists given."""
+    pairs = []
+    for analysis in analyses:
+        for fit in areas:
+            if len(fitted_rows(fits, analysis, fit, "main")) > 0:
+                pairs.append((analysis, fit))
+    return pairs
+
+
+def counted(values):
+    """How many times each value occurs, as sorted texts such as "PFC 51"."""
+    counts = {}
+    for value in values:
+        counts[value] = counts.get(value, 0) + 1
+    return sorted(f"{value} {count}" for value, count in counts.items())
+
+
 def check_class_fits(sessions):
-    """The table of class fits, recounted: each version's units; which numbers of classes are
-    eligible (3 units per free parameter, decided on the main version except in the strict and
-    SNR-only versions); each BIC from its log-likelihood; and the number chosen (the lowest BIC
-    among the fits whose smallest class has 5 units or more). Skipped if there is no table."""
+    """The table of class fits, recounted. Every analysis has rows for every fit and version.
+    Each version's units; which numbers of classes are eligible (3 units per free parameter,
+    decided on the main version except in the strict and SNR-only versions); an analysis stopped
+    where more than 5% of the fit's main units lack a feature; each BIC from its log-likelihood;
+    the numbers chosen by BIC and by ICL (the lowest score among the fits whose smallest class has
+    5 units or more); and the dip test of each version's trough-to-peak. Skipped if there is no
+    table."""
     name = "class fits"
     path = OUTPUT_DIR / f"class_fits_{dataset_name(sessions)}.csv"
     if not path.exists():
         print(f"SKIP  {name}: no class tables for {dataset_name(sessions)}")
         return True
     fits = pd.read_csv(path)
-    units, features, masks, keys = load_round(sessions)
+    units, features, firing, masks = load_round(sessions)
     areas = analysed_areas(sessions)
     problems = []
     checked = 0
-    for (analysis, fit), group in fits.groupby(["analysis", "fit"], sort=False):
+    expected = []
+    for analysis in ANALYSIS_FEATURES:
+        for fit in areas + [ALL_AREAS_FIT]:
+            expected.append((analysis, fit))
+    for pair in sorted(set(zip(fits.analysis, fits.fit)) - set(expected)):
+        problems.append(f"{pair[0]} {pair[1]}: not an analysis and fit of this round")
+    for analysis, fit in expected:
         names = ANALYSIS_FEATURES[analysis]
-        measured = ~np.isnan(log_points(features, names)).any(axis=1)
+        group = fits[(fits.analysis == analysis) & (fits.fit == fit)]
+        measured = pd.Series(~np.isnan(log_points(features, names)).any(axis=1), index=units.index)
         in_fit = fit_members(units, fit, areas)
         counts = {}
         for version, members in masks.items():
             counts[version] = int((members & in_fit & measured).sum())
         main_eligible = eligible_counts(counts["main"], len(names))
+        main_lacking = int((masks["main"] & in_fit & ~measured).sum())
+        stopped = main_lacking > MAX_MISSING_SHARE * (counts["main"] + main_lacking)
         for version, members in masks.items():
             checked += 1
             label = f"{analysis} {fit} {version}"
@@ -453,28 +546,37 @@ def check_class_fits(sessions):
                 if list(rows.status) != ["not yet estimable"]:
                     problems.append(f"{label}: should be not yet estimable")
                 continue
+            if stopped:
+                if list(rows.status) != ["stopped: units lack a feature"]:
+                    problems.append(f"{label}: should be stopped for units that lack a feature")
+                continue
             if list(rows.status) != ["fitted"] * len(eligible) or list(rows.classes) != eligible:
                 problems.append(f"{label}: numbers of classes fitted")
                 continue
-            best = None
             for row in rows.itertuples():
                 parameters = free_parameters(int(row.classes), len(names))
                 bic = -2 * row.log_likelihood + parameters * np.log(row.units)
                 if row.parameters != parameters or not abs(bic - row.bic) <= CLASS_TOLERANCE:
                     problems.append(f"{label}: BIC with {int(row.classes)} classes")
-                if row.smallest_class >= MIN_CLASS_UNITS and (best is None or row.bic < best.bic):
-                    best = row
-            chosen = rows[rows.chosen.astype(bool)]
-            if best is None or len(chosen) != 1 or int(chosen.classes.iloc[0]) != int(best.classes):
-                problems.append(f"{label}: number of classes chosen")
-    return problems_result(name, problems, f"{checked} versions of {fits.groupby(['analysis', 'fit']).ngroups} fits recounted")
+            for column, score in [("chosen", "bic"), ("chosen_by_icl", "icl")]:
+                marked = rows[rows[column].astype(bool)]
+                lowest = lowest_classes(rows, score)
+                if lowest is None or len(marked) != 1 or int(marked.classes.iloc[0]) != lowest:
+                    problems.append(f"{label}: number of classes by {score.upper()}")
+            width = features.trough_to_peak_ms[members & in_fit & measured].to_numpy(dtype=float)
+            dip, dip_p = diptest.diptest(width)
+            if not (np.allclose(rows.dip, dip, rtol=0, atol=1e-9) and np.allclose(rows.dip_p, dip_p, rtol=0, atol=1e-9)):
+                problems.append(f"{label}: dip test")
+    return problems_result(name, problems, f"{checked} versions of {len(expected)} fits recounted")
 
 
 def check_class_units(sessions):
-    """Each main unit's class in each fit: the units are the fit's main units that have every
-    feature; the class is the most probable one; the probabilities sum to 1; a unit is uncertain
-    below 0.9; the classes are in order of mean trough-to-peak; and the class summary counts the
-    same units. Skipped if there is no table."""
+    """Each main unit's class in each fit, and the class summary. The unit table and the summary
+    hold exactly the fits whose main version was fitted. In each: the units are the fit's main
+    units that have every feature; the class is the most probable one; the probabilities sum to
+    1; a unit is uncertain below 0.9; the classes are in order of mean trough-to-peak; and every
+    number of the summary is recounted (units, share and its interval, range of trough-to-peak,
+    medians, areas and sessions). Skipped if there is no table."""
     name = "class of each unit"
     round_name = dataset_name(sessions)
     path = OUTPUT_DIR / f"class_units_{round_name}.csv"
@@ -484,20 +586,25 @@ def check_class_units(sessions):
     class_units = pd.read_csv(path)
     summary = pd.read_csv(OUTPUT_DIR / f"class_summary_{round_name}.csv")
     fits = pd.read_csv(OUTPUT_DIR / f"class_fits_{round_name}.csv")
-    fits = fits[(fits.version == "main") & (fits.status == "fitted")]
-    units, features, masks, keys = load_round(sessions)
+    units, features, firing, masks = load_round(sessions)
     areas = analysed_areas(sessions)
-    width_by_key = dict(zip(keys, features.trough_to_peak_ms))
+    expected = expected_fits(fits, areas + [ALL_AREAS_FIT], list(ANALYSIS_FEATURES))
     problems = []
-    for (analysis, fit), group in class_units.groupby(["analysis", "fit"], sort=False):
+    if set(zip(class_units.analysis, class_units.fit)) != set(expected):
+        problems.append("the unit table does not hold exactly the fits whose main version was fitted")
+    if set(zip(summary.analysis, summary.fit)) != set(expected):
+        problems.append("the summary does not hold exactly the fits whose main version was fitted")
+    for analysis, fit in expected:
         label = f"{analysis} {fit}"
-        measured = ~np.isnan(log_points(features, ANALYSIS_FEATURES[analysis])).any(axis=1)
-        expected = sorted(keys[masks["main"] & fit_members(units, fit, areas) & measured])
+        group = class_units[(class_units.analysis == analysis) & (class_units.fit == fit)]
+        measured = pd.Series(~np.isnan(log_points(features, ANALYSIS_FEATURES[analysis])).any(axis=1), index=units.index)
+        members = masks["main"] & fit_members(units, fit, areas) & measured
         found = list(unit_keys(group))
-        if sorted(found) != expected:
+        if sorted(found) != sorted(units.index[members]):
             problems.append(f"{label}: not the fit's main units")
             continue
-        chosen = fits[(fits.analysis == analysis) & (fits.fit == fit) & fits.chosen.astype(bool)]
+        chosen = fitted_rows(fits, analysis, fit, "main")
+        chosen = chosen[chosen.chosen.astype(bool)]
         if len(chosen) != 1:
             problems.append(f"{label}: no chosen fit in the fits table")
             continue
@@ -510,26 +617,45 @@ def check_class_units(sessions):
             continue
         if (labels != probabilities.argmax(axis=1) + 1).any():
             problems.append(f"{label}: a class is not the most probable one")
-        if (group.uncertain.to_numpy() != (probabilities.max(axis=1) < UNCERTAIN_BELOW)).any():
+        uncertain = probabilities.max(axis=1) < UNCERTAIN_BELOW
+        if (group.uncertain.to_numpy() != uncertain).any():
             problems.append(f"{label}: uncertain marks")
-        width = np.array([width_by_key[key] for key in found])
+        summary_rows = summary[(summary.analysis == analysis) & (summary.fit == fit)]
+        if sorted(summary_rows["class"]) != list(range(1, classes + 1)):
+            problems.append(f"{label}: classes in the summary")
+            continue
         previous_mean = -np.inf
-        for k in range(1, classes + 1):
-            members = labels == k
-            counted = summary[(summary.analysis == analysis) & (summary.fit == fit) & (summary["class"] == k)]
-            if len(counted) != 1 or int(counted.units.iloc[0]) != int(members.sum()):
-                problems.append(f"{label}: class {k} in the summary")
-            if members.sum() > 0:
-                if not width[members].mean() > previous_mean:
-                    problems.append(f"{label}: classes not in order of trough-to-peak")
-                previous_mean = width[members].mean()
-    groups = class_units.groupby(["analysis", "fit"]).ngroups
-    return problems_result(name, problems, f"{len(class_units)} rows of {groups} fits recounted")
+        for row in summary_rows.sort_values("class").to_dict("records"):
+            k = row["class"]
+            member_keys = [key for key, class_label in zip(found, labels) if class_label == k]
+            width = features.trough_to_peak_ms[member_keys]
+            if not width.mean() > previous_mean:
+                problems.append(f"{label}: classes not in order of trough-to-peak")
+            previous_mean = width.mean()
+            interval = stats.binomtest(len(member_keys), len(found)).proportion_ci(method="exact")
+            recounted = {
+                "units": len(member_keys), "share": len(member_keys) / len(found),
+                "share_low": interval.low, "share_high": interval.high,
+                "trough_to_peak_min_ms": width.min(), "trough_to_peak_max_ms": width.max(),
+                "uncertain_units": int(uncertain[labels == k].sum()),
+                "median_rate_hz": firing.rate_hz[member_keys].median(), "median_lvr": firing.lvr[member_keys].median(),
+            }
+            for feature in ANALYSIS_FEATURES["nine_feature"]:
+                recounted[f"median_{feature}"] = features[feature][member_keys].median()
+            for column, value in recounted.items():
+                if not same_number(row[column], value, 1e-9):
+                    problems.append(f"{label} class {k}: {column} in the summary")
+            if sorted(row["by_area"].split("; ")) != counted(units.area[member_keys]):
+                problems.append(f"{label} class {k}: areas in the summary")
+            if sorted(row["by_session"].split("; ")) != counted(units.session[member_keys]):
+                problems.append(f"{label} class {k}: sessions in the summary")
+    return problems_result(name, problems, f"{len(class_units)} rows and {len(summary)} classes of {len(expected)} fits recounted")
 
 
 def mixture_probabilities(points, numbers):
-    """Each point's probability of each class of a saved mixture, and its distance to each class
-    in units of the class's own spread. Written from the formulas, separately from mixture.py."""
+    """Each point's probability of each class of a saved mixture, its distance to each class in
+    units of the class's own spread, and its log-density under the mixture. Written from the
+    formulas, separately from mixture.py."""
     log_terms = []
     distances = []
     for weight, mean, covariance in zip(numbers["weights"], numbers["means"], numbers["covariances"]):
@@ -540,16 +666,36 @@ def mixture_probabilities(points, numbers):
         log_terms.append(np.log(weight) - 0.5 * (squared + log_volume))
         distances.append(np.sqrt(squared))
     log_terms = np.column_stack(log_terms)
-    shares = np.exp(log_terms - log_terms.max(axis=1, keepdims=True))
-    return shares / shares.sum(axis=1, keepdims=True), np.column_stack(distances)
+    largest = log_terms.max(axis=1, keepdims=True)
+    shares = np.exp(log_terms - largest)
+    log_density = largest[:, 0] + np.log(shares.sum(axis=1))
+    return shares / shares.sum(axis=1, keepdims=True), np.column_stack(distances), log_density
+
+
+def reference_scaling(units, features, masks):
+    """The scaling a round's model must hold: that of the frozen model of the reference session's
+    round if there is one, otherwise the mean and SD of each feature's log10 over the reference
+    session's main units in that session's analysed areas."""
+    frozen = PROJECT_DIR / "models" / f"class_model_{REFERENCE_SESSION}.json"
+    if frozen.exists():
+        with open(frozen, encoding="utf-8") as f:
+            return json.load(f)["scaling"]
+    reference = masks["main"] & units.area.isin(analysed_areas([REFERENCE_SESSION])) & (units.session == REFERENCE_SESSION)
+    logs = log_points(features[reference.to_numpy()], ANALYSIS_FEATURES["nine_feature"])
+    scaling = {}
+    for place, feature in enumerate(ANALYSIS_FEATURES["nine_feature"]):
+        scaling[feature] = {"mean": float(np.nanmean(logs[:, place])), "sd": float(np.nanstd(logs[:, place]))}
+    return scaling
 
 
 def check_class_model(sessions):
-    """The saved model reproduces the class tables: its scaling is the mean and SD of each
-    feature's log10 over the reference session's main units; its mixtures give each unit's
-    probabilities, class, distances and unmatched mark; and a frozen copy in models/, if there is
-    one, has its SHA-256 written in analysis_plan.md and the same content. Skipped if there is no
-    model file."""
+    """The saved model reproduces the class tables. It holds exactly the fits whose main version
+    was fitted. Its scaling is the frozen first round's, or the mean and SD of each feature's
+    log10 over the reference session's main units. Every saved mixture gives the log-likelihood,
+    ICL and smallest class of its row in the fits table. The chosen mixture gives each unit's
+    probabilities, class, distances and unmatched mark, and the unmatched threshold's rank and
+    in-sample value follow from the units. A frozen copy in models/, if there is one, has its
+    SHA-256 written in analysis_plan.md and the same content. Skipped if there is no model file."""
     name = "class model"
     round_name = dataset_name(sessions)
     path = OUTPUT_DIR / f"class_model_{round_name}.json"
@@ -559,51 +705,82 @@ def check_class_model(sessions):
     with open(path, encoding="utf-8") as f:
         model = json.load(f)
     class_units = pd.read_csv(OUTPUT_DIR / f"class_units_{round_name}.csv")
-    units, features, masks, keys = load_round(sessions)
+    fits = pd.read_csv(OUTPUT_DIR / f"class_fits_{round_name}.csv")
+    units, features, firing, masks = load_round(sessions)
     areas = analysed_areas(sessions)
-    position_by_key = {}
-    for position, key in enumerate(keys):
-        position_by_key[key] = position
     problems = []
-    reference = masks["main"] & units.area.isin(areas) & (units.session == REFERENCE_SESSION)
-    reference_logs = log_points(features[reference], ANALYSIS_FEATURES["nine_feature"])
-    for place, feature in enumerate(ANALYSIS_FEATURES["nine_feature"]):
-        saved = model["scaling"][feature]
-        mean_difference = abs(saved["mean"] - np.nanmean(reference_logs[:, place]))
-        sd_difference = abs(saved["sd"] - np.nanstd(reference_logs[:, place]))
-        if not (mean_difference <= 1e-12 and sd_difference <= 1e-12):
+    expected = expected_fits(fits, areas + [ALL_AREAS_FIT], list(ANALYSIS_FEATURES))
+    saved_pairs = []
+    for analysis, saved_fits in model["fits"].items():
+        for fit in saved_fits:
+            saved_pairs.append((analysis, fit))
+    if sorted(saved_pairs) != sorted(expected):
+        problems.append("the model does not hold exactly the fits whose main version was fitted")
+    expected_scaling = reference_scaling(units, features, masks)
+    for feature in ANALYSIS_FEATURES["nine_feature"]:
+        saved = model["scaling"].get(feature, {"mean": np.nan, "sd": np.nan})
+        same_mean = same_number(saved["mean"], expected_scaling[feature]["mean"], 1e-12)
+        same_sd = same_number(saved["sd"], expected_scaling[feature]["sd"], 1e-12)
+        if not (same_mean and same_sd) or np.isnan(saved["mean"]):
             problems.append(f"scaling of {feature}")
     checked = 0
-    for analysis, saved_fits in model["fits"].items():
+    for analysis, fit in saved_pairs:
+        checked += 1
+        label = f"{analysis} {fit}"
+        saved = model["fits"][analysis][fit]
         names = ANALYSIS_FEATURES[analysis]
-        points_all = log_points(features, names)
-        for place, feature in enumerate(names):
-            points_all[:, place] = (points_all[:, place] - model["scaling"][feature]["mean"]) / model["scaling"][feature]["sd"]
-        for fit, saved in saved_fits.items():
-            checked += 1
-            label = f"{analysis} {fit}"
-            group = class_units[(class_units.analysis == analysis) & (class_units.fit == fit)]
-            if saved["features"] != names or saved["units"] != len(group):
-                problems.append(f"{label}: features or units")
+        group = class_units[(class_units.analysis == analysis) & (class_units.fit == fit)]
+        main_rows = fitted_rows(fits, analysis, fit, "main")
+        if saved["features"] != names or saved["units"] != len(group) or len(main_rows) == 0:
+            problems.append(f"{label}: features or units")
+            continue
+        chosen = main_rows[main_rows.chosen.astype(bool)]
+        same_counts = saved["eligible"] == [int(classes) for classes in main_rows.classes]
+        if not same_counts or len(chosen) != 1 or saved["chosen"] != int(chosen.classes.iloc[0]):
+            problems.append(f"{label}: eligible or chosen numbers of classes")
+            continue
+        if sorted(saved["numbers"]) != sorted(str(classes) for classes in saved["eligible"]):
+            problems.append(f"{label}: a mixture is missing")
+            continue
+        points = scaled_points(features.loc[list(unit_keys(group))], names, model["scaling"])
+        for row in main_rows.itertuples():
+            probabilities, distances, log_density = mixture_probabilities(points, saved["numbers"][str(int(row.classes))])
+            log_likelihood = float(log_density.sum())
+            bic = -2 * log_likelihood + free_parameters(int(row.classes), len(names)) * np.log(len(points))
+            icl = bic - 2 * float(np.log(probabilities.max(axis=1)).sum())
+            smallest = min(int((probabilities.argmax(axis=1) == k).sum()) for k in range(int(row.classes)))
+            if not abs(row.log_likelihood - log_likelihood) <= 1e-6 or not abs(row.icl - icl) <= 1e-6:
+                problems.append(f"{label}: likelihood or ICL of the mixture with {int(row.classes)} classes")
+            if row.smallest_class != smallest:
+                problems.append(f"{label}: smallest class of the mixture with {int(row.classes)} classes")
+        classes = saved["chosen"]
+        probabilities, distances, log_density = mixture_probabilities(points, saved["numbers"][str(classes)])
+        saved_probabilities = group[[f"probability_{k}" for k in range(1, classes + 1)]].to_numpy()
+        saved_distances = group[[f"distance_{k}" for k in range(1, classes + 1)]].to_numpy()
+        if not np.allclose(probabilities, saved_probabilities, rtol=0, atol=CLASS_TOLERANCE):
+            problems.append(f"{label}: probabilities")
+        if not np.allclose(distances, saved_distances, rtol=0, atol=CLASS_TOLERANCE):
+            problems.append(f"{label}: distances")
+        if (group["class"].to_numpy() != probabilities.argmax(axis=1) + 1).any():
+            problems.append(f"{label}: classes")
+        threshold = saved["unmatched"]["threshold"]
+        rank = int(np.ceil(UNMATCHED_SHARE * (len(group) + 1)))
+        if rank > len(group):
+            rank = None  # too few units for a threshold
+        if saved["unmatched"]["units"] != len(group) or saved["unmatched"]["rank"] != rank:
+            problems.append(f"{label}: units or rank of the unmatched threshold")
+        if rank is None:
+            unmatched = np.zeros(len(group), dtype=bool)
+            if threshold is not None:
+                problems.append(f"{label}: a threshold with too few units for one")
+        else:
+            in_sample = np.sort(distances.min(axis=1))[rank - 1]
+            if threshold is None or not threshold > 0 or not same_number(saved["unmatched"]["in_sample_threshold"], in_sample, CLASS_TOLERANCE):
+                problems.append(f"{label}: unmatched threshold")
                 continue
-            positions = [position_by_key[key] for key in unit_keys(group)]
-            classes = saved["chosen"]
-            probabilities, distances = mixture_probabilities(points_all[positions], saved["numbers"][str(classes)])
-            saved_probabilities = group[[f"probability_{k}" for k in range(1, classes + 1)]].to_numpy()
-            saved_distances = group[[f"distance_{k}" for k in range(1, classes + 1)]].to_numpy()
-            if not np.allclose(probabilities, saved_probabilities, rtol=0, atol=CLASS_TOLERANCE):
-                problems.append(f"{label}: probabilities")
-            if not np.allclose(distances, saved_distances, rtol=0, atol=CLASS_TOLERANCE):
-                problems.append(f"{label}: distances")
-            if (group["class"].to_numpy() != probabilities.argmax(axis=1) + 1).any():
-                problems.append(f"{label}: classes")
-            threshold = saved["unmatched"]["threshold"]
-            if threshold is None:
-                unmatched = np.zeros(len(group), dtype=bool)
-            else:
-                unmatched = distances.min(axis=1) > threshold
-            if (group.unmatched.to_numpy() != unmatched).any():
-                problems.append(f"{label}: unmatched marks")
+            unmatched = distances.min(axis=1) > threshold
+        if (group.unmatched.to_numpy() != unmatched).any():
+            problems.append(f"{label}: unmatched marks")
     frozen_path = PROJECT_DIR / "models" / f"class_model_{round_name}.json"
     frozen_note = "no frozen copy yet"
     if frozen_path.exists():
@@ -649,11 +826,81 @@ def expected_readings(row, level, valley_limit, check_reading):
     return reading_1, "more than two classes (candidate)", ""
 
 
+def largest_calibrated(calibration, features):
+    """The largest number of units at which every truth without an extra class has all its
+    repeats, among the calibration's adopted rows for one number of features; 0 if none."""
+    largest = 0
+    rows = calibration[calibration.dimensions == features]
+    for units in sorted(rows.units.unique()):
+        finished = 0
+        for truth in ONE_CLASS_TRUTHS + TWO_CLASS_TRUTHS:
+            cell = rows[(rows.truth == truth) & (rows.units == units)]
+            if len(cell) == 1 and cell.repeats_done.iloc[0] == cell.repeats_planned.iloc[0]:
+                finished += 1
+        if finished == len(ONE_CLASS_TRUTHS + TWO_CLASS_TRUTHS):
+            largest = int(units)
+    return largest
+
+
+def makes_no_claim(analysis, fit, main_units, sessions, calibration):
+    """Whether an analysis may make no claim in an area in this round: one of its features has a
+    reliability below 0.8 in that area in some session (or no reliability there), or the fit has
+    more main units than twice the largest calibrated size."""
+    for session in sessions:
+        path = OUTPUT_DIR / f"feature_reliability_{session}.csv"
+        if not path.exists():
+            return True
+        reliability = pd.read_csv(path)
+        for feature in ANALYSIS_FEATURES[analysis]:
+            found = reliability[(reliability.area == fit) & (reliability.feature == feature)]
+            if len(found) != 1 or not found.reliability.iloc[0] >= RELIABLE_FROM:
+                return True
+    return main_units > 2 * largest_calibrated(calibration, len(ANALYSIS_FEATURES[analysis]))
+
+
+def detection_rate(calibration, features, truth, column, units):
+    """A truth's detection rate at the calibrated size nearest to a fit's units (the smaller size
+    on a tie): its count in `column` over its repeats. NaN if that cell has not finished."""
+    cells = calibration[(calibration.dimensions == features) & (calibration.truth == truth)]
+    nearest = None
+    for cell in cells.to_dict("records"):
+        if nearest is None or abs(cell["units"] - units) < abs(nearest["units"] - units):
+            nearest = cell
+    if nearest is None or nearest["repeats_done"] != nearest["repeats_planned"]:
+        return np.nan
+    return nearest[column] / nearest["repeats_done"]
+
+
+def extra_class_names(width_ms, labels):
+    """What the classes between the narrowest and the broadest are called (labels count from 1 in
+    width order): intermediate-width if the class's mean trough-to-peak lies at least a quarter of
+    the gap from both ends, otherwise an additional class on the side it is nearer to."""
+    classes = int(labels.max())
+    means = []
+    for k in range(1, classes + 1):
+        means.append(width_ms[labels == k].mean())
+    names = []
+    for k in range(2, classes):
+        from_narrowest = means[k - 1] - means[0]
+        from_broadest = means[-1] - means[k - 1]
+        if min(from_narrowest, from_broadest) >= QUARTER * (means[-1] - means[0]):
+            names.append(f"class {k}: intermediate-width")
+        elif from_narrowest < from_broadest:
+            names.append(f"class {k}: additional narrow-side class")
+        else:
+            names.append(f"class {k}: additional broad-side class")
+    return "; ".join(names)
+
+
 def check_class_statements(sessions):
-    """Every statement follows from its row by rule 10 under the row's setting; its number of
-    classes by BIC is the one chosen in the fits table; the setting is the one the calibration
-    adopted; and the fragile marks follow from the three versions' readings. Skipped if there is
-    no statements table."""
+    """The statements, re-derived. Every analysis with statements has the three tested versions of
+    every area whose main version was fitted, and no others. A fit that the reliability or the
+    calibrated size excludes reads "no claim", and no other does. For each version that was read:
+    its units, eligible numbers of classes, numbers of classes by BIC and by ICL and dip test are
+    those of the fits table; its readings follow from its numbers by rule 10 under the adopted
+    setting; its detection rates are the calibration's at the nearest size; and the main version's
+    extra classes are named from the saved model. The fragile marks follow from the three
+    versions' readings and eligible classes. Skipped if there is no statements table."""
     name = "class statements"
     round_name = dataset_name(sessions)
     path = OUTPUT_DIR / f"class_statements_{round_name}.csv"
@@ -661,40 +908,89 @@ def check_class_statements(sessions):
         print(f"SKIP  {name}: no statements for {round_name}")
         return True
     statements = pd.read_csv(path)
-    statements["failed_condition"] = statements.failed_condition.fillna("")  # an empty text reads back as NaN
+    for column in ["failed_condition", "extra_classes"]:
+        if column in statements.columns:  # a table in which no version was read lacks them
+            statements[column] = statements[column].fillna("")  # an empty text reads back as NaN
     fits = pd.read_csv(OUTPUT_DIR / f"class_fits_{round_name}.csv")
-    fits = fits[fits.status == "fitted"]
+    class_units = pd.read_csv(OUTPUT_DIR / f"class_units_{round_name}.csv")
+    with open(OUTPUT_DIR / f"class_model_{round_name}.json", encoding="utf-8") as f:
+        model = json.load(f)
     calibration = pd.read_csv(OUTPUT_DIR / "class_calibration.csv")
     calibration = calibration[calibration.adopted]
+    units, features, firing, masks = load_round(sessions)
+    areas = analysed_areas(sessions)
+    expected = expected_fits(fits, areas, STATEMENT_ANALYSES)
     problems = []
-    for row in statements.itertuples():
-        label = f"{row.analysis} {row.fit} {row.version}"
-        reading_1, reading_2, failed = expected_readings(row, row.level, row.valley_limit, "pending")
-        if [row.reading_1, row.reading_2, row.failed_condition] != [reading_1, reading_2, failed]:
-            problems.append(f"{label}: readings")
-        adopted = calibration[calibration.dimensions == len(ANALYSIS_FEATURES[row.analysis])]
-        if len(adopted) == 0 or adopted.level.iloc[0] != row.level or adopted.valley_limit.iloc[0] != row.valley_limit:
-            problems.append(f"{label}: not the adopted setting")
-        chosen = fits[
-            (fits.analysis == row.analysis) & (fits.fit == row.fit) & (fits.version == row.version)
-            & fits.chosen.astype(bool)
-        ]
-        if row.two_eligible == True and (len(chosen) != 1 or chosen.classes.iloc[0] != row.bic_classes):  # noqa: E712
-            problems.append(f"{label}: classes by BIC differ from the fits table")
-    for (analysis, fit), group in statements.groupby(["analysis", "fit"], sort=False):
-        main = group[group.version == "main"].iloc[0]
+    if set(zip(statements.analysis, statements.fit)) != set(expected):
+        problems.append("the statements are not of exactly the fits whose main version was fitted")
+    for analysis, fit in expected:
+        names = ANALYSIS_FEATURES[analysis]
+        group = statements[(statements.analysis == analysis) & (statements.fit == fit)]
+        if list(group.version) != TESTED_VERSIONS:
+            problems.append(f"{analysis} {fit}: not the three tested versions")
+            continue
+        main_units = int(fitted_rows(fits, analysis, fit, "main").units.iloc[0])
+        no_claim = makes_no_claim(analysis, fit, main_units, sessions, calibration)
+        adopted = calibration[calibration.dimensions == len(names)]
+        flags = {}  # version -> (two classes eligible, three classes eligible)
+        for row in group.itertuples():
+            label = f"{analysis} {fit} {row.version}"
+            flags[row.version] = (False, False)
+            if len(adopted) == 0 or adopted.level.iloc[0] != row.level or adopted.valley_limit.iloc[0] != row.valley_limit:
+                problems.append(f"{label}: not the adopted setting")
+            if no_claim:
+                if [row.reading_1, row.reading_2] != ["no claim", "no claim"] or row.failed_condition == "":
+                    problems.append(f"{label}: should read no claim, with the reason")
+                continue
+            version_fits = fitted_rows(fits, analysis, fit, row.version)
+            if len(version_fits) == 0:
+                if [row.reading_1, row.reading_2] != ["not testable", "not testable"]:
+                    problems.append(f"{label}: should read not testable")
+                continue
+            eligible = [int(classes) for classes in version_fits.classes]
+            flags[row.version] = (2 in eligible, 3 in eligible)
+            from_fits = {
+                "units": int(version_fits.units.iloc[0]),
+                "bic_classes": lowest_classes(version_fits, "bic"), "icl_classes": lowest_classes(version_fits, "icl"),
+                "dip": version_fits.dip.iloc[0], "dip_p": version_fits.dip_p.iloc[0],
+            }
+            for truth_column, (truth, counted_column) in DETECTION_TRUTHS.items():
+                from_fits[truth_column] = detection_rate(calibration, len(names), truth, counted_column, from_fits["units"])
+            for column, value in from_fits.items():
+                if value is None:
+                    value = np.nan
+                if not same_number(getattr(row, column), value, 1e-9):
+                    problems.append(f"{label}: {column}")
+            if row.two_eligible != flags[row.version][0] or row.three_eligible != flags[row.version][1]:
+                problems.append(f"{label}: eligible classes")
+            if str(row.eligible) != " ".join(str(classes) for classes in eligible):
+                problems.append(f"{label}: eligible numbers of classes")
+            reading_1, reading_2, failed = expected_readings(row, row.level, row.valley_limit, "pending")
+            if [row.reading_1, row.reading_2, row.failed_condition] != [reading_1, reading_2, failed]:
+                problems.append(f"{label}: readings")
+            if row.version == "main":
+                names_expected = ""
+                if not np.isnan(row.claimed_classes):
+                    fit_units = class_units[(class_units.analysis == analysis) & (class_units.fit == fit)]
+                    keys = list(unit_keys(fit_units))
+                    points = scaled_points(features.loc[keys], names, model["scaling"])
+                    claimed = model["fits"][analysis][fit]["numbers"][str(int(row.claimed_classes))]
+                    probabilities, distances, log_density = mixture_probabilities(points, claimed)
+                    width = features.trough_to_peak_ms[keys].to_numpy(dtype=float)
+                    names_expected = extra_class_names(width, probabilities.argmax(axis=1) + 1)
+                if row.extra_classes != names_expected:
+                    problems.append(f"{label}: names of the extra classes")
+        main = group.iloc[0]
         fragile_1 = False
         fragile_2 = False
-        for other in group[group.version != "main"].itertuples():
-            if other.reading_1 == "not testable":
-                continue
-            if other.reading_1 != main.reading_1:
+        for other in group.iloc[1:].itertuples():
+            if flags["main"][0] and flags[other.version][0] and other.reading_1 != main.reading_1:
                 fragile_1 = True
-            if "not testable" not in [other.reading_2, main.reading_2] and other.reading_2 != main.reading_2:
+            if flags["main"][1] and flags[other.version][1] and other.reading_2 != main.reading_2:
                 fragile_2 = True
         if bool(main.fragile_reading_1) != fragile_1 or bool(main.fragile_reading_2) != fragile_2:
             problems.append(f"{analysis} {fit}: fragile marks")
-    return problems_result(name, problems, f"{len(statements)} statements re-derived from their rows")
+    return problems_result(name, problems, f"{len(statements)} statements of {len(expected)} fits re-derived")
 
 
 def pair_share(first, second):
@@ -708,6 +1004,20 @@ def pair_share(first, second):
             elif a == b:
                 won += 0.5
     return won / (len(first) * len(second))
+
+
+def resampled_interval(first, second):
+    """A 95% interval of pair_share from 2,000 resamples of each group, drawn with this check's
+    own random numbers. The share of each resample is counted from sorted values."""
+    rng = np.random.default_rng(20261110)
+    shares = []
+    for resample in range(2000):
+        one = rng.choice(first, size=len(first))
+        other = np.sort(rng.choice(second, size=len(second)))
+        below = np.searchsorted(other, one, side="left")  # values of the other group below each value
+        at_or_below = np.searchsorted(other, one, side="right")
+        shares.append((below.sum() + 0.5 * (at_or_below - below).sum()) / (len(one) * len(other)))
+    return float(np.percentile(shares, 2.5)), float(np.percentile(shares, 97.5))
 
 
 def holm_three(p_values):
@@ -736,13 +1046,85 @@ def holm_three(p_values):
     return adjusted
 
 
-def check_class_outside(sessions):
-    """The outside checks, recounted. No row is about a feature that formed its analysis's
-    classes, and the rows about features carry no test. In the main version, each AUC is recounted
-    pair by pair from the unit tables and the classes, with its units and, for rate and LvR, the p
-    across the classes. In every version the three stated directions are Holm-adjusted again from
-    their one-sided p-values and their marks re-derived. Each class's units and median rate in the
-    by-class table are recounted for the main version. Skipped if there is no table."""
+def decay_length_recount(template, stored_channels, locations, channel):
+    """A unit's footprint decay length (um), recounted separately from class_outside.py: walking
+    up and then down the feature channel's column of stored sites, the distance at which the
+    peak-to-peak amplitude first falls below 1/e of the feature channel's (on the straight line
+    between the last site above that level and the first below it); the mean of the directions
+    that get there, NaN if neither does."""
+    level = (template[:, channel].max() - template[:, channel].min()) / np.e
+    reached = []
+    for direction in [1, -1]:
+        column = []  # (distance from the feature channel, amplitude), nearest first
+        for site in stored_channels:
+            offset = direction * (locations[site, 1] - locations[channel, 1])
+            if locations[site, 0] == locations[channel, 0] and offset >= 0:
+                column.append((offset, template[:, site].max() - template[:, site].min()))
+        column.sort()
+        for place in range(1, len(column)):
+            if column[place][1] < level:
+                (near, near_amplitude), (far, far_amplitude) = column[place - 1], column[place]
+                reached.append(near + (far - near) * (near_amplitude - level) / (near_amplitude - far_amplitude))
+                break
+    if len(reached) == 0:
+        return np.nan
+    return sum(reached) / len(reached)
+
+
+def footprints_of(keys, features, analyzers_by_session, stored):
+    """The recounted footprint decay length of each listed unit. `stored` keeps what was read
+    from each probe's files, so that each is read once."""
+    lengths = []
+    for key in keys:
+        row = features.loc[key]
+        place = (row.session, row.probe)
+        if place not in stored:
+            analyzer = analyzers_by_session[row.session][row.probe]
+            stored[place] = (
+                analyzer.get_extension("templates").get_data(operator="average"), analyzer.get_channel_locations(),
+                list(analyzer.unit_ids), analyzer.sparsity.unit_id_to_channel_indices,
+            )
+        templates, locations, unit_ids, channels = stored[place]
+        template = templates[unit_ids.index(row.unit_id)]
+        lengths.append(decay_length_recount(template, channels[row.unit_id], locations, int(row.channel)))
+    return np.array(lengths)
+
+
+def spearman(values, width):
+    """The Spearman correlation of a variable with trough-to-peak and its p, over the units that
+    have a value; (NaN, NaN) with fewer than 3 of them."""
+    measured = ~np.isnan(values)
+    if measured.sum() < 3:
+        return np.nan, np.nan
+    result = stats.spearmanr(values[measured], width[measured])
+    return result.statistic, result.pvalue
+
+
+def values_of(variable, keys, tables):
+    """A variable's values for the listed units, from the first of the tables that has it."""
+    for table in tables:
+        if variable in table.columns:
+            return table[variable][keys].to_numpy(dtype=float)
+    raise KeyError(variable)
+
+
+def narrowest_and_broadest(values, labels):
+    """The values of the narrowest and of the broadest class (labels count from 1 in width
+    order), without the units that have no value."""
+    measured = ~np.isnan(values)
+    return values[measured & (labels == 1)], values[measured & (labels == labels.max())]
+
+
+def check_class_outside(sessions, analyzers_by_session):
+    """The outside checks, recounted. In every version: the rows are those of the fits with two
+    classes or more and of the variables that did not form the classes; no row is about a feature
+    that did, and the rows about features carry no test; a stated direction is tested wherever
+    its fit has two classes, and the three are Holm-adjusted again and their marks re-derived; the
+    by-class table has one row per class. In the main version, from the unit tables and each
+    unit's class: every row's units, medians, AUC (recounted pair by pair), interval (against a
+    second set of resamples) and p-values, the comparison of the two fits' broadest classes, and
+    every number of the by-class table, with the footprint recounted from the stored templates
+    when the analyzers are given. Skipped if there is no table."""
     name = "outside checks"
     round_name = dataset_name(sessions)
     path = OUTPUT_DIR / f"class_outside_{round_name}.csv"
@@ -754,86 +1136,232 @@ def check_class_outside(sessions):
         differences[column] = differences[column].fillna("")  # an empty text reads back as NaN
     by_class = pd.read_csv(OUTPUT_DIR / f"class_outside_by_class_{round_name}.csv")
     class_units = pd.read_csv(OUTPUT_DIR / f"class_units_{round_name}.csv")
-    units, features, masks, keys = load_round(sessions)
-    firing_tables = []
-    for session in sessions:
-        firing_tables.append(pd.read_csv(OUTPUT_DIR / f"firing_{session}.csv"))
-    firing = pd.concat(firing_tables, ignore_index=True)
-    values_by_key = {}  # variable -> {unit key: value}
-    for variable in ["rate_hz", "lvr"]:
-        values_by_key[variable] = dict(zip(keys, firing[variable]))
-    for variable in ANALYSIS_FEATURES["nine_feature"] + ["pre_peak_ratio", "pre_peak_width_ms"]:
-        values_by_key[variable] = dict(zip(keys, features[variable]))
+    fits = pd.read_csv(OUTPUT_DIR / f"class_fits_{round_name}.csv")
+    units, features, firing, masks = load_round(sessions)
+    areas = analysed_areas(sessions)
     problems = []
+    main_labels = {}  # (analysis, fit) -> (the fit's unit keys, each unit's class) in the main version
+    for analysis, fit in expected_fits(fits, areas, STATEMENT_ANALYSES):
+        group = class_units[(class_units.analysis == analysis) & (class_units.fit == fit)]
+        main_labels[(analysis, fit)] = (list(unit_keys(group)), group["class"].to_numpy(), group.uncertain.to_numpy())
+
+    tables = [firing, features, units]
     recounted = 0
-    for row in differences.itertuples():
-        label = f"{row.analysis} {row.fit} {row.version} {row.variable}"
-        if row.kind == "feature not used by the analysis":
-            if row.variable in ANALYSIS_FEATURES[row.analysis] or row.test != "" or not np.isnan(row.p):
-                problems.append(f"{label}: a feature that formed the classes, or a test on a feature")
-        if row.version != "main" or row.kind == "broadest classes, descriptive":
-            continue
-        group = class_units[(class_units.analysis == row.analysis) & (class_units.fit == row.fit)]
-        values = np.array([values_by_key[row.variable][key] for key in unit_keys(group)], dtype=float)
-        labels = group["class"].to_numpy()
-        measured = ~np.isnan(values)
-        narrowest = values[measured & (labels == 1)]
-        broadest = values[measured & (labels == labels.max())]
-        recounted += 1
-        if row.units_1 != len(narrowest) or row.units_2 != len(broadest):
-            problems.append(f"{label}: units")
-            continue
-        if not abs(row.auc - pair_share(narrowest, broadest)) <= CLASS_TOLERANCE:
-            problems.append(f"{label}: AUC")
-        if row.kind == "firing":
-            if labels.max() == 2:
-                p = stats.mannwhitneyu(narrowest, broadest, alternative="two-sided").pvalue
-            else:
-                groups = []
-                for k in range(1, labels.max() + 1):
-                    groups.append(values[measured & (labels == k)])
-                p = stats.kruskal(*groups).pvalue
-            if not abs(row.p - p) <= CLASS_TOLERANCE:
-                problems.append(f"{label}: p across the classes")
-        if row.direction != "":
-            if row.direction.startswith("higher"):
-                one_sided = stats.mannwhitneyu(narrowest, broadest, alternative="greater").pvalue
-            else:
-                one_sided = stats.mannwhitneyu(narrowest, broadest, alternative="less").pvalue
-            if not abs(row.p_one_sided - one_sided) <= CLASS_TOLERANCE:
-                problems.append(f"{label}: one-sided p")
-    for (analysis, version), group in differences.groupby(["analysis", "version"], sort=False):
-        stated = group[group.direction != ""]
-        p_values = []
-        found_rows = []
-        for fit, variable, direction in STATED_DIRECTIONS:
-            found = stated[(stated.fit == fit) & (stated.variable == variable)]
-            if len(found) == 1 and found.direction.iloc[0] == f"{direction} in the narrowest class":
-                p_values.append(float(found.p_one_sided.iloc[0]))
-                found_rows.append(found.iloc[0])
-            else:
-                p_values.append(None)
-                found_rows.append(None)
-        if len(stated) != len([p for p in p_values if p is not None]):
-            problems.append(f"{analysis} {version}: a direction that was not stated")
-        for row, adjusted in zip(found_rows, holm_three(p_values)):
-            if row is None:
+    for analysis in STATEMENT_ANALYSES:
+        unused = [feature for feature in RELIABLE_FEATURES if feature not in ANALYSIS_FEATURES[analysis]]
+        for version in masks:
+            rows = differences[(differences.analysis == analysis) & (differences.version == version)]
+            classes_of = {}  # fit -> the number of classes chosen in this version, for the fits that were made
+            for fit in areas:
+                version_fits = fitted_rows(fits, analysis, fit, version)
+                if len(version_fits) > 0:
+                    classes_of[fit] = int(version_fits[version_fits.chosen.astype(bool)].classes.iloc[0])
+            # which rows there must be
+            expected_rows = []
+            for fit, classes in classes_of.items():
+                if classes >= 2:
+                    for variable in ["rate_hz", "lvr"] + unused:
+                        expected_rows.append((fit, variable))
+            pair_name = f"{BROADEST_PAIR[0]} against {BROADEST_PAIR[1]}"
+            if classes_of.get(BROADEST_PAIR[0], 0) >= 2 and classes_of.get(BROADEST_PAIR[1], 0) >= 2:
+                expected_rows = expected_rows + [(pair_name, "rate_hz"), (pair_name, "lvr")]
+            if sorted(zip(rows.fit, rows.variable)) != sorted(expected_rows):
+                problems.append(f"{analysis} {version}: not the rows of the fits with two classes or more")
                 continue
-            mark = "not met"
-            if adjusted <= 0.05:
-                mark = "met"
-            if not abs(row.p_holm - adjusted) <= 1e-12 or row.met != mark:
-                problems.append(f"{analysis} {version} {row.fit} {row.variable}: Holm correction or mark")
-    rate_by_key = values_by_key["rate_hz"]
+            # the stated directions, their Holm correction and their marks
+            p_values = []
+            stated_rows = []
+            for fit, variable, direction in STATED_DIRECTIONS:
+                found = rows[(rows.fit == fit) & (rows.variable == variable)]
+                if len(found) == 1 and found.direction.iloc[0] == f"{direction} in the narrowest class":
+                    p_values.append(float(found.p_one_sided.iloc[0]))
+                    stated_rows.append(found.iloc[0])
+                else:
+                    if len(found) == 1:
+                        problems.append(f"{analysis} {version} {fit} {variable}: the stated direction is not tested")
+                    p_values.append(None)
+                    stated_rows.append(None)
+            if (rows.direction != "").sum() != len([p for p in p_values if p is not None]):
+                problems.append(f"{analysis} {version}: a direction that was not stated")
+            for row, adjusted in zip(stated_rows, holm_three(p_values)):
+                if row is None:
+                    continue
+                mark = "not met"
+                if adjusted <= 0.05:
+                    mark = "met"
+                if not same_number(row.p_holm, adjusted, 1e-12) or row.met != mark:
+                    problems.append(f"{analysis} {version} {row.fit} {row.variable}: Holm correction or mark")
+            for row in rows.itertuples():
+                label = f"{analysis} {row.fit} {version} {row.variable}"
+                if row.kind == "feature not used by the analysis":
+                    if row.variable in ANALYSIS_FEATURES[analysis] or row.test != "" or not np.isnan(row.p):
+                        problems.append(f"{label}: a feature that formed the classes, or a test on a feature")
+                if not row.auc_low <= row.auc <= row.auc_high:
+                    problems.append(f"{label}: the AUC is outside its interval")
+                if version != "main":
+                    continue
+                # the main version, recounted from each unit's class
+                recounted += 1
+                if row.kind == "broadest classes, descriptive":
+                    groups = []
+                    for fit in BROADEST_PAIR:
+                        keys, labels, uncertain = main_labels[(analysis, fit)]
+                        groups.append(narrowest_and_broadest(values_of(row.variable, keys, tables), labels)[1])
+                    first, second = groups
+                else:
+                    keys, labels, uncertain = main_labels[(analysis, row.fit)]
+                    first, second = narrowest_and_broadest(values_of(row.variable, keys, tables), labels)
+                if row.units_1 != len(first) or row.units_2 != len(second) or len(first) == 0 or len(second) == 0:
+                    problems.append(f"{label}: units")
+                    continue
+                if not same_number(row.median_1, np.median(first), 1e-9) or not same_number(row.median_2, np.median(second), 1e-9):
+                    problems.append(f"{label}: medians")
+                if not same_number(row.auc, pair_share(first, second), CLASS_TOLERANCE):
+                    problems.append(f"{label}: AUC")
+                low, high = resampled_interval(first, second)
+                if not (abs(row.auc_low - low) <= 0.05 and abs(row.auc_high - high) <= 0.05):
+                    problems.append(f"{label}: interval of the AUC")
+                if row.kind == "firing":
+                    keys, labels, uncertain = main_labels[(analysis, row.fit)]
+                    if labels.max() == 2:
+                        p = stats.mannwhitneyu(first, second, alternative="two-sided").pvalue
+                        test = "Mann-Whitney"
+                    else:
+                        values = values_of(row.variable, keys, tables)
+                        groups = []
+                        for k in range(1, labels.max() + 1):
+                            groups.append(values[~np.isnan(values) & (labels == k)])
+                        p = stats.kruskal(*groups).pvalue
+                        test = "Kruskal-Wallis"
+                    if row.test != test or not same_number(row.p, p, CLASS_TOLERANCE):
+                        problems.append(f"{label}: test across the classes")
+                if row.direction != "":
+                    if row.direction.startswith("higher"):
+                        one_sided = stats.mannwhitneyu(first, second, alternative="greater").pvalue
+                    else:
+                        one_sided = stats.mannwhitneyu(first, second, alternative="less").pvalue
+                    if not same_number(row.p_one_sided, one_sided, CLASS_TOLERANCE):
+                        problems.append(f"{label}: one-sided p")
+            # the by-class table: one row per class of every fit that was made in this version
+            for fit, classes in classes_of.items():
+                profile = by_class[(by_class.analysis == analysis) & (by_class.fit == fit) & (by_class.version == version)]
+                version_units = int(fitted_rows(fits, analysis, fit, version).units.iloc[0])
+                if list(profile["class"]) != list(range(1, classes + 1)) or profile.units.sum() != version_units:
+                    problems.append(f"{analysis} {fit} {version}: classes in the by-class table")
+    found_profiles = set(zip(by_class.analysis, by_class.fit, by_class.version))
+    for analysis, fit, version in sorted(found_profiles):
+        if analysis not in STATEMENT_ANALYSES or len(fitted_rows(fits, analysis, fit, version)) == 0:
+            problems.append(f"{analysis} {fit} {version}: in the by-class table without a fit")
+    stored = {}
+    footprints = 0
     for row in by_class[by_class.version == "main"].to_dict("records"):
-        group = class_units[
-            (class_units.analysis == row["analysis"]) & (class_units.fit == row["fit"])
-            & (class_units["class"] == row["class"])
-        ]
-        rates = [rate_by_key[key] for key in unit_keys(group)]
-        if row["units"] != len(group) or not abs(row["median_rate_hz"] - np.median(rates)) <= CLASS_TOLERANCE:
-            problems.append(f"{row['analysis']} {row['fit']} class {row['class']}: units or median rate")
-    return problems_result(name, problems, f"{recounted} main rows recounted; {len(differences)} rows read")
+        label = f"{row['analysis']} {row['fit']} class {row['class']}"
+        if (row["analysis"], row["fit"]) not in main_labels:
+            continue  # reported above
+        keys, labels, uncertain = main_labels[(row["analysis"], row["fit"])]
+        member_keys = [key for key, class_label in zip(keys, labels) if class_label == row["class"]]
+        width = features.trough_to_peak_ms[member_keys].to_numpy(dtype=float)
+        expected_values = {
+            "units": len(member_keys), "uncertain_units": int(uncertain[labels == row["class"]].sum()),
+            "bombcell_units": int(features.bombcell_non_somatic[member_keys].sum()),
+        }
+        for variable in ["rate_hz", "lvr", "snr", "amplitude_median", "num_spikes", "rp_contamination", "depth_um"]:
+            values = values_of(variable, member_keys, tables)
+            expected_values[f"median_{variable}"] = np.median(values[~np.isnan(values)])
+        for variable in ["rate_hz", "lvr"]:
+            rho, p = spearman(values_of(variable, member_keys, tables), width)
+            expected_values[f"{variable}_trend_rho"] = rho
+            expected_values[f"{variable}_trend_p"] = p
+        if row["fit"] not in FOOTPRINT_FITS:
+            expected_values.update({"footprint_units": np.nan, "median_footprint_um": np.nan, "axon_like_units": np.nan})
+        elif analyzers_by_session is not None:
+            footprints += 1
+            lengths = footprints_of(member_keys, features, analyzers_by_session, stored)
+            reach = lengths[~np.isnan(lengths)]
+            expected_values["footprint_units"] = len(reach)
+            expected_values["median_footprint_um"] = np.median(reach) if len(reach) > 0 else np.nan
+            expected_values["axon_like_units"] = int((reach < AXON_LIKE_BELOW_UM).sum())
+        for column, value in expected_values.items():
+            if not same_number(row[column], value, 1e-6):
+                problems.append(f"{label}: {column} in the by-class table")
+        if sorted(row["by_session"].split("; ")) != counted(units.session[member_keys]):
+            problems.append(f"{label}: sessions in the by-class table")
+    detail = f"{recounted} main rows and {int((by_class.version == 'main').sum())} classes recounted; {footprints} classes' footprints recounted from the templates"
+    return problems_result(name, problems, detail)
+
+
+def check_class_versions(sessions):
+    """The comparison of versions and the agreement between analyses. Every fitted version of
+    every analysis and area has its row, with the units, eligible numbers of classes and chosen
+    number of the fits table; the main version's shares are those of the unit table and it
+    agrees with itself. Every pair of analyses fitted in an area has its row, with the adjusted
+    Rand index of their main classes recounted from the unit table. Skipped if there is no
+    table."""
+    name = "versions and agreement"
+    round_name = dataset_name(sessions)
+    path = OUTPUT_DIR / f"class_versions_{round_name}.csv"
+    if not path.exists():
+        print(f"SKIP  {name}: no statements for {round_name}")
+        return True
+    version_table = pd.read_csv(path)
+    agreement = pd.read_csv(OUTPUT_DIR / f"class_agreement_{round_name}.csv")
+    fits = pd.read_csv(OUTPUT_DIR / f"class_fits_{round_name}.csv")
+    class_units = pd.read_csv(OUTPUT_DIR / f"class_units_{round_name}.csv")
+    units, features, firing, masks = load_round(sessions)
+    areas = analysed_areas(sessions)
+    problems = []
+    expected_rows = 0
+    labels_of = {}  # (analysis, fit) -> {unit key: class} of the main version
+    for analysis, fit in expected_fits(fits, areas, list(ANALYSIS_FEATURES)):
+        group = class_units[(class_units.analysis == analysis) & (class_units.fit == fit)]
+        labels_of[(analysis, fit)] = dict(zip(unit_keys(group), group["class"]))
+        for version in masks:
+            version_fits = fitted_rows(fits, analysis, fit, version)
+            row = version_table[
+                (version_table.analysis == analysis) & (version_table.fit == fit) & (version_table.version == version)
+            ]
+            if len(version_fits) == 0:
+                if len(row) > 0:
+                    problems.append(f"{analysis} {fit} {version}: a row for a version that was not fitted")
+                continue
+            expected_rows += 1
+            if len(row) != 1:
+                problems.append(f"{analysis} {fit} {version}: no row")
+                continue
+            row = row.iloc[0]
+            chosen = int(version_fits[version_fits.chosen.astype(bool)].classes.iloc[0])
+            eligible = " ".join(str(int(classes)) for classes in version_fits.classes)
+            if row.units != version_fits.units.iloc[0] or str(row.eligible) != eligible or row.classes != chosen:
+                problems.append(f"{analysis} {fit} {version}: units, eligible or chosen numbers of classes")
+            if version == "main":
+                labels = group["class"].to_numpy()
+                shares = [round(float(np.mean(labels == k)), 2) for k in range(1, chosen + 1)]
+                written = [float(share) for share in str(row.shares).split("; ")]
+                same_units = row.units_shared_with_main == len(group)
+                if written != shares or not same_units or not same_number(row.rand_index_against_main, 1.0, 1e-12):
+                    problems.append(f"{analysis} {fit} main: shares, or its agreement with itself")
+    if len(version_table) != expected_rows:
+        problems.append(f"{len(version_table)} version rows, expected {expected_rows}")
+    expected_pairs = 0
+    analyses = list(ANALYSIS_FEATURES)
+    for fit in areas:
+        for i in range(len(analyses)):
+            for j in range(i + 1, len(analyses)):
+                if (analyses[i], fit) not in labels_of or (analyses[j], fit) not in labels_of:
+                    continue
+                expected_pairs += 1
+                first = labels_of[(analyses[i], fit)]
+                second = labels_of[(analyses[j], fit)]
+                shared = [key for key in first if key in second]
+                row = agreement[
+                    (agreement.fit == fit) & (agreement.analysis == analyses[i]) & (agreement.other_analysis == analyses[j])
+                ]
+                index = adjusted_rand_score([first[key] for key in shared], [second[key] for key in shared])
+                if len(row) != 1 or row.units_shared.iloc[0] != len(shared) or not same_number(row.rand_index.iloc[0], index, 1e-9):
+                    problems.append(f"{fit} {analyses[i]} and {analyses[j]}: agreement")
+    if len(agreement) != expected_pairs:
+        problems.append(f"{len(agreement)} agreement rows, expected {expected_pairs}")
+    return problems_result(name, problems, f"{expected_rows} versions and {expected_pairs} pairs of analyses recounted")
 
 
 def count_false_calls(rows, truth, level, valley_limit):
@@ -853,10 +1381,11 @@ def count_false_calls(rows, truth, level, valley_limit):
 
 def check_calibration():
     """The calibration, recounted from its rows: every row was made with the current rule code
-    (the SHA-256 of mixture.py and class_rules.py); for each number of features with a setting
-    adopted, every gating cell has its 300 repeats and at most 21 false calls under that setting,
-    as the summary table says, and some gating cell does not pass under each setting tried before
-    it. Skipped if the calibration has not been summarised."""
+    (the SHA-256 of mixture.py and class_rules.py); the summary table counts the rows the cells
+    hold now; for each number of features with a setting adopted, every gating cell has its 300
+    repeats and at most 21 false calls under that setting, as the summary table says, and some
+    gating cell does not pass under each setting tried before it. Skipped if the calibration has
+    not been summarised."""
     name = "calibration"
     path = OUTPUT_DIR / "class_calibration.csv"
     if not path.exists():
@@ -871,8 +1400,16 @@ def check_calibration():
         rows = pd.read_csv(cell_path)
         if (rows.mixture_sha256 != mixture_code).any() or (rows.class_rules_sha256 != rules_code).any():
             problems.append(f"{cell_path.name}: rows made with other rule code")
+        if rows.repeat.duplicated().any():
+            problems.append(f"{cell_path.name}: a repeat is there twice")
         cells[(rows.truth.iloc[0], int(rows.dimensions.iloc[0]), int(rows.units.iloc[0]))] = rows
     adopted = summary[summary.adopted]
+    for row in adopted.itertuples():
+        rows = cells.get((row.truth, int(row.dimensions), int(row.units)))
+        if rows is None or len(rows) != row.repeats_done:
+            problems.append(f"{row.truth} {row.units} units, {row.dimensions} features: the summary is older than the cell's rows")
+        if row.mixture_sha256 != mixture_code or row.class_rules_sha256 != rules_code:
+            problems.append(f"{row.truth} {row.units} units, {row.dimensions} features: summarised with other rule code")
     recounted = 0
     for dimensions in sorted(adopted.dimensions.unique()):
         adopted_rows = adopted[adopted.dimensions == dimensions]
@@ -899,15 +1436,21 @@ def check_calibration():
                 break
             if not_passing == 0:
                 problems.append(f"{dimensions} features: the earlier setting ({level}, {valley_limit}) passes too")
-    return problems_result(name, problems, f"{len(cells)} cells made with the current rule code; {recounted} gating cells recounted")
+    detail = (
+        f"{len(cells)} cells made with the current rule code; a setting adopted for "
+        f"{adopted.dimensions.nunique()} numbers of features; {recounted} gating cells recounted"
+    )
+    return problems_result(name, problems, detail)
 
 
 def main(sessions):
     """Run the checks on each listed session's outputs and on the class tables fitted to those
     sessions together; exit with status 1 if any fails."""
     results = []
+    analyzers_by_session = {}
     for session in sessions:
         analyzers = load_analyzers(session)
+        analyzers_by_session[session] = analyzers
         results.append(check_regression(session))
         results.append(check_earlier_tables(session))
         results.append(check_lower_bound(session, analyzers))
@@ -918,7 +1461,8 @@ def main(sessions):
     results.append(check_class_units(sessions))
     results.append(check_class_model(sessions))
     results.append(check_class_statements(sessions))
-    results.append(check_class_outside(sessions))
+    results.append(check_class_versions(sessions))
+    results.append(check_class_outside(sessions, analyzers_by_session))
     results.append(check_calibration())
     failed = results.count(False)
     print(f"{len(results) - failed} of {len(results)} checks passed or were skipped")

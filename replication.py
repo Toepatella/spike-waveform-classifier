@@ -19,9 +19,9 @@ from sklearn.metrics import adjusted_rand_score
 from sklearn.model_selection import RepeatedStratifiedKFold, permutation_test_score
 
 import classes
-from class_calibration import file_hash
+from class_calibration import adopted_settings, file_hash
 from class_rules import decide, statement
-from class_statements import PROCESSES, SUBSETS, TEST_REPEATS, adopted_settings, detection_rates
+from class_statements import PROCESSES, SUBSETS, TEST_REPEATS, detection_rates
 from load_data import OUTPUT_DIR, PROJECT_DIR, load_analyzer, load_metrics, load_processing_chain
 from mixture import class_log_densities, eligible_class_counts, hard_labels
 from report import versions
@@ -41,6 +41,7 @@ REPLICATION_SEED = 500_000_000  # added to a fit's seed: apart from every seed o
 # Processing steps and stored settings in which any difference from the reference session makes
 # the new session a different chain
 BLOCKING_STEPS = ["HighpassFilterRecording", "CommonReferenceRecording"]
+RECORDED_ONLY = ["saved results", "gain (uV per bit)", "probe", "artifact events"]  # never a different chain
 STORED_SETTINGS = {
     "random_spikes": ["max_spikes_per_unit", "method"],
     "waveforms": ["ms_before", "ms_after"],
@@ -75,7 +76,8 @@ def load_frozen(earlier):
 def chain_facts(session, probe):
     """What is compared between sessions for one probe, as {fact: value}: the sampling rate, the
     list of processing steps, the settings of the high-pass filter and of the reference, how the
-    stored waveforms and templates were cut, and what the sorted files hold."""
+    stored waveforms and templates were cut, what the sorted files hold, and three facts that are
+    recorded only: the gain, the probe and the number of artifact events."""
     analyzer = load_analyzer(session, probe)
     steps = load_processing_chain(session, probe, analyzer)
     facts = {"sampling rate (Hz)": float(analyzer.sampling_frequency)}
@@ -84,6 +86,8 @@ def chain_facts(session, probe):
         if name in BLOCKING_STEPS:
             for key, value in settings.items():
                 facts[f"{name} {key}"] = str(value)
+        if name == "RemoveArtifactsRecording":
+            facts["artifact events"] = str(len(settings["list_triggers"][0]))
     for result, keys in STORED_SETTINGS.items():
         settings = analyzer.get_extension(result).params
         for key in keys:
@@ -92,15 +96,32 @@ def chain_facts(session, probe):
     facts["sorting properties"] = ", ".join(sorted(analyzer.sorting.get_property_keys()))
     facts["saved results"] = ", ".join(sorted(analyzer.get_saved_extension_names()))
     facts["metric columns"] = ", ".join(sorted(load_metrics(session, probe).columns))
+    gains = np.unique(np.round(analyzer.recording.get_channel_gains(), 4))
+    facts["gain (uV per bit)"] = ", ".join(str(gain) for gain in gains)
+    probe_notes = analyzer.get_probe().annotations
+    facts["probe"] = f"{probe_notes.get('model_name', 'unknown')}, serial {probe_notes.get('serial_number', 'unknown')}"
     return facts
+
+
+def filter_and_reference_steps(steps):
+    """The steps of a processing chain, written as "a > b > c", that filter or re-reference the
+    signal."""
+    kept = []
+    for name in steps.split(" > "):
+        if "Filter" in name or "Reference" in name:
+            kept.append(name)
+    return kept
 
 
 def is_blocking(fact, reference_value, new_value):
     """Whether a difference in one fact makes the new session a different chain."""
     if fact == "sampling rate (Hz)":
         return abs(new_value - reference_value) > RATE_TOLERANCE_HZ
-    if fact in ["processing steps", "saved results"]:
-        return False  # recorded only
+    if fact == "processing steps":
+        # a filtering or re-referencing step that only one session has; other steps are recorded only
+        return filter_and_reference_steps(reference_value) != filter_and_reference_steps(new_value)
+    if fact in RECORDED_ONLY:
+        return False
     if fact in ["sorting properties", "metric columns"]:
         for item in reference_value.split(", "):
             if item not in new_value.split(", "):
@@ -116,7 +137,9 @@ def chain_differences(new_session, reference_session):
     rows = []
     for probe in SESSIONS[reference_session]["probes"]:
         if probe not in SESSIONS[new_session]["probes"]:
-            rows.append({"probe": probe, "fact": "probe", "reference": "recorded", "new": "missing", "blocking": True})
+            rows.append({
+                "probe": probe, "fact": "probe recorded", "reference": "yes", "new": "no", "blocking": True,
+            })
             continue
         reference_facts = chain_facts(reference_session, probe)
         new_facts = chain_facts(new_session, probe)
@@ -124,7 +147,7 @@ def chain_differences(new_session, reference_session):
             if fact not in reference_facts or fact not in new_facts:
                 rows.append({
                     "probe": probe, "fact": fact, "reference": reference_facts.get(fact, "missing"),
-                    "new": new_facts.get(fact, "missing"), "blocking": True,
+                    "new": new_facts.get(fact, "missing"), "blocking": fact not in RECORDED_ONLY,
                 })
             elif reference_facts[fact] != new_facts[fact]:
                 rows.append({
@@ -223,7 +246,10 @@ def refit(points, counts, seed, level, valley_limit, frozen_two):
     and the adjusted Rand index of their own two-class labels against the frozen two-class
     mixture's labels of the same units."""
     numbers, fits = decide(points, counts, seed, TEST_REPEATS, SUBSETS, None)
-    readings = statement(numbers, level, valley_limit, "")
+    check_reading = ""
+    if not np.isnan(numbers["claimed_classes"]):
+        check_reading = "pending"  # the intermediate-class check is not run on a session alone
+    readings = statement(numbers, level, valley_limit, check_reading)
     own_labels = hard_labels(points, fits[2])
     frozen_labels = hard_labels(points, frozen_two)
     return {

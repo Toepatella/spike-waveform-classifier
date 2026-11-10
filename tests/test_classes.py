@@ -203,6 +203,9 @@ def test_fit_analysis_on_two_groups():
     assert [row["classes"] for row in main_rows] == [1, 2, 3, 4]
     assert main_rows[0]["no_features"] == 1
     assert [row["chosen"] for row in main_rows] == [False, True, False, False]
+    assert [row["chosen_by_icl"] for row in main_rows] == [False, True, False, False]
+    assert main_rows[0]["dip"] == main_rows[3]["dip"]  # the dip test is of the version's units, not of a fit
+    assert main_rows[0]["dip_p"] < 0.05  # two groups of trough-to-peak, far apart
     strict_rows = [row for row in rows if row["version"] == "strict check"]
     assert [row["classes"] for row in strict_rows] == [1, 2]  # 50 strict units: three classes need 51
     assert len({row["version"] for row in rows}) == 6
@@ -237,13 +240,60 @@ def test_seeds_differ_between_fits():
 
 
 def test_too_many_units_without_a_feature():
-    """More than 5% of an area's main units lacking a feature stops the fit."""
+    """More than 5% of an area's main units lacking a feature stops that analysis in that fit:
+    6 of 75 lack peak decay, so the two-feature analysis is not fitted. The side check, which
+    does not use peak decay, goes on; and 3 of 75 (4%) do not stop the analysis."""
     table = made_up_table(2, 30, 45)
     table.loc[0:5, "peak_decay_ms"] = np.nan
     masks = versions(table)
     scaling = classes.fit_scaling(table, masks["main"])
-    with pytest.raises(ValueError):
-        classes.version_inputs(table, masks, "two_feature", "PFC", ["PFC"], scaling, ["PFC", classes.ALL_AREAS])
+    fits_listed = ["PFC", classes.ALL_AREAS]
+    inputs = classes.version_inputs(table, masks, "two_feature", "PFC", ["PFC"], scaling, fits_listed)
+    assert classes.too_many_lack_a_feature(inputs)
+    rows, fitted = classes.fit_versions("two_feature", "PFC", inputs)
+    assert fitted == {}
+    assert {row["status"] for row in rows} == {"stopped: units lack a feature"}
+    assert rows[0]["no_features"] == 6
+    inputs = classes.version_inputs(table, masks, "width", "PFC", ["PFC"], scaling, fits_listed)
+    rows, fitted = classes.fit_versions("width", "PFC", inputs)
+    assert "main" in fitted
+    table = made_up_table(2, 30, 45)
+    table.loc[0:2, "peak_decay_ms"] = np.nan
+    inputs = classes.version_inputs(table, versions(table), "two_feature", "PFC", ["PFC"], scaling, fits_listed)
+    assert not classes.too_many_lack_a_feature(inputs)
+
+
+def test_require_calibration():
+    """An analysis with statements that has started needs an adopted setting for its number of
+    features; one that has not started, and the side check, need none."""
+    table = made_up_table(2, 30, 45)
+    masks = versions(table)
+    scaling = classes.fit_scaling(table, masks["main"])
+    inputs_by_fit = {}
+    for analysis in classes.ANALYSES:
+        inputs_by_fit[(analysis, "PFC")] = classes.version_inputs(
+            table, masks, analysis, "PFC", ["PFC"], scaling, ["PFC", classes.ALL_AREAS]
+        )
+    classes.require_calibration(inputs_by_fit, {2: (0.05, 1.0)})  # four and nine features have not started
+    with pytest.raises(SystemExit):
+        classes.require_calibration(inputs_by_fit, {4: (0.05, 1.0)})
+    with pytest.raises(SystemExit):
+        classes.require_calibration(inputs_by_fit, {})
+
+
+def test_round_scaling_is_read_from_the_frozen_model(tmp_path, monkeypatch):
+    """Before the reference session's round is frozen the scaling is fitted on its main units;
+    afterwards it is read from the frozen model, whatever the table then holds."""
+    table = made_up_table(0, 30, 45)
+    masks = versions(table)
+    monkeypatch.setattr(classes, "PROJECT_DIR", tmp_path)
+    fitted = classes.round_scaling(table, masks)
+    assert fitted == classes.fit_scaling(table, masks["main"])
+    (tmp_path / "models").mkdir()
+    frozen = {"scaling": {"trough_to_peak_ms": {"mean": -0.3, "sd": 0.2}}}
+    with open(tmp_path / "models" / f"class_model_{REFERENCE_SESSION}.json", "w", encoding="utf-8") as f:
+        json.dump(frozen, f)
+    assert classes.round_scaling(table, masks) == frozen["scaling"]
 
 
 def test_width_boundary():

@@ -190,13 +190,18 @@ process uses one thread; the number of threads changes the time and not the numb
 
 - Each feature enters as its log10 (the log10 of its size for the two downward slopes), then as a
   z-score with the mean and SD of the main units of the reference session (`REFERENCE_SESSION` in
-  `sessions.py`). The constants stay fixed when sessions are added.
+  `sessions.py`). The constants stay fixed when sessions are added: once the reference session's
+  round is frozen they are read from its frozen model.
 - A *fit* is one analysis in one area. The fit named `all_areas` holds every analysed area and is
   descriptive only, because area and probe cannot be told apart.
 - The model is a Gaussian mixture in which each class has its own centre and its own spread in
   every direction (a full covariance). A number of classes from 1 to 5 is *eligible* when the units
   number at least 3 per free parameter. An analysis starts in an area once two classes are
-  eligible there; before that its row reads `not yet estimable`.
+  eligible there; before that its row reads `not yet estimable`. A unit that lacks a feature of an
+  analysis is left out of its fits; where more than 5% of a fit's main units lack one, the
+  analysis is not fitted there and its row reads `stopped: units lack a feature`.
+- An analysis with statements is fitted only once the calibration has adopted a setting for its
+  number of features.
 - *BIC* scores a fit by its likelihood with a penalty per parameter; lower is better. The number
   of classes is the eligible one with the lowest BIC, among the fits whose smallest class has 5
   units or more. *ICL* is BIC with a further penalty for units that sit between classes.
@@ -231,7 +236,14 @@ Each analysis, area and version (main, strict, SNR-only) gets two readings.
 - A candidate is counted as support for more than two classes only after a later session
   confirms it.
 - A main reading is *fragile* when the strict or SNR-only version reads differently although the
-  same number of classes is eligible there.
+  classes the reading is about are eligible in both versions (two classes for reading 1, three
+  for reading 2).
+- Both readings are `no claim`, with the reason in `failed_condition`, where a feature of the
+  analysis has a reliability below 0.8 in that area in some session, or the fit has more than
+  twice the units of the largest size at which the calibration has run. The unit table and the
+  outside checks of such a fit are still written; they describe the classes BIC chose and
+  support no statement. A version whose reading could not be computed reads `error`, and the run
+  ends with an error.
 
 `class_calibration.py` applies these rules to simulated units with one class, two classes and
 more, some skewed or with scattered units added. A *cell* is one such truth at one number of
@@ -248,7 +260,7 @@ statements carry those rates at the nearest simulated size (`detect_...` columns
 | File in `outputs/` | One row per | Holds |
 |---|---|---|
 | `feature_reliability_<session>.csv` | area and feature | the Spearman correlation between the feature measured on the odd and on the even stored spikes, that correlation corrected to a full template (`reliability`), and the share of broad units whose trough-to-peak moves by 0.1 ms or more between the halves |
-| `class_fits_<name>.csv` | analysis, fit, version and number of classes | units, units lacking a feature, parameters, log-likelihood, BIC, ICL, the smallest class, and which number was chosen |
+| `class_fits_<name>.csv` | analysis, fit, version and number of classes | units, units lacking a feature, parameters, log-likelihood, BIC, ICL, the smallest class, which number BIC chooses (`chosen`) and which ICL would (`chosen_by_icl`), and Hartigan's dip test of the version's trough-to-peak (`dip`, `dip_p`; a small p speaks against a single peak) |
 | `class_units_<name>.csv` | analysis, fit and main unit | its class, its probability of each class, its distance to each class in units of that class's spread, `uncertain` (probability of its class under 0.9) and `unmatched` (farther from every class than the threshold in the model file) |
 | `class_summary_<name>.csv` | analysis, fit and class | units, share with its 95% interval, range of trough-to-peak, medians of the features, rate and LvR, areas and sessions |
 | `class_model_<name>.json` | | the scaling constants, and per analysis and fit the mixture of every eligible number of classes, the number chosen and the unmatched threshold |
@@ -262,6 +274,14 @@ Figures: `class_map_<name>_<analysis>_<fit>.png` (the classes on trough-to-peak 
 feature, the trough-to-peak histogram by class, BIC and ICL, and each class's mean waveform),
 `waveform_pca_<name>.png` (the waveform vectors' first two components by area, session and class;
 no fit uses them) and `class_outside_<name>.png` (LvR against rate by class).
+
+`checks.py` recounts these tables from the unit, feature and firing tables and the saved model,
+with its own code and its own copies of the rules' numbers: which fits and rows there must be,
+the eligible and chosen numbers of classes, every saved mixture's likelihood, each unit's class,
+the summary, each statement from its numbers, the detection rates, the outside checks of the main
+version (AUCs pair by pair, the footprint from the stored templates) and the calibration's false
+calls. It cannot recount the outside checks of the other five versions, whose classes are not
+saved: for those it checks which rows there are, the stated directions and the Holm correction.
 
 ### Outside checks
 
@@ -286,8 +306,10 @@ they hold no recordings) and prints the SHA-256 of each, which is written in `an
 `replication.py` then tests the new session before it is fitted together with the earlier ones:
 
 - `class_replication_chain_<session>.csv`: every recorded difference in processing from the
-  reference session. A blocking difference (sampling rate, the high-pass filter, the reference,
-  how the waveforms were cut, what the sorted files hold) stops the run.
+  reference session. A blocking difference (sampling rate, a filtering or re-referencing step or
+  its settings, how the waveforms were cut, what the sorted files hold) stops the run. A setting
+  that only one of the two sessions' files record also counts as a difference. The gain, the
+  probe and the number of artifact events are listed and never block.
 - `class_replication_<session>.csv`, per analysis and area: the frozen classes' shares among the
   new units and among the earlier ones; the new units that are unmatched; the gain in log-density
   per new unit of the frozen two-class mixture over the one-class one, and of the three-class over

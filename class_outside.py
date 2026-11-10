@@ -29,6 +29,10 @@ RELIABLE_FEATURES = classes.ANALYSES["nine_feature"] + ["pre_peak_ratio", "pre_p
 # stands against the broadest)
 DIRECTIONS = [("PFC", "rate_hz", "higher"), ("CA3", "rate_hz", "higher"), ("CA3", "lvr", "lower")]
 BROADEST_PAIR = ("CA3", "PFC")  # the two fits whose broadest classes are compared, descriptively
+DIFFERENCE_COLUMNS = [
+    "analysis", "fit", "version", "variable", "kind", "group_1", "group_2", "classes", "test", "p", "units_1",
+    "units_2", "median_1", "median_2", "auc", "auc_low", "auc_high", "direction", "p_one_sided", "p_holm", "met",
+]
 
 
 def auc(first, second):
@@ -401,15 +405,16 @@ def main(sessions):
     masks = versions(table)
     areas = classes.analysed_areas(sessions)
     fits_listed = classes.fit_names(sessions)
-    scaling = classes.fit_scaling(table, masks[classes.MAIN] & table.area.isin(areas))
+    scaling = classes.round_scaling(table, masks)
     differences, profiles, main_classes = outside_tables(table, masks, areas, fits_listed, scaling)
-    difference_table = pd.DataFrame(differences)
+    # the columns are named so that the table has them even when no fit has two classes
+    difference_table = pd.DataFrame(differences, columns=DIFFERENCE_COLUMNS)
     difference_table.to_csv(OUTPUT_DIR / f"class_outside_{name}.csv", index=False)
     pd.DataFrame(profiles).to_csv(OUTPUT_DIR / f"class_outside_by_class_{name}.csv", index=False)
     plot_rate_and_lvr(name, main_classes)
-    if len(difference_table) > 0:
-        stated = difference_table[(difference_table.version == classes.MAIN) & (difference_table.direction != "")]
-        print("Stated directions, main version:")
+    stated = difference_table[(difference_table.version == classes.MAIN) & (difference_table.direction != "")]
+    print(f"Stated directions tested in the main version: {len(stated)}")
+    if len(stated) > 0:
         print(stated[["analysis", "fit", "variable", "direction", "auc", "p_one_sided", "p_holm", "met"]].to_string(index=False))
 
 

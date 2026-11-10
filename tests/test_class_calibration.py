@@ -183,6 +183,53 @@ def test_run_repeat():
     assert other["gain_one_two"] != row["gain_one_two"]  # another repeat is another draw
 
 
+def test_one_hash():
+    """A cell made with one version of a file carries that version's hash; otherwise "mixed"."""
+    assert cal.one_hash(pd.Series(["abc", "abc", "abc"])) == "abc"
+    assert cal.one_hash(pd.Series(["abc", "abd"])) == "mixed"
+
+
+def test_adopted_settings(tmp_path, monkeypatch):
+    """The adopted setting of each number of features is read from the summary table; a table
+    made with other rule code, or no table, stops the run."""
+    monkeypatch.setattr(cal, "OUTPUT_DIR", tmp_path)
+    with pytest.raises(SystemExit):
+        cal.adopted_settings()
+    current = cal.rule_code_hashes()
+    table = pd.DataFrame({
+        "dimensions": [2, 2, 4, 2],
+        "level": [0.05, 0.05, 0.02, 0.05],
+        "valley_limit": [0.9, 0.9, 0.8, 1.0],
+        "adopted": [True, True, True, False],
+        "mixture_sha256": [current["mixture_sha256"]] * 3 + ["made with other code"],
+        "class_rules_sha256": [current["class_rules_sha256"]] * 4,
+    })
+    table.to_csv(tmp_path / "class_calibration.csv", index=False)
+    settings, adopted = cal.adopted_settings()
+    assert settings == {2: (0.05, 0.9), 4: (0.02, 0.8)}
+    assert len(adopted) == 3  # the row that is not adopted may have been made with other code
+    table.loc[1, "class_rules_sha256"] = "made with other code"
+    table.to_csv(tmp_path / "class_calibration.csv", index=False)
+    with pytest.raises(SystemExit):
+        cal.adopted_settings()
+
+
+def test_largest_calibrated_size():
+    """The largest size at which every truth without an extra class has all its repeats."""
+    rows = []
+    for units in [51, 100, 217]:
+        for truth in ["one_class", "one_skewed", "one_scatter", "two_classes", "two_skewed", "two_scatter"]:
+            done = 100
+            if units == 217 and truth == "two_scatter":
+                done = 60  # still running
+            rows.append({"dimensions": 2, "truth": truth, "units": units, "repeats_done": done, "repeats_planned": 100})
+    adopted = pd.DataFrame(rows)
+    assert cal.largest_calibrated_size(adopted, 2) == 100
+    adopted.loc[adopted.index[-1], "repeats_done"] = 100
+    assert cal.largest_calibrated_size(adopted, 2) == 217
+    assert cal.largest_calibrated_size(adopted, 4) == 0
+
+
 def test_exact_interval():
     """The exact 95% interval of 21 of 300, against the beta quantiles that define it."""
     low, high = cal.exact_interval(21, 300)

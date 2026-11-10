@@ -160,7 +160,8 @@ def draw_four_class(units, rng):
 def true_valley_ratio(truth, dimensions):
     """The largest valley ratio over the pairs of classes of a truth's own density: 1.0 means some
     pair of its classes has no valley, at any sample size. NaN for one class, and for skewed or
-    scattered truths, whose density is not a Gaussian mixture."""
+    scattered truths, whose density is not a Gaussian mixture. For the four-class truth it is the
+    ratio of the density in ms, before the log of rule 3."""
     if truth == FOUR_CLASS:
         return largest_valley_ratio(four_class_numbers())
     spec = TRUTHS[truth]
@@ -259,11 +260,12 @@ def run_cells(dimensions, processes):
     Each repeat runs in one of `processes` processes, each on one thread: the fits are small, and
     they run faster on one thread each than when every process starts as many threads as the
     machine has. Only this process writes the files, one row as each repeat finishes. A repeat
-    that fails is printed and left out; the others go on.
+    that fails, or whose row cannot be written (its file is open in another program, say), is
+    printed and left out; the others go on, and the next run does the ones left out.
     """
     os.environ["OMP_NUM_THREADS"] = "1"  # read by the processes started below
     hashes = rule_code_hashes()
-    failed = 0
+    left_out = 0
     with ProcessPoolExecutor(max_workers=processes) as pool:
         started = {}  # each repeat's task -> the cell and repeat it runs
         for truth, units, repeats in cells(dimensions):
@@ -272,12 +274,16 @@ def run_cells(dimensions, processes):
                 started[task] = (truth, units, repeat)
         print(f"{dimensions} features: {len(started)} repeats to run", flush=True)
         for task in as_completed(started):
-            if task.exception() is None:
-                add_row(task.result())
-            else:
-                failed += 1
+            if task.exception() is not None:
+                left_out += 1
                 print(f"FAILED {started[task]}: {task.exception()!r}", flush=True)
-    print(f"{dimensions} features: finished, {failed} repeats failed", flush=True)
+                continue
+            try:
+                add_row(task.result())
+            except OSError as error:
+                left_out += 1
+                print(f"NOT SAVED {started[task]}: {error!r}", flush=True)
+    print(f"{dimensions} features: finished, {left_out} repeats left out", flush=True)
 
 
 def reading_counts(rows, level, valley_limit):
@@ -305,9 +311,18 @@ def exact_interval(count, total):
     return float(interval.low), float(interval.high)
 
 
+def one_hash(column):
+    """The SHA-256 that every row of a cell carries in one of its hash columns, or "mixed" if its
+    rows were made with more than one version of that file."""
+    if column.nunique() == 1:
+        return str(column.iloc[0])
+    return "mixed"
+
+
 def summary_rows(dimensions):
-    """One row per cell and setting: the readings' counts, and for the no-extra-class truths the
-    false calls with their exact interval and whether a gating cell passes."""
+    """One row per cell and setting: the readings' counts, the rule code the cell's rows were made
+    with, and for the no-extra-class truths the false calls with their exact interval and whether
+    a gating cell passes."""
     rows = []
     for truth, units, repeats in cells(dimensions):
         path = cell_path(truth, units, dimensions)
@@ -315,6 +330,8 @@ def summary_rows(dimensions):
             continue
         cell = pd.read_csv(path)
         gating = units in GATING_SIZES[dimensions] and truth in ONE_CLASS_TRUTHS + TWO_CLASS_TRUTHS
+        mixture_hash = one_hash(cell.mixture_sha256)
+        rules_hash = one_hash(cell.class_rules_sha256)
         for level, valley_limit in SETTINGS:
             two, more, either = reading_counts(cell, level, valley_limit)
             row = {
@@ -325,10 +342,8 @@ def summary_rows(dimensions):
                 "gating": gating, "false_calls": np.nan, "false_call_rate": np.nan,
                 "interval_low": np.nan, "interval_high": np.nan, "passes": np.nan,
                 "seconds_per_repeat": round(float(cell.seconds.mean()), 1),
-                "code_matches": bool(
-                    (cell.mixture_sha256 == file_hash("mixture.py")).all()
-                    and (cell.class_rules_sha256 == file_hash("class_rules.py")).all()
-                ),
+                "mixture_sha256": mixture_hash, "class_rules_sha256": rules_hash,
+                "code_matches": mixture_hash == file_hash("mixture.py") and rules_hash == file_hash("class_rules.py"),
             }
             if truth in ONE_CLASS_TRUTHS + TWO_CLASS_TRUTHS:
                 if truth in ONE_CLASS_TRUTHS:
@@ -356,6 +371,43 @@ def adopted_setting(table, dimensions):
         if len(gating) == planned and gating.passes.all():
             return level, valley_limit
     return None
+
+
+def adopted_settings():
+    """The setting adopted for each number of features, as {features: (test level, valley limit)},
+    and the summary table's rows under those settings. Stops the run if the calibration has not
+    been summarised, or if any of those rows was made with another version of mixture.py or
+    class_rules.py than the files as they are now."""
+    path = OUTPUT_DIR / "class_calibration.csv"
+    if not path.exists():
+        raise SystemExit("No calibration table: run class_calibration.py summary first")
+    table = pd.read_csv(path)
+    adopted = table[table.adopted]
+    current = rule_code_hashes()
+    same_mixture = adopted.mixture_sha256 == current["mixture_sha256"]
+    same_rules = adopted.class_rules_sha256 == current["class_rules_sha256"]
+    if not (same_mixture & same_rules).all():
+        raise SystemExit("The calibration was made with another version of mixture.py or class_rules.py: run it again")
+    settings = {}
+    for dimensions, rows in adopted.groupby("dimensions"):
+        settings[int(dimensions)] = (float(rows.level.iloc[0]), float(rows.valley_limit.iloc[0]))
+    return settings, adopted
+
+
+def largest_calibrated_size(adopted, dimensions):
+    """The largest number of units at which every truth without an extra class has finished its
+    repeats, for one number of features (0 if none has). `adopted` holds the summary table's rows
+    under the adopted settings."""
+    largest = 0
+    for units in GATING_SIZES[dimensions] + OTHER_SIZES[dimensions]:
+        finished = 0
+        for truth in ONE_CLASS_TRUTHS + TWO_CLASS_TRUTHS:
+            cell = adopted[(adopted.dimensions == dimensions) & (adopted.truth == truth) & (adopted.units == units)]
+            if len(cell) == 1 and cell.repeats_done.iloc[0] == cell.repeats_planned.iloc[0]:
+                finished += 1
+        if finished == len(ONE_CLASS_TRUTHS + TWO_CLASS_TRUTHS):
+            largest = max(largest, units)
+    return largest
 
 
 def units_for_detection(adopted_rows, truth):
