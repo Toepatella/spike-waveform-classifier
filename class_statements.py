@@ -27,7 +27,7 @@ PROCESSES = 6  # versions read at the same time
 TESTED_VERSIONS = [classes.MAIN, "strict check", "SNR-only check"]  # the versions that get readings
 QUARTER = 0.25  # an intermediate-width class lies at least this share of the gap from both ends
 RELIABLE_FROM = 0.8  # an analysis makes no claim in an area where a feature's reliability is below this
-MIN_GATED_UNITS = 2  # a session's reliability in an area is a correlation over its main units there: it needs two
+MIN_GATED_UNITS = 10  # a session enters an area's reliability with this many main units there, as rule 14 tests it
 # The calibration truths whose detection rates are printed beside the readings: column -> (truth,
 # the calibration column that counts its detections)
 DETECTION_COLUMNS = {
@@ -64,9 +64,9 @@ def load_reliability(sessions):
 
 
 def gated_sessions(table, masks, fit, sessions):
-    """The sessions whose reliability in an area can be measured: those with MIN_GATED_UNITS or
-    more main units there. A session with fewer has no reliability in that area, and its units
-    there (one at most) do not hold the area's fit back."""
+    """The sessions that enter an area's reliability (rule 13): those with MIN_GATED_UNITS or
+    more main units there. A correlation over fewer units says little, so a session with fewer
+    is left out of the reliability; its units stay in the area's fit."""
     in_area = masks[classes.MAIN] & classes.in_fit(table, fit)
     gated = []
     for session in sessions:
@@ -75,24 +75,49 @@ def gated_sessions(table, masks, fit, sessions):
     return gated
 
 
+def pooled_reliability(reliability, sessions, fit, feature):
+    """The reliability of one feature in one area over several sessions together (rule 13): the
+    sessions' correlations between the halves, averaged with the units they were measured on as
+    weights, then corrected to a full template (2r / (1 + r)). For one session this is its own
+    reliability. Returns (the reliability, None), or (NaN, the session) for the first session
+    that has no row for that feature and area. `reliability` holds the sessions' tables."""
+    weighted_sum = 0.0
+    units = 0
+    for session in sessions:
+        rows = reliability[
+            (reliability.session == session) & (reliability.area == fit) & (reliability.feature == feature)
+        ]
+        if len(rows) != 1:
+            return np.nan, session
+        weighted_sum += rows.units.iloc[0] * rows.halves_correlation.iloc[0]
+        units += rows.units.iloc[0]
+    if units == 0:
+        return np.nan, None
+    correlation = weighted_sum / units
+    return 2 * correlation / (1 + correlation), None
+
+
 def no_claim_reason(analysis, fit, units, gated, reliability, adopted):
     """Why an analysis makes no claim in an area in this round, or "" if it can make one.
 
     Two gates of analysis_plan.md. Rule 13: every feature of the analysis has a reliability of
-    RELIABLE_FROM or more in that area in every session listed in `gated`, the sessions with
-    enough main units there for a reliability (gated_sessions). Rule 11: the fit's main units
-    number at most twice the largest size at which the calibration has run. `reliability` holds
-    the sessions' reliability tables and `adopted` the calibration's adopted rows.
+    RELIABLE_FROM or more in that area over the sessions listed in `gated` together
+    (pooled_reliability). `gated` are the sessions with enough main units there
+    (gated_sessions); without any there is no reliability to show, and no claim. Rule 11: the
+    fit's main units number at most twice the largest size at which the calibration has run.
+    `reliability` holds the sessions' reliability tables and `adopted` the calibration's adopted
+    rows.
     """
+    if len(gated) == 0:
+        return f"no session has {MIN_GATED_UNITS} or more main units in {fit}: no reliability"
     for feature in classes.ANALYSES[analysis]:
-        for session in gated:
-            rows = reliability[
-                (reliability.session == session) & (reliability.area == fit) & (reliability.feature == feature)
-            ]
-            if len(rows) != 1:
-                return f"no reliability of {feature} in {session}"
-            if not rows.reliability.iloc[0] >= RELIABLE_FROM:  # an empty value fails too
-                return f"reliability of {feature} is {rows.reliability.iloc[0]:.2f} in {session}"
+        value, without_row = pooled_reliability(reliability, gated, fit, feature)
+        if without_row is not None:
+            return f"no reliability of {feature} in {without_row}"
+        if not value >= RELIABLE_FROM:  # an empty value fails too
+            if len(gated) == 1:
+                return f"reliability of {feature} is {value:.2f} in {gated[0]}"
+            return f"reliability of {feature} is {value:.2f} over {len(gated)} sessions"
     largest = largest_calibrated_size(adopted, len(classes.ANALYSES[analysis]))
     if units > 2 * largest:
         return f"{units} units are more than twice the largest calibrated size ({largest})"

@@ -89,7 +89,7 @@ ADDED_VARIANCE = 0.001  # added to each variance of a fitted class (rule 4)
 FIT_TOLERANCE = 1e-5
 MAX_ITERATIONS = 1000
 FOLDS = 10  # the unmatched threshold scores each unit by a model fitted without its fold (rule 14)
-MIN_GATED_UNITS = 2  # a session's reliability in an area needs two main units there (rule 13)
+MIN_GATED_UNITS = 10  # a session enters an area's reliability with 10 main units there (rule 13)
 # The rest of the calibration's plan (rule 11's tables): the other sizes and repeats, the truths
 # with an extra class, and the classes of the truths whose density is a Gaussian mixture
 OTHER_SIZES = {2: [217, 450], 4: [450], 9: [900]}
@@ -1306,8 +1306,8 @@ def detection_rate(calibration, features, truth, column, units):
 
 
 def gated_sessions_recount(units, masks, fit, sessions):
-    """The sessions that have two or more main units in a fit's area: the sessions whose
-    reliability there can be measured (a correlation between two halves needs two units)."""
+    """The sessions that have 10 or more main units in a fit's area: the sessions that enter the
+    area's reliability (rule 13)."""
     in_area = masks["main"] & fit_members(units, fit)
     gated = []
     for session in sessions:
@@ -1330,21 +1330,33 @@ def load_reliability_tables(sessions):
 def no_claim_reason_recount(analysis, fit, main_units, gated, reliability, calibration):
     """Why an analysis makes no claim in an area in a round, as the statements table words it, or
     "" if it makes one. Written from rules 13 and 11 of analysis_plan.md. The first of these that
-    holds, feature by feature and then session by session among the gated sessions: a session has
-    no reliability of a feature in the area; that reliability is below 0.8 (or empty); and last,
-    the fit's main units are more than twice the largest calibrated size. `reliability` is
-    {session: its reliability table or None} and `calibration` the calibration's adopted rows."""
+    holds: no session is gated; then, feature by feature: a gated session has no reliability row
+    of the feature in the area; the gated sessions' correlations between the halves, averaged
+    with their units as weights and corrected to a full template (2r / (1 + r)), are below 0.8
+    (or empty); and last, the fit's main units are more than twice the largest calibrated size.
+    `reliability` is {session: its reliability table or None} and `calibration` the calibration's
+    adopted rows."""
+    if len(gated) == 0:
+        return f"no session has {MIN_GATED_UNITS} or more main units in {fit}: no reliability"
     for feature in ANALYSIS_FEATURES[analysis]:
+        weighted_sum = 0.0
+        units = 0
         for session in gated:
-            values = []
+            found = []
             table = reliability.get(session)
             if table is not None:
                 found = table[(table.session == session) & (table.area == fit) & (table.feature == feature)]
-                values = list(found.reliability)
-            if len(values) != 1:
+            if len(found) != 1:
                 return f"no reliability of {feature} in {session}"
-            if not values[0] >= RELIABLE_FROM:
-                return f"reliability of {feature} is {values[0]:.2f} in {session}"
+            weighted_sum += found.units.iloc[0] * found.halves_correlation.iloc[0]
+            units += found.units.iloc[0]
+        value = np.nan
+        if units > 0:
+            value = 2 * (weighted_sum / units) / (1 + weighted_sum / units)
+        if not value >= RELIABLE_FROM:
+            if len(gated) == 1:
+                return f"reliability of {feature} is {value:.2f} in {gated[0]}"
+            return f"reliability of {feature} is {value:.2f} over {len(gated)} sessions"
     largest = largest_calibrated(calibration, len(ANALYSIS_FEATURES[analysis]))
     if main_units > 2 * largest:
         return f"{main_units} units are more than twice the largest calibrated size ({largest})"

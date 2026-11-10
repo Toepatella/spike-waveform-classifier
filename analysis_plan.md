@@ -230,14 +230,24 @@ Rules:
       footprint is read in the prefrontal fit only: on the hippocampal probe the columns are
       103 µm apart. Expected: axon-like units concentrate in the narrowest class. It changes no
       unit's inclusion or class.
-13. **Reliability gate**, on every session before its units are fitted (measurement only).
-    Split-half reliability of each feature within each area's main units: the features are
+13. **Reliability gate**, measured on every session before its units are fitted (measurement
+    only). Split-half reliability of each feature within each area's main units: the features are
     measured on the average of the odd-numbered and of the even-numbered stored spikes, and the
-    Spearman correlation r between the halves is corrected to a full template as 2r / (1 + r). If
-    a feature of an analysis is below 0.8 in an area, that analysis makes no claim for that area
-    in that round. A session with fewer than two main units in an area has no reliability there
-    (the correlation needs two) and does not gate that area. The test of a new session under
-    rule 14 is gated by that session's own values. First session, PFC / CA3 / DG: trough-to-peak 1.00 / 0.98 / 0.98; half-width
+    Spearman correlation r between the halves is corrected to a full template as 2r / (1 + r). A
+    round asks its sessions together: for each feature and area, r is averaged over the sessions
+    that have 10 or more main units in the area (the number rule 14 needs to test a session
+    there), weighted by the units measured in both halves, and then corrected. If that is below
+    0.8 for a feature of an analysis, the analysis makes no claim for that area in that round;
+    nor does it where no session has 10 main units in the area. The test of a new session under
+    rule 14 is gated by that session's own values.
+    *Changed on 2026-11-10, before any class was fitted and before a second session was opened.*
+    The gate first asked each session alone (with two or more main units). Simulations on made-up
+    half-template values, with the first session's values taken as the truth, showed that a
+    session of the first session's size would then read below 0.8 by chance in about 15% of
+    sessions for peak decay in DG and 10% for recovery slope in PFC, and that one such session
+    would silence the area in every later round. Asked together, a round reads below 0.8 by
+    chance in about 3% of cases after one added session and less after more.
+    First session, PFC / CA3 / DG: trough-to-peak 1.00 / 0.98 / 0.98; half-width
     1.00 / 1.00 / 0.99; peak/trough ratio 0.98 / 0.96 / 0.96; peak decay 0.92 / 0.88 / 0.85;
     recovery slope 0.87 / 0.92 / 0.91; falling phase 0.99 / 0.98 / 0.97; rising phase 1.00 / 0.99 /
     0.99; fall slope 0.99 / 0.99 / 0.97; rise slope 0.99 / 0.96 / 0.95. No analysis is held back.

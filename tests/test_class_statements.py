@@ -91,32 +91,56 @@ def calibrated(sizes):
     return pd.DataFrame(rows)
 
 
-def reliability_table(session, values):
-    """A reliability table of one session for the area "PFC": {feature: reliability}."""
+def reliability_table(session, values, units=50):
+    """A reliability table of one session for the area "PFC": {feature: reliability}, each
+    measured on `units` units, with the correlation between the halves that corrects to it."""
     rows = []
     for feature, value in values.items():
-        rows.append({"session": session, "area": "PFC", "feature": feature, "reliability": value})
+        rows.append({
+            "session": session, "area": "PFC", "feature": feature, "units": units,
+            "halves_correlation": value / (2 - value), "reliability": value,
+        })
     return pd.DataFrame(rows)
 
 
 def test_gated_sessions():
-    """A session is gated in an area if it has two or more main units there: one with a single
-    main unit, with none, or that does not analyse the area has no reliability to measure."""
-    table = pd.DataFrame({
-        "session": ["first"] * 3 + ["second"] * 3 + ["third"] * 2 + ["fourth"] * 2,
-        "area": ["PFC", "PFC", "PFC", "PFC", "PFC", "DG", "PFC", "DG", "PFC", "PFC"],
-        "analysed": [True] * 8 + [False] * 2,  # the fourth session does not analyse PFC
-        "main_analysis": [True, True, False, True, False, True, True, True, True, True],
-    })
+    """A session enters an area's reliability if it has 10 or more main units there: one with
+    fewer, or that does not analyse the area, is left out."""
+    rows = []
+    for session, main_units, analysed in [("first", 12, True), ("second", 9, True), ("third", 10, True), ("fourth", 30, False)]:
+        for unit in range(main_units + 4):
+            rows.append({"session": session, "area": "PFC", "analysed": analysed, "main_analysis": unit < main_units})
+        rows.append({"session": session, "area": "DG", "analysed": True, "main_analysis": True})
+    table = pd.DataFrame(rows)
     masks = {"main": table.main_analysis}
     sessions = ["first", "second", "third", "fourth"]
-    assert class_statements.gated_sessions(table, masks, "PFC", sessions) == ["first"]
+    assert class_statements.gated_sessions(table, masks, "PFC", sessions) == ["first", "third"]
     assert class_statements.gated_sessions(table, masks, "DG", sessions) == []
 
 
+def test_pooled_reliability():
+    """Sessions are asked together: their correlations between the halves are averaged with their
+    units as weights and then corrected. One session gives its own reliability."""
+    tables = pd.concat([
+        reliability_table("first", {"peak_decay_ms": 0.9}, units=60),
+        reliability_table("second", {"peak_decay_ms": 0.7}, units=20),
+    ])
+    alone, without_row = class_statements.pooled_reliability(tables, ["first"], "PFC", "peak_decay_ms")
+    assert alone == pytest.approx(0.9)
+    assert without_row is None
+    together, without_row = class_statements.pooled_reliability(tables, ["first", "second"], "PFC", "peak_decay_ms")
+    correlation = (60 * 0.9 / 1.1 + 20 * 0.7 / 1.3) / 80
+    assert together == pytest.approx(2 * correlation / (1 + correlation))
+    assert 0.7 < together < 0.9
+    value, without_row = class_statements.pooled_reliability(tables, ["first", "third"], "PFC", "peak_decay_ms")
+    assert np.isnan(value) and without_row == "third"
+    value, without_row = class_statements.pooled_reliability(tables, ["first"], "DG", "peak_decay_ms")
+    assert without_row == "first"
+
+
 def test_no_claim_reason():
-    """An analysis makes a claim in an area only if each of its features is reliable there in
-    every gated session and the fit is no more than twice the largest calibrated size."""
+    """An analysis makes a claim in an area only if each of its features is reliable there over
+    the gated sessions together and the fit is no more than twice the largest calibrated size."""
     sessions = ["first", "second"]
     good = pd.concat([
         reliability_table("first", {"trough_to_peak_ms": 0.99, "peak_decay_ms": RELIABLE_FROM}),
@@ -126,12 +150,20 @@ def test_no_claim_reason():
     assert class_statements.no_claim_reason("two_feature", "PFC", 200, sessions, good, adopted) == ""
     too_large = class_statements.no_claim_reason("two_feature", "PFC", 201, sessions, good, adopted)
     assert too_large == "201 units are more than twice the largest calibrated size (100)"
-    unreliable = pd.concat([
+    # one session that reads below 0.8 does not silence the area: the two together read 0.85
+    one_low = pd.concat([
         reliability_table("first", {"trough_to_peak_ms": 0.99, "peak_decay_ms": 0.9}),
         reliability_table("second", {"trough_to_peak_ms": 0.95, "peak_decay_ms": 0.79}),
     ])
-    reason = class_statements.no_claim_reason("two_feature", "PFC", 100, sessions, unreliable, adopted)
+    assert class_statements.no_claim_reason("two_feature", "PFC", 100, sessions, one_low, adopted) == ""
+    reason = class_statements.no_claim_reason("two_feature", "PFC", 100, ["second"], one_low, adopted)
     assert reason == "reliability of peak_decay_ms is 0.79 in second"
+    both_low = pd.concat([
+        reliability_table("first", {"trough_to_peak_ms": 0.99, "peak_decay_ms": 0.78}),
+        reliability_table("second", {"trough_to_peak_ms": 0.95, "peak_decay_ms": 0.76}),
+    ])
+    reason = class_statements.no_claim_reason("two_feature", "PFC", 100, sessions, both_low, adopted)
+    assert reason == "reliability of peak_decay_ms is 0.77 over 2 sessions"
     missing = reliability_table("first", {"trough_to_peak_ms": 0.99, "peak_decay_ms": 0.9})
     reason = class_statements.no_claim_reason("two_feature", "PFC", 100, sessions, missing, adopted)
     assert reason == "no reliability of trough_to_peak_ms in second"
@@ -140,9 +172,11 @@ def test_no_claim_reason():
         reliability_table("second", {"trough_to_peak_ms": 0.95, "peak_decay_ms": 0.9}),
     ])
     assert class_statements.no_claim_reason("two_feature", "PFC", 100, sessions, empty, adopted) != ""
-    # a session that is not gated (fewer than two main units in the area) does not hold the fit back
+    # a session that is not gated is not asked; with no gated session there is no reliability to show
     assert class_statements.no_claim_reason("two_feature", "PFC", 100, ["first"], missing, adopted) == ""
     assert class_statements.no_claim_reason("two_feature", "PFC", 100, ["second"], empty, adopted) == ""
+    reason = class_statements.no_claim_reason("two_feature", "PFC", 100, [], good, adopted)
+    assert reason == "no session has 10 or more main units in PFC: no reliability"
 
 
 def test_load_reliability_needs_every_session(tmp_path, monkeypatch):

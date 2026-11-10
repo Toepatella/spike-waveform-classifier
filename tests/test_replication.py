@@ -216,7 +216,8 @@ def test_not_tested_reason():
     """An analysis is tested on a new session in an area with 10 or more main units, of which no
     more than 5% lack a feature, and whose features are reliable in that session."""
     reliability = pd.DataFrame({
-        "session": "new", "area": "PFC", "feature": ["trough_to_peak_ms", "peak_decay_ms"], "reliability": [0.99, 0.9],
+        "session": "new", "area": "PFC", "feature": ["trough_to_peak_ms", "peak_decay_ms"], "units": 40,
+        "halves_correlation": [0.99 / 1.01, 0.9 / 1.1], "reliability": [0.99, 0.9],
     })
     adopted = pd.DataFrame({
         "dimensions": 2, "truth": ["one_class", "one_skewed", "one_scatter", "two_classes", "two_skewed", "two_scatter"],
@@ -229,6 +230,7 @@ def test_not_tested_reason():
     lacking = replication.not_tested_reason("two_feature", "PFC", "new", 18, 2, reliability, adopted)
     assert lacking == "not tested: 2 of 20 main units lack a feature"
     unreliable = reliability.copy()
+    unreliable.loc[1, "halves_correlation"] = 0.55 / 1.45
     unreliable.loc[1, "reliability"] = 0.55
     reason = replication.not_tested_reason("two_feature", "PFC", "new", 40, 0, unreliable, adopted)
     assert reason == "no claim: reliability of peak_decay_ms is 0.55 in new"

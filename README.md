@@ -258,9 +258,11 @@ Each analysis, area and version (main, strict, SNR-only) gets two readings.
   classes the reading is about are eligible in both versions (two classes for reading 1, three
   for reading 2).
 - Both readings are `no claim`, with the reason in `failed_condition`, where a feature of the
-  analysis has a reliability below 0.8 in that area in some session (a session with fewer than
-  two main units there has no reliability and is not asked), or the fit has more than twice the
-  units of the largest size at which the calibration has run. The unit table and the
+  analysis has a reliability below 0.8 in that area over the round's sessions together, or the
+  fit has more than twice the units of the largest size at which the calibration has run. The
+  sessions are asked together: the correlations between the halves of the sessions with 10 or
+  more main units in the area are averaged, weighted by their units, and then corrected to a
+  full template. (A new session's own test uses that session's value alone.) The unit table and the
   outside checks of such a fit are still written; they describe the classes BIC chose and
   support no statement. A version whose reading could not be computed reads `error`, and the run
   ends with an error.

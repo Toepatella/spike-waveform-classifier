@@ -311,16 +311,20 @@ def test_no_claim_reason_agrees():
     for trial in range(300):
         rows = []
         tables = {}
+        columns = ["session", "area", "feature", "units", "halves_correlation", "reliability"]
         for session in sessions:
-            main_units = int(rng.choice([0, 1, 2, 30]))
+            main_units = int(rng.choice([0, 9, 10, 30]))
             for unit in range(main_units + 3):
                 rows.append({"session": session, "area": "PFC", "analysed": True, "main_analysis": unit < main_units})
             reliability_rows = []
             for feature in checks.ANALYSIS_FEATURES["four_feature"]:
-                value = float(rng.choice([0.99, 0.9, 0.8, 0.79, 0.5, np.nan]))
+                correlation = float(rng.choice([0.98, 0.82, 0.67, 0.65, 0.33, np.nan]))
                 if rng.random() < 0.9:
-                    reliability_rows.append({"session": session, "area": "PFC", "feature": feature, "reliability": value})
-            tables[session] = pd.DataFrame(reliability_rows, columns=["session", "area", "feature", "reliability"])
+                    reliability_rows.append({
+                        "session": session, "area": "PFC", "feature": feature, "units": int(rng.integers(0, main_units + 1)),
+                        "halves_correlation": correlation, "reliability": 2 * correlation / (1 + correlation),
+                    })
+            tables[session] = pd.DataFrame(reliability_rows, columns=columns)
             if rng.random() < 0.1:
                 tables[session] = None
         units = pd.DataFrame(rows)
@@ -333,7 +337,7 @@ def test_no_claim_reason_agrees():
                 adopted_rows.append(finished)
         adopted = pd.DataFrame(adopted_rows, columns=["dimensions", "truth", "units", "repeats_done", "repeats_planned"])
         fit_units = int(rng.choice([40, 200, 201, 434, 435, 901]))
-        written = [pd.DataFrame(columns=["session", "area", "feature", "reliability"])]
+        written = [pd.DataFrame(columns=columns)]
         for table in tables.values():
             if table is not None:
                 written.append(table)
@@ -345,7 +349,7 @@ def test_no_claim_reason_agrees():
         by_check = checks.no_claim_reason_recount("four_feature", "PFC", fit_units, gated_by_check, tables, adopted)
         assert by_check == by_code
         reasons.add(by_code.split(" of ")[0].split(" is ")[0][:14])
-    assert len(reasons) >= 4  # no reason, no reliability, a low reliability and a fit too large all occurred
+    assert len(reasons) >= 5  # no reason, no gated session, no reliability, a low one and a fit too large all occurred
 
 
 def test_detection_rates_agree():
