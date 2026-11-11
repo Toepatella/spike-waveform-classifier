@@ -27,8 +27,9 @@ def fits_with_statements(model):
 def main(sessions):
     """Copy the round's model and statements table to models/ and print their SHA-256. A round
     is not frozen if its statements table holds a reading that failed ("error"), if the
-    statements were last written under another name (<name>.unsaved.csv), or if the table does
-    not hold the statements of exactly the model's fits."""
+    statements were last written under another name (<name>.unsaved.csv), if the model file was
+    written after the statements table (the statements must be read from the model that is
+    frozen), or if the table does not hold the statements of exactly the model's fits."""
     name = dataset_name(sessions)
     file_names = [f"class_model_{name}.json", f"class_statements_{name}.csv"]
     models = PROJECT_DIR / "models"
@@ -44,7 +45,10 @@ def main(sessions):
     unsaved = OUTPUT_DIR / f"class_statements_{name}.unsaved.csv"
     if unsaved.exists():
         raise SystemExit(f"outputs/{unsaved.name} exists: the statements were last written under that name, not as the table to freeze")
-    with open(OUTPUT_DIR / f"class_model_{name}.json", encoding="utf-8") as f:
+    model_path = OUTPUT_DIR / f"class_model_{name}.json"
+    if model_path.stat().st_mtime > (OUTPUT_DIR / f"class_statements_{name}.csv").stat().st_mtime:
+        raise SystemExit(f"outputs/{model_path.name} was written after the statements table: run class_statements.py again before freezing")
+    with open(model_path, encoding="utf-8") as f:
         model = json.load(f)
     if sorted(set(zip(statements.analysis, statements.fit))) != sorted(fits_with_statements(model)):
         raise SystemExit("The statements table does not hold the fits of the model file: run class_statements.py again before freezing")

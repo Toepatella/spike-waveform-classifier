@@ -493,7 +493,11 @@ def test_statement_numbers_follow_the_rule(monkeypatch):
         assert checks.statement_number_problems(row, entry, fitted["main"]["points"], width) == []
         seen.append((written["bic_classes"], written["extra_classes"]))
         # the same row with one number changed is not what the rule writes
-        for column, value in [("two_valley", written["two_valley"] * 0.5 + 0.01), ("drawn_one_two", 18), ("subsets", 20)]:
+        changes = [
+            ("two_valley", written["two_valley"] * 0.5 + 0.01), ("drawn_one_two", 18), ("subsets", 20),
+            ("fits_gain_one_two", written["fits_gain_one_two"] + 0.5),
+        ]
+        for column, value in changes:
             changed = dict(written)
             changed[column] = value
             problems = checks.statement_number_problems(SimpleNamespace(**changed), entry, fitted["main"]["points"], width)

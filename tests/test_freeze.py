@@ -1,6 +1,7 @@
 """Tests of freezing a round: what is copied to models/, and when a round is not frozen."""
 
 import json
+import os
 
 import pandas as pd
 import pytest
@@ -82,6 +83,17 @@ def test_statements_written_under_another_name_stop_the_freeze(tmp_path, monkeyp
     earlier one and is not frozen."""
     outputs = made_up_round(tmp_path, monkeypatch, ["two classes", "two classes", "two classes"])
     (outputs / "class_statements_first.unsaved.csv").write_text("analysis,fit,reading_1\n", encoding="utf-8")
+    with pytest.raises(SystemExit):
+        freeze.main(["first"])
+    assert nothing_frozen(tmp_path)
+
+
+def test_a_model_written_after_the_statements_stops_the_freeze(tmp_path, monkeypatch):
+    """The statements must have been read from the model that is frozen: a model file newer than
+    the statements table is not frozen with it."""
+    outputs = made_up_round(tmp_path, monkeypatch, ["two classes", "two classes", "two classes"])
+    written = (outputs / "class_statements_first.csv").stat().st_mtime
+    os.utime(outputs / "class_model_first.json", (written + 60, written + 60))
     with pytest.raises(SystemExit):
         freeze.main(["first"])
     assert nothing_frozen(tmp_path)

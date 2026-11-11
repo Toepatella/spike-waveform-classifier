@@ -40,9 +40,9 @@ DETECTION_COLUMNS = {
 STATEMENT_COLUMNS = [
     "analysis", "fit", "version", "level", "valley_limit", "units", "eligible", "reading_1", "reading_2",
     "failed_condition", "fragile_reading_1", "fragile_reading_2", "extra_classes", "bic_classes", "icl_classes",
-    "two_eligible", "three_eligible", "gain_one_two", "p_one_two", "drawn_one_two", "two_valley", "two_share",
-    "two_overlap", "gain_two_three", "p_two_three", "drawn_two_three", "claimed_classes", "many_valley",
-    "many_share", "many_overlap", "subsets", "dip", "dip_p",
+    "two_eligible", "three_eligible", "gain_one_two", "fits_gain_one_two", "p_one_two", "drawn_one_two",
+    "two_valley", "two_share", "two_overlap", "gain_two_three", "fits_gain_two_three", "p_two_three",
+    "drawn_two_three", "claimed_classes", "many_valley", "many_share", "many_overlap", "subsets", "dip", "dip_p",
 ] + list(DETECTION_COLUMNS)
 VERSION_COLUMNS = [
     "analysis", "fit", "version", "units", "eligible", "classes", "shares", "units_shared_with_main",
@@ -79,8 +79,10 @@ def pooled_reliability(reliability, sessions, fit, feature):
     """The reliability of one feature in one area over several sessions together (rule 13): the
     sessions' correlations between the halves, averaged with the units they were measured on as
     weights, then corrected to a full template (2r / (1 + r)). For one session this is its own
-    reliability. Returns (the reliability, None), or (NaN, the session) for the first session
-    that has no row for that feature and area. `reliability` holds the sessions' tables."""
+    reliability. A session in which fewer than two units have the feature in both halves has no
+    correlation and carries no weight; an empty correlation of a session with more units makes
+    the result empty. Returns (the reliability, None), or (NaN, the session) for the first
+    session that has no row for that feature and area. `reliability` holds the sessions' tables."""
     weighted_sum = 0.0
     units = 0
     for session in sessions:
@@ -89,6 +91,8 @@ def pooled_reliability(reliability, sessions, fit, feature):
         ]
         if len(rows) != 1:
             return np.nan, session
+        if rows.units.iloc[0] < 2:
+            continue  # too few units measured there for a correlation: no weight
         weighted_sum += rows.units.iloc[0] * rows.halves_correlation.iloc[0]
         units += rows.units.iloc[0]
     if units == 0:
@@ -168,8 +172,11 @@ def extra_class_names(width_ms, labels):
 
 def read_version(fitted_version, level, valley_limit):
     """The readings of one fitted version: the numbers of class_rules.decide, the dip test on its
-    units' trough-to-peak, and the statement under the setting. While the intermediate-class check
-    has not been run, a fit with a third class to check reads "pending". Raises ValueError if the
+    units' trough-to-peak, and the statement under the setting. Beside the gain of each test by
+    simulation, whose fits are its own (5 starts), stands the gain between the fits that give the
+    classes (20 starts): twice their difference in log-likelihood. The test's gain is the smaller
+    of the two when its own fit stops at a lower solution. While the intermediate-class check has
+    not been run, a fit with a third class to check reads "pending". Raises ValueError if the
     fits behind the numbers choose another number of classes than the version's saved fit."""
     numbers, fits = decide(
         fitted_version["points"], fitted_version["counts"], fitted_version["seed"], TEST_REPEATS, SUBSETS, None
@@ -179,7 +186,13 @@ def read_version(fitted_version, level, valley_limit):
         raise ValueError("the reading's own fits choose another number of classes than the model file: run classes.py again")
     width_ms = fitted_version["units"].trough_to_peak_ms.to_numpy()
     row = dict(numbers)
-    row["subsets"] = SUBSETS  # the stability subsets the shares are counted over, where they were drawn
+    row["subsets"] = np.nan  # the stability subsets the shares are counted over, where any were drawn
+    if not (np.isnan(numbers["two_share"]) and np.isnan(numbers["many_share"])):
+        row["subsets"] = SUBSETS
+    row["fits_gain_one_two"] = 2 * (fits[2]["log_likelihood"] - fits[1]["log_likelihood"])
+    row["fits_gain_two_three"] = np.nan
+    if not np.isnan(numbers["gain_two_three"]):  # the second test was run
+        row["fits_gain_two_three"] = 2 * (fits[3]["log_likelihood"] - fits[2]["log_likelihood"])
     row["dip"], row["dip_p"] = dip_test(width_ms)
     check_reading = ""
     row["extra_classes"] = ""

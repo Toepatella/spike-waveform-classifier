@@ -142,10 +142,12 @@ FIT_NUMBERS = [
 ]
 # The columns of the statements table that hold nothing in a row that was not read
 STATEMENT_NUMBERS = [
-    "eligible", "bic_classes", "icl_classes", "two_eligible", "three_eligible", "gain_one_two", "p_one_two",
-    "drawn_one_two", "two_valley", "two_share", "two_overlap", "gain_two_three", "p_two_three", "drawn_two_three",
-    "claimed_classes", "many_valley", "many_share", "many_overlap", "subsets", "dip", "dip_p",
+    "eligible", "bic_classes", "icl_classes", "two_eligible", "three_eligible", "gain_one_two", "fits_gain_one_two",
+    "p_one_two", "drawn_one_two", "two_valley", "two_share", "two_overlap", "gain_two_three", "fits_gain_two_three",
+    "p_two_three", "drawn_two_three", "claimed_classes", "many_valley", "many_share", "many_overlap", "subsets",
+    "dip", "dip_p",
 ] + list(DETECTION_TRUTHS)
+GAIN_TOLERANCE = 1e-6  # for a gain recomputed from the saved mixtures' likelihoods
 
 
 def print_result(name, passed, detail):
@@ -1334,8 +1336,9 @@ def no_claim_reason_recount(analysis, fit, main_units, gated, reliability, calib
     of the feature in the area; the gated sessions' correlations between the halves, averaged
     with their units as weights and corrected to a full template (2r / (1 + r)), are below 0.8
     (or empty); and last, the fit's main units are more than twice the largest calibrated size.
-    `reliability` is {session: its reliability table or None} and `calibration` the calibration's
-    adopted rows."""
+    A session in which fewer than two units have the feature in both halves has no correlation
+    and no weight in the average. `reliability` is {session: its reliability table or None} and
+    `calibration` the calibration's adopted rows."""
     if len(gated) == 0:
         return f"no session has {MIN_GATED_UNITS} or more main units in {fit}: no reliability"
     for feature in ANALYSIS_FEATURES[analysis]:
@@ -1348,6 +1351,8 @@ def no_claim_reason_recount(analysis, fit, main_units, gated, reliability, calib
                 found = table[(table.session == session) & (table.area == fit) & (table.feature == feature)]
             if len(found) != 1:
                 return f"no reliability of {feature} in {session}"
+            if found.units.iloc[0] < 2:
+                continue
             weighted_sum += found.units.iloc[0] * found.halves_correlation.iloc[0]
             units += found.units.iloc[0]
         value = np.nan
@@ -1473,6 +1478,14 @@ def simulation_test_problems(p, drawn):
     return problems
 
 
+def saved_gain(model_entry, points, classes):
+    """The gain of one more class between a version's saved mixtures: twice the difference in
+    log-likelihood between the mixture with `classes` + 1 classes and the one with `classes`."""
+    larger = mixture_probabilities(points, model_entry["numbers"][str(classes + 1)])[2].sum()
+    smaller = mixture_probabilities(points, model_entry["numbers"][str(classes)])[2].sum()
+    return 2 * (larger - smaller)
+
+
 def statement_number_problems(row, model_entry, points, width):
     """What is wrong with the numbers of one statement row of a version that was read, other than
     its readings. Which numbers are there follows rule 7 and the Terms: the test of 1 against 2
@@ -1481,17 +1494,18 @@ def statement_number_problems(row, model_entry, points, width):
     of 2 against 3 if the first rejects and three classes are eligible; the claimed number of
     classes (the smaller of the numbers by BIC and ICL) if it is three or more and the second
     test rejects, with the largest valley ratio of its mixture, and its stability if every pair
-    has a valley. The valleys and the names of the extra classes are recounted from the version's
-    saved mixtures. `row` is the statements table's row, `model_entry` the model's entry for the
-    version, and `points` and `width` its units' scaled points and trough-to-peak."""
+    has a valley. Beside the gain of each test that was run stands the gain between the saved
+    mixtures. The valleys, those gains and the names of the extra classes are recounted from the
+    version's saved mixtures. `row` is the statements table's row, `model_entry` the model's
+    entry for the version, and `points` and `width` its units' scaled points and trough-to-peak."""
     problems = []
     first_level, first_limit = SETTINGS[0]
-    if not row.subsets == STABILITY_SUBSETS:
-        problems.append(f"not {STABILITY_SUBSETS} stability subsets")
     for text in simulation_test_problems(row.p_one_two, row.drawn_one_two):
         problems.append(f"test of 1 against 2: {text}")
     if pd.isna(row.gain_one_two):
         problems.append("no gain of the test of 1 against 2")
+    if not same_number(row.fits_gain_one_two, saved_gain(model_entry, points, 1), GAIN_TOLERANCE):
+        problems.append("fits_gain_one_two")
     two_valley = valley_between(model_entry["numbers"]["2"], 0, 1)
     if not same_number(row.two_valley, two_valley, CLASS_TOLERANCE):
         problems.append("two_valley")
@@ -1503,7 +1517,12 @@ def statement_number_problems(row, model_entry, points, width):
             problems.append(f"test of 2 against 3: {text}")
         if pd.isna(row.gain_two_three):
             problems.append("no gain of the test of 2 against 3")
-    elif not (pd.isna(row.p_two_three) and pd.isna(row.drawn_two_three) and pd.isna(row.gain_two_three)):
+        if not same_number(row.fits_gain_two_three, saved_gain(model_entry, points, 2), GAIN_TOLERANCE):
+            problems.append("fits_gain_two_three")
+    elif not (
+        pd.isna(row.p_two_three) and pd.isna(row.drawn_two_three) and pd.isna(row.gain_two_three)
+        and pd.isna(row.fits_gain_two_three)
+    ):
         problems.append("a test of 2 against 3 that the rule does not run")
     claimed = np.nan
     many_valley = np.nan
@@ -1530,6 +1549,11 @@ def statement_number_problems(row, model_entry, points, width):
                 problems.append(f"a stability of {which} classes that the rule does not compute")
         elif pd.isna(share) or pd.isna(overlap) or not on_grid(share, STABILITY_SUBSETS) or not 0 <= overlap <= 1:
             problems.append(f"stability of {which} classes: not a share of {STABILITY_SUBSETS} subsets, or no overlap")
+    if stability["two"] or stability["many"]:
+        if not row.subsets == STABILITY_SUBSETS:
+            problems.append(f"not {STABILITY_SUBSETS} stability subsets")
+    elif not pd.isna(row.subsets):
+        problems.append("a number of stability subsets where none was drawn")
     return problems
 
 
@@ -1546,9 +1570,9 @@ def check_class_statements(sessions):
     detection rate that is written is the calibration's at the nearest planned size (a rate left
     empty was pending when the statements were written; likewise a wait for a larger calibrated
     size is accepted if the calibration has reached that size since). The fragile marks follow from the three
-    versions' readings and eligible classes. The p-values, gains and stability numbers themselves
-    are not recounted: that needs the simulations run again. Skipped if there is no statements
-    table."""
+    versions' readings and eligible classes. The p-values, the tests' own gains and the stability
+    numbers are not recounted: that needs the simulations run again. The gain between the saved
+    mixtures, written beside each test's gain, is. Skipped if there is no statements table."""
     name = "class statements"
     round_name = dataset_name(sessions)
     path = OUTPUT_DIR / f"class_statements_{round_name}.csv"

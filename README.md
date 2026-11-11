@@ -178,14 +178,17 @@ not run them. Each takes one session, or the first and the last of a run of sess
 6. `uv run replication.py <new session>`: a new session against the model frozen before it.
 
 Step 3 makes the fits that give the units their classes and saves them in the model file; steps
-4 and 5 read every version's classes from that file. The tests behind a statement (step 4) fit
-the same mixtures again from the same seeds, and a reading whose fits choose another number of
-classes than the model file fails. Step 6 fits the new session alone. Steps 2, 4 and 6 run
+4 and 5 read every version's classes from that file. The rule code behind a statement (step 4)
+fits the model file's mixtures again from the same seeds, and a reading whose fits choose another
+number of classes than the model file fails. Each test by simulation also makes fits of its own,
+with 5 starts, of the units and of every simulated data set alike. Step 6 fits the new session
+alone. Steps 2, 4 and 6 run
 several processes at once and take hours. The fits are small, so each process uses one thread;
 the number of threads changes the time and not the numbers. If step 4 or 6 cannot replace a table
 (it is open in another program, say), the table is written beside it as `<name>.unsaved.csv` and
 the run ends with an error; `freeze.py` then refuses the round until that file is renamed or
-removed. An interrupt of step 4 or 6 lets the readings that have started finish and writes no
+removed. It also refuses a round whose model file was written after its statements table: step 4
+is then run again. An interrupt of step 4 or 6 lets the readings that have started finish and writes no
 table.
 
 ### Analyses, fits and versions
@@ -219,6 +222,10 @@ table.
 - `classes.py` prints the fits that did not converge within 1,000 iterations, if any; the fits
   table has the mark (`converged`). `checks.py` fails a round that holds one: the rules say that
   such a round is not frozen until a dated note in `analysis_plan.md` settles it.
+- A fit is the best of 20 starts, and each start ends when a step gains less than 1e-5 per unit
+  in log-likelihood. That is not always the highest fit that other seeds reach, and a start can
+  end on a slow stretch below its maximum; both happen with three or more classes (rule 4 of
+  `analysis_plan.md` has the first round's numbers).
 - *BIC* scores a fit by its likelihood with a penalty per parameter; lower is better. The number
   of classes is the eligible one with the lowest BIC, among the fits whose smallest class has 5
   units or more. *ICL* is BIC with a further penalty for units that sit between classes.
@@ -235,17 +242,23 @@ table.
 
 Each analysis, area and version (main, strict, SNR-only) gets two readings.
 
-- *Test by simulation* of K against K + 1 classes: both are fitted and the gain in likelihood is
-  taken. The same is done to 999 data sets drawn from the K-class fit. p is the share of those
-  with a gain at least as large as the units', counting the units' own.
+- *Test by simulation* of K against K + 1 classes: both are fitted, with 5 starts, and the *gain*
+  is twice the difference in their log-likelihoods. The same is done to 999 data sets drawn from
+  the K-class fit. p is the share of those with a gain at least as large as the units', counting
+  the units' own. The test rejects K classes when p is at or below the test level. The test's
+  fits are its own: where its fit with K + 1 classes ends below the 20-start fit that gives the
+  classes, its gain is the smaller one and its p depends on the seed. The statements table gives
+  both gains (`gain_...` of the test, `fits_gain_...` between the fits that give the classes).
 - *Valley ratio* of two classes: along the line of highest density joining their centres, the
-  lowest density between the two peaks over the lower peak. 1 means there is no dip.
+  lowest density between the two peaks over the lower peak. 1 means there is no dip. Two classes
+  have a valley when the ratio is below the valley limit; under a limit of 1.0 any dip counts.
 - *Stable*: in 200 random subsets of 80% of the units, at least 80% choose that many classes or
   more, and each class reappears with a mean Jaccard overlap (units in both versions of the class
   over units in either) of at least 0.75.
-- Reading 1: `no classes shown` (BIC chooses one class, or the test of 1 against 2 does not
-  reject); `two classes` (the two-class fit has a valley and is stable); otherwise `two components,
-  not shown to be separate classes`; `not testable` where two classes are not eligible.
+- Reading 1: `not testable` where two classes are not eligible; `no classes shown` (BIC chooses
+  one class, or the test of 1 against 2 does not reject); `two classes` (the two-class fit has a
+  valley and is stable); otherwise `two components, not shown to be separate classes`. Each
+  reading is the first in its list that applies.
 - Reading 2: `not run` after `no classes shown`; `not testable` where three classes are not
   eligible; `no third component shown` (BIC chooses fewer than three, or the test of 2 against 3
   does not reject); `more than two classes (candidate)` when BIC and ICL both choose three or
@@ -258,11 +271,12 @@ Each analysis, area and version (main, strict, SNR-only) gets two readings.
   classes the reading is about are eligible in both versions (two classes for reading 1, three
   for reading 2).
 - Both readings are `no claim`, with the reason in `failed_condition`, where a feature of the
-  analysis has a reliability below 0.8 in that area over the round's sessions together, or the
-  fit has more than twice the units of the largest size at which the calibration has run. The
-  sessions are asked together: the correlations between the halves of the sessions with 10 or
-  more main units in the area are averaged, weighted by their units, and then corrected to a
-  full template. (A new session's own test uses that session's value alone.) The unit table and the
+  analysis has a reliability below 0.8 in that area over the round's sessions together, where no
+  session has 10 or more main units in the area, or where the fit has more than twice the units
+  of the largest size at which the calibration has run. The sessions are asked together: the
+  correlations between the halves of the sessions with 10 or more main units in the area are
+  averaged, weighted by the units measured in both halves, and then corrected to a full
+  template. (A new session's own test uses that session's value alone.) The unit table and the
   outside checks of such a fit are still written; they describe the classes BIC chose and
   support no statement. A version whose reading could not be computed reads `error`, and the run
   ends with an error.
@@ -285,18 +299,21 @@ the sizes the calibration runs that truth at. A rate is empty while that cell ha
 | `feature_reliability_<session>.csv` | area and feature | the Spearman correlation between the feature measured on the odd and on the even stored spikes, that correlation corrected to a full template (`reliability`), and the share of broad units whose trough-to-peak moves by 0.1 ms or more between the halves |
 | `class_fits_<name>.csv` | analysis, fit, version and number of classes | units, units lacking a feature, parameters, log-likelihood, BIC, ICL, the smallest class, which number BIC chooses (`chosen`) and which ICL would (`chosen_by_icl`), and Hartigan's dip test of the version's trough-to-peak (`dip`, `dip_p`; a small p speaks against a single peak) |
 | `class_units_<name>.csv` | analysis, fit and main unit | its class, its probability of each class, its distance to each class in units of that class's spread, `uncertain` (probability of its class under 0.9) and `unmatched` (farther from every class than the threshold in the model file) |
-| `class_summary_<name>.csv` | analysis, fit and class | units, share with its 95% interval, range of trough-to-peak, medians of the features, rate and LvR, areas and sessions |
+| `class_summary_<name>.csv` | analysis, fit and class | units, share with its exact binomial 95% interval (the classes taken as given), range of trough-to-peak, the units marked uncertain (`uncertain_units`), medians of the features, rate and LvR, areas and sessions; for the side check, its boundaries in ms (`width_boundaries_ms`): the trough-to-peak at which the most probable class changes, between the centres of the narrowest and the broadest class |
 | `class_model_<name>.json` | | the scaling constants, and per analysis and fit the mixture of every eligible number of classes, the number chosen and the unmatched threshold of the main version, and the mixtures and chosen number of each other version (`other_versions`) |
-| `class_statements_<name>.csv` | analysis, fit and tested version | the numbers behind the readings (`p_one_two`, `two_valley`, `two_share`, `two_overlap`, `p_two_three`, and `many_...` for the claim of more than two), how many simulated data sets and subsets they rest on (`drawn_...`, `subsets`), the dip test on trough-to-peak, the two readings, the failed condition, what an extra class is called, the detection rates and the fragile marks |
+| `class_statements_<name>.csv` | analysis, fit and tested version | the numbers behind the readings (`gain_one_two` and `p_one_two` of the test, `fits_gain_one_two` between the fits that give the classes, `two_valley`, `two_share`, `two_overlap`, the same for two against three, and `many_...` for the claim of more than two), how many simulated data sets and subsets they rest on (`drawn_...`, `subsets`; empty where none was drawn), the dip test on trough-to-peak, the two readings, the failed condition, what an extra class is called, the detection rates and the fragile marks |
 | `class_versions_<name>.csv` | analysis, fit and version | the classes chosen, their shares, and the adjusted Rand index against the main version (1 for the same classes, about 0 for chance agreement) |
 | `class_agreement_<name>.csv` | fit and pair of analyses | the adjusted Rand index between the two analyses' classes |
-| `class_outside_<name>.csv` | analysis, fit, version and variable | the narrowest class against the broadest: units, medians, the AUC (the chance that a unit of the first has the higher value; 0.5 is no difference) with its interval, and for rate and LvR a test across the classes |
-| `class_outside_by_class_<name>.csv` | analysis, fit, version and class | medians of rate, LvR, SNR, amplitude, spike count, contamination and depth, the units with the Bombcell flag, the footprint, and the correlation of rate and of LvR with trough-to-peak inside the class |
+| `class_outside_<name>.csv` | analysis, fit, version and variable | the narrowest class against the broadest: units, medians, the AUC (the chance that a unit of the first has the higher value, a tie counting as half; 0.5 is no difference) with its interval, and for rate and LvR a test across the classes; in rows with fit `CA3 against PFC`, the broadest classes of the two fits |
+| `class_outside_by_class_<name>.csv` | analysis, fit, version and class | medians of rate, LvR, SNR, amplitude, spike count, contamination and depth, the units with the Bombcell flag, the footprint, and the correlation of rate and of LvR with trough-to-peak inside the class (`..._trend_rho`; `..._trend_p` is its p by the t approximation, which is rough for a class of a few units; a class with fewer than 3 measured units gets neither) |
 
 Figures: `class_map_<name>_<analysis>_<fit>.png` (the classes on trough-to-peak against each other
-feature, the trough-to-peak histogram by class, BIC and ICL, and each class's mean waveform),
-`waveform_pca_<name>.png` (the waveform vectors' first two components by area, session and class;
-no fit uses them) and `class_outside_<name>.png` (LvR against rate by class).
+feature; the trough-to-peak histogram by class with the 0.40 ms cut and, beside it, the boundary
+that trough-to-peak alone gives in the same fit; BIC and ICL; and each class's mean waveform),
+`waveform_pca_<name>.png` (the waveform vectors' first two components by area, by session, and by
+each unit's class in the two-feature fit of its own area, where the class numbers of two areas
+are not the same classes; no fit uses the components) and `class_outside_<name>.png` (LvR against
+rate by class).
 
 `checks.py` recounts these tables from the unit, feature and firing tables and the saved model,
 with its own code and its own copies of the rules' numbers:
@@ -308,12 +325,15 @@ with its own code and its own copies of the rules' numbers:
   the class shares and the agreement with the main version;
 - the summary and the side check's boundary;
 - the unmatched threshold, by fitting its ten folds again;
-- each statement: its readings from its numbers, the valley ratios and the names of extra classes
-  from the saved mixtures, that the tests drew 999 data sets and the stability 200 subsets, the
-  reason of a `no claim`, the fragile marks and the detection rates;
+- each statement: its readings from its numbers, the valley ratios, the gains between the saved
+  fits and the names of extra classes from the saved mixtures, that the tests drew 999 data sets
+  and the stability 200 subsets, the reason of a `no claim`, the fragile marks and the detection
+  rates;
 - the outside checks of all six versions (AUCs pair by pair, the tests, the Holm correction, the
   footprint from the stored templates);
-- the calibration: every cell's counts, false calls and interval under the adopted setting;
+- the calibration: every cell's counts, false calls and interval under the adopted setting (a
+  cell that is still running and has gained repeats since the summary was written is counted,
+  not recounted: nothing reads an unfinished cell);
 - a new session's test: the class counts, the p of the shares, the unmatched units and their p,
   the held-out gains, the new session's own number of classes and its Rand index (fitted again
   from the seed in the table), the verdict, and that the test rests on 999 data sets, 200 subsets,
@@ -327,7 +347,7 @@ It cannot recount what needs the simulations or the classifier run again: the p-
 stability numbers of the statements (it checks that they are there, lie on the grid of 999 data
 sets or 200 subsets, and give the readings), the p and the stability behind a new session's own
 readings (it checks that the first reading is one that the session's fits and p allow), and the
-classifier's accuracy and p. The observed gains of the tests are not recounted either. An
+classifier's accuracy and p. The tests' own gains are not recounted either. An
 interval from resampling (of an AUC, of a held-out gain) and a p from shuffles are compared with
 the check's own resamples, within the range in which two such estimates differ: an interval of a
 level between about 89% and 98.5% passes as 95% for an AUC, between about 92% and 98% for a gain.
@@ -344,6 +364,18 @@ chain table come from the recording files and are not recounted.
   broadest in PFC and in CA3, and LvR is lower in the narrowest class in CA3. `met` needs a
   one-sided p of 0.05 or less after the Holm correction over the three, read in the main version.
   LvR in PFC has no stated direction.
+- The one-sided p of a stated direction is a Mann–Whitney test of the narrowest class against the
+  broadest, whatever the number of classes. In a fit with three or more classes the classes
+  between them are left out of it; `test` and `p` are then the Kruskal–Wallis test across all
+  the classes.
+- The Mann–Whitney p is SciPy's default: exact when a class has 8 or fewer units and no value is
+  tied, otherwise the normal approximation with the corrections for ties and continuity. The
+  tests and the AUC are made on ranks, so they are the same for the rate and for its log10; the
+  medians are in Hz. Each end of an AUC's interval comes from 2,000 resamples in which the units
+  of each of the two classes are drawn again, with replacement, at the class's own size.
+- The broadest class of CA3 against the broadest class of PFC (rows with fit `CA3 against PFC`:
+  units, medians, the AUC and its interval, no test) is written only for a version in which both
+  fits have two classes or more; a fit with one class has no broad class.
 - A feature that formed an analysis's classes is not tested in that analysis. The other reliable
   features get an AUC only.
 - The footprint decay length is the distance along the feature channel's column of sites at which

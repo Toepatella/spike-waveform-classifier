@@ -138,6 +138,20 @@ def test_pooled_reliability():
     assert without_row == "first"
 
 
+def test_a_session_without_a_correlation_has_no_weight():
+    """A session in which fewer than two units have the feature in both halves has a row without
+    a correlation: the other sessions' value stands, and with no other session there is none."""
+    for units in [0, 1]:
+        unmeasured = reliability_table("second", {"peak_decay_ms": 0.7}, units=units)
+        unmeasured["halves_correlation"] = np.nan
+        unmeasured["reliability"] = np.nan
+        tables = pd.concat([reliability_table("first", {"peak_decay_ms": 0.9}, units=60), unmeasured])
+        together, without_row = class_statements.pooled_reliability(tables, ["first", "second"], "PFC", "peak_decay_ms")
+        assert together == pytest.approx(0.9) and without_row is None
+        alone, without_row = class_statements.pooled_reliability(tables, ["second"], "PFC", "peak_decay_ms")
+        assert np.isnan(alone) and without_row is None
+
+
 def test_no_claim_reason():
     """An analysis makes a claim in an area only if each of its features is reliable there over
     the gated sessions together and the fit is no more than twice the largest calibrated size."""
@@ -240,6 +254,8 @@ def test_every_column_of_a_statement_is_written():
     row.update({"fragile_reading_1": False, "fragile_reading_2": False})
     assert set(row) == set(class_statements.STATEMENT_COLUMNS)
     assert row["subsets"] == 10
+    # two groups this far apart: the test's own fits are the fits that give the classes
+    assert row["fits_gain_one_two"] == pytest.approx(row["gain_one_two"], abs=0.01)
     version_row = class_statements.version_rows("two_feature", "PFC", fitted)[0]
     assert list(version_row) == class_statements.VERSION_COLUMNS
 

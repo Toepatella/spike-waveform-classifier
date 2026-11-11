@@ -508,10 +508,12 @@ def draw_class_ellipse(ax, numbers, k, first, second, scaling, names, colour):
     ))
 
 
-def plot_map(name, analysis, fit, main, assigned, fit_rows, scaling, vectors, times_ms):
+def plot_map(name, analysis, fit, main, assigned, fit_rows, scaling, vectors, times_ms, boundaries):
     """One figure per analysis and fit: trough-to-peak against each other feature with the classes
-    and their 2 SD ellipses; the trough-to-peak histogram by class with the 0.40 ms cut; BIC and
-    ICL against the number of classes; and each class's mean waveform over its units' traces."""
+    and their 2 SD ellipses; the trough-to-peak histogram by class with the 0.40 ms cut and,
+    beside it, the boundaries that the width side check fitted in the same fit (`boundaries`, in
+    ms; none if it chose one class); BIC and ICL against the number of classes; and each class's
+    mean waveform over its units' traces."""
     names = ANALYSES[analysis]
     units = main["units"]
     numbers = main["fits"][main["chosen"]]
@@ -532,7 +534,10 @@ def plot_map(name, analysis, fit, main, assigned, fit_rows, scaling, vectors, ti
             ax.scatter(logs[names[0]][chosen], logs[names[other]][chosen], s=14, color=colour, label=f"class {label}")
             draw_class_ellipse(ax, numbers, label - 1, 0, other, scaling, names, colour)
         ax.set_xlabel(f"log10 {names[0]}")
-        ax.set_ylabel(f"log10 size of {names[other]}")
+        if names[other] in NEGATIVE_FEATURES:
+            ax.set_ylabel(f"log10 size of {names[other]}")  # a downward slope: the log is taken of its size
+        else:
+            ax.set_ylabel(f"log10 {names[other]}")
         if other == 1:
             ax.legend(fontsize=7)
     bottom = axes[scatter_rows]
@@ -546,7 +551,13 @@ def plot_map(name, analysis, fit, main, assigned, fit_rows, scaling, vectors, ti
         colours.append(CLASS_COLOURS[label - 1])
     bottom[0].hist(stacked, bins=bins, stacked=True, color=colours)
     bottom[0].axvline(NARROW_TTP_MS, color="gray", linestyle="--")
-    bottom[0].set_xlabel("trough-to-peak (ms); dashed: the 0.40 ms cut")
+    label = "trough-to-peak (ms); dashed: the 0.40 ms cut"
+    if len(boundaries) > 0:
+        for boundary in boundaries:
+            bottom[0].axvline(boundary, color="black", linestyle=":")
+        fitted_at = " and ".join(f"{boundary:.3f}" for boundary in boundaries)
+        label = label + f";\ndotted: fitted on trough-to-peak alone ({fitted_at} ms)"
+    bottom[0].set_xlabel(label)
     bottom[0].set_ylabel("units")
     main_rows = [row for row in fit_rows if row["version"] == MAIN and row["status"] == "fitted"]
     counts = [row["classes"] for row in main_rows]
@@ -564,7 +575,7 @@ def plot_map(name, analysis, fit, main, assigned, fit_rows, scaling, vectors, ti
     bottom[2].set_xlabel("time from the trough (ms)")
     bottom[2].set_ylabel("scaled trace")
     fig.suptitle(
-        f"{analysis}, {fit}: {len(units)} main units, {main['chosen']} classes by BIC "
+        f"{analysis}, {fit}: {len(units)} main units, number of classes by BIC: {main['chosen']} "
         f"(eligible: {main['counts']})"
     )
     fig.tight_layout()
@@ -574,7 +585,8 @@ def plot_map(name, analysis, fit, main, assigned, fit_rows, scaling, vectors, ti
 
 def plot_waveform_pca(name, units, vectors, class_labels):
     """The first two principal components of the main units' waveform vectors, coloured by area,
-    by session and by class (the two-feature analysis's class in the unit's own area). A unit
+    by session and by class. `class_labels` names each unit's area and its class in the
+    two-feature fit of that area: the class numbers of two areas are not the same classes. A unit
     without a vector (its trough was not found) is left out. A picture only: no fit uses these
     components."""
     stored = ~np.isnan(vectors).any(axis=1)
@@ -583,10 +595,13 @@ def plot_waveform_pca(name, units, vectors, class_labels):
     class_labels = class_labels[stored]
     # the full decomposition: scikit-learn's default switches to a randomized one above 500 units
     components = PCA(n_components=2, svd_solver="full").fit_transform(vectors - vectors.mean(axis=0))
-    groupings = [("area", units.area.to_numpy()), ("session", units.session.to_numpy()), ("class", class_labels)]
+    groupings = [
+        ("area", units.area.to_numpy()), ("session", units.session.to_numpy()),
+        ("class in the two-feature fit of the unit's own area", class_labels),
+    ]
     fig, axes = plt.subplots(1, 3, figsize=(16, 5))
     for ax, (title, groups) in zip(axes, groupings):
-        for group in pd.unique(groups):
+        for group in sorted(pd.unique(groups)):
             chosen = groups == group
             ax.scatter(components[chosen, 0], components[chosen, 1], s=12, label=f"{group} ({int(chosen.sum())})")
         ax.set_title(f"by {title}")
@@ -641,6 +656,8 @@ def main(sessions):
     fit_rows = []
     unit_tables = []
     summary_rows = []
+    maps = []  # what each class map shows, drawn once the side check's boundaries are known
+    side_check_boundaries = {}  # fit -> the boundaries (ms) of the width side check
     model = {"reference_session": REFERENCE_SESSION, "sessions": sessions, "scaling": scaling, "fits": {}}
     for analysis in ANALYSES:
         model["fits"][analysis] = {}
@@ -662,13 +679,17 @@ def main(sessions):
             summary = class_summary(analysis, fit, units, assigned)
             if analysis == "width":
                 boundaries = width_boundaries(numbers, scaling)
+                side_check_boundaries[fit] = boundaries
                 for row in summary:
                     row["width_boundaries_ms"] = "; ".join(f"{value:.3f}" for value in boundaries)
             summary_rows = summary_rows + summary
             model["fits"][analysis][fit] = saved_fit(analysis, fitted, unmatched)
             if analysis in STATEMENT_ANALYSES:
-                vectors, times_ms = load_vectors(sessions, units)
-                plot_map(name, analysis, fit, main_fit, assigned, rows, scaling, vectors, times_ms)
+                maps.append((analysis, fit, main_fit, assigned, rows))
+    for analysis, fit, main_fit, assigned, rows in maps:
+        vectors, times_ms = load_vectors(sessions, main_fit["units"])
+        boundaries = side_check_boundaries.get(fit, [])  # the fitted boundary beside the 0.40 ms cut (rule 15)
+        plot_map(name, analysis, fit, main_fit, assigned, rows, scaling, vectors, times_ms, boundaries)
     fits_table = pd.DataFrame(fit_rows)
     fits_table.to_csv(OUTPUT_DIR / f"class_fits_{name}.csv", index=False)
     if len(unit_tables) == 0:
@@ -682,7 +703,13 @@ def main(sessions):
     vectors, times_ms = load_vectors(sessions, main_units)
     own_area = unit_table[(unit_table.analysis == "two_feature") & (unit_table.fit == unit_table.area)]
     keyed = main_units.merge(own_area[["session", "probe", "unit_id", "class"]], on=["session", "probe", "unit_id"], how="left")
-    plot_waveform_pca(name, main_units, vectors, keyed["class"].fillna(0).astype(int).to_numpy())
+    class_labels = []
+    for area, class_number in zip(keyed.area, keyed["class"]):
+        if pd.isna(class_number):
+            class_labels.append(f"{area}, not fitted")
+        else:
+            class_labels.append(f"{area} class {int(class_number)}")
+    plot_waveform_pca(name, main_units, vectors, np.array(class_labels))
     print_fits(fits_table)
 
 

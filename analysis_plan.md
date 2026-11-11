@@ -21,8 +21,9 @@ Decided on 2026-11-06:
 - `repolarization_ms` stays in the feature table but is not in the clustering feature set: with a
   split-half reliability of 0.40, it mostly measures noise on 500-spike templates.
 
-Decided on 2026-11-10: the feature sets Objective 1 uses are those of its rule 2 below, and each
-session's features pass the reliability gate of its rule 13 before any fit.
+Decided on 2026-11-10: the feature sets Objective 1 uses are those of its rule 2 below, and the
+features' reliability is measured on each session before any fit; rule 13 says what a round
+does with it.
 
 ## Objective 1: classes
 
@@ -39,7 +40,8 @@ Terms:
   large as the observed one) / (1 + the data sets drawn). A test rejects when p is at or below
   the level. The test's fits are its own, so that the units and the simulated data sets are
   treated alike: its gain can differ from the difference between the 20-start fits that give the
-  classes, and it is reported beside them.
+  classes, and it is reported beside them (`gain_...` and `fits_gain_...` in the statements
+  table).
 - *Valley ratio* of two classes: the density of those two classes alone (weights rescaled to sum
   to 1) is followed along the ridgeline between their centres (Ray & Lindsay 2005) at 201 evenly
   spaced points, the two centres included. A peak is a point higher than the point before it and
@@ -96,6 +98,17 @@ Rules:
    ms, narrowest first. A fit that stops at the 1,000 iterations without having converged is
    marked in the table of fits; a round that holds one is not frozen until a dated note here
    says what is done with it.
+   *Noted on 2026-11-10, from the review of the first round; nothing was changed.* The best of
+   20 starts is not always the highest fit that other seeds reach, and a start can end on a slow
+   stretch below its maximum, where a step gains less than the tolerance. Of the 184 fits with
+   two or more classes in the first round, 32 are exceeded by 20-start fits from other seeds and
+   39 gain more than 0.01 when the iteration is continued; all of these have three or more
+   classes. No number of classes chosen by BIC or by ICL changes with the best fits found, in
+   any of the 59 fitted versions. The 5 starts inside a test by simulation can likewise end
+   below the 20-start fit: the test's gain is then the smaller one, and its p depends on the
+   seed (two of the five tests of two against three in the first round: DG main, 17.9 against
+   26.0, and CA3 strict, 14.3 against 20.7). The calibration of rule 11 measured the rules with
+   these properties.
 5. **Eligible numbers of classes.** K from 1 to 5, as long as the units number at least 3 times
    the free parameters of the mixture, (K − 1) + K·d + K·d(d + 1)/2 for d features. Two classes
    need 33 units with two features, 87 with four and 327 with nine; three classes need 51, 132 and
@@ -148,6 +161,8 @@ Rules:
       they are not eligible in the strict or SNR-only version, the main reading is not fragile.
     - *No claim*: both readings of a fit that rule 11 makes wait or rule 13 excludes, with the
       reason.
+    - Each reading is the first that applies, in the order written here. (Clarified on
+      2026-11-10, after the first round; it changed no reading.)
     - A candidate becomes "replicated in this animal" only through rule 14. The number of classes
       is looked at again every round, so a candidate alone is not reported as support for
       Hypothesis 1.
@@ -175,6 +190,8 @@ Rules:
     | 4 | 100, 217 | 450 | before the first fit |
     | 9 | 350, 500 | 900 | before the nine-feature analysis starts |
 
+    - The truths with two classes at other distances and with a third class are also run at
+      the gating sizes, 100 repeats each: rule 10's detection rates come from those cells.
     - A gating cell (one truth at one size) passes with 21 or fewer false calls of 300.
     - Only the gating cells must have finished before the first fit: they alone decide the
       setting. The other cells change no rule and may finish later. Until a cell has finished,
@@ -259,6 +276,17 @@ Rules:
       footprint is read in the prefrontal fit only: on the hippocampal probe the columns are
       103 µm apart. Expected: axon-like units concentrate in the narrowest class. It changes no
       unit's inclusion or class.
+    - *Clarified on 2026-11-10, after the review of the first round; no number and no mark
+      changed.* The one-sided p of a stated direction is that of a Mann–Whitney test of the
+      narrowest class against the broadest, whatever the number of classes; in a fit with three
+      or more classes the classes between them are left out of it, and the test across the
+      classes is Kruskal–Wallis. A Mann–Whitney p is exact when a class has 8 or fewer units and
+      no value is tied, and otherwise the normal approximation with the corrections for ties and
+      continuity. In the AUC a tied pair counts as half. The tests and the AUC are made on
+      ranks, so they are the same for the rate and for its log10; the medians are given in Hz.
+      The broadest classes of CA3 and of the prefrontal fit are compared only where both fits
+      have two classes or more. The correlation inside a class is given for classes of 3 or
+      more units, with its p by the t approximation.
 13. **Reliability gate**, measured on every session before its units are fitted (measurement
     only). Split-half reliability of each feature within each area's main units: the features are
     measured on the average of the odd-numbered and of the even-numbered stored spikes, and the
@@ -268,7 +296,9 @@ Rules:
     there), weighted by the units measured in both halves, and then corrected. If that is below
     0.8 for a feature of an analysis, the analysis makes no claim for that area in that round;
     nor does it where no session has 10 main units in the area. The test of a new session under
-    rule 14 is gated by that session's own values.
+    rule 14 is gated by that session's own values. A session in which fewer than two units have
+    the feature in both halves has no correlation and carries no weight in the average
+    (clarified on 2026-11-10, before a second session was opened; the case has not arisen).
     *Changed on 2026-11-10, before any class was fitted and before a second session was opened.*
     The gate first asked each session alone (with two or more main units). Simulations on made-up
     half-template values, with the first session's values taken as the truth, showed that a
@@ -344,7 +374,18 @@ Rules:
     - Sessions from one animal on one track replicate across units, not across animals.
 15. **Names.** Narrow-, intermediate- and broad-waveform classes, with the number of members that
     have an axon-like footprint. No cell-type names. The 0.40 ms cut of the narrow-share report
-    stays; the fitted boundary is printed beside it.
+    stays; the fitted boundary is printed beside it. (Clarified on 2026-11-10, after the review
+    of the first round: the fitted boundary is the one the side check finds on trough-to-peak
+    alone; it is in the class summary and is drawn beside the cut in every class map.)
+
+Frozen rounds (rule 14), each with the SHA-256 of its two files' text:
+
+- Round 2026-07-21 (one session), frozen on 2026-11-10 after an independent review of its
+  outputs:
+  - `models/class_model_2026-07-21.json`:
+    `36531b6e6972da4eff5f268e19621fdd49f3f684b281b12d06729f71899f8e67`
+  - `models/class_statements_2026-07-21.csv`:
+    `3744efc3e8435bf52adeb8f242bcd88151552482f73ab8d22771506fbacadd53`
 
 Three points differ from the project proposal's Objective 1:
 
@@ -470,9 +511,10 @@ slightly different values, so each test is repeated with it.
 Notes of 2026-11-10, made before any class was fitted:
 
 - "Peak decay and the other features": no feature-set stability step is run (Objective 1 declares
-  its feature sets in advance). The row's test is the reliability gate of Objective 1, rule 13, on
-  every session; a feature below 0.8 in an area leaves the analyses that use it without a claim
-  there.
+  its feature sets in advance). The row's test is the reliability gate of Objective 1, rule 13:
+  the reliability is measured on every session and asked of a round's sessions together; a
+  feature below 0.8 in an area leaves the analyses that use it without a claim there in that
+  round.
 - "Peak time": measured with the same odd and even halves, as the share of broad units
   (trough-to-peak of 0.40 ms or more on the full template), over the analysed areas together,
   whose trough-to-peak differs by 0.1 ms or more between the halves. First session: 7 of 152
