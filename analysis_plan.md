@@ -416,6 +416,25 @@ version's fit with the smaller of the numbers of classes chosen by BIC and by IC
 three or more. The strict and SNR-only statements of that fit use the main version's reading of
 the check.
 
+Notes of 2026-11-10 (evening), made when the check was built and before it was run on recorded
+units. They say how the steps below are carried out where their wording leaves a choice.
+(7) The refit of step 1 is the version "main without likely contaminated" of the round's fits:
+the same units, 20 starts. In every refit of steps 1 and 2 the number of classes is chosen as the
+fit under check was: the smaller of the numbers by BIC and by ICL. (8) In a refit, the class
+compared with the class under check is the one nearest in mean trough-to-peak among the refit's
+classes that are neither its narrowest nor its broadest; a refit with fewer than three classes
+breaks the class. (9) Step 2 leaves out as many units as there are likely contaminated units in
+the fit. If the fit holds fewer testable units that are not likely contaminated than that, no
+random refit can be made: a class that step 1 breaks then reads "unstable", with an empty break
+rate, because it is not shown to be contamination. (10) Step 5: the two units of a pair are of
+one session; the trough depth is the baseline of `features.py` minus the trace's lowest sample;
+a shifted trace is filled with its end value; a direction is also skipped if the donor's trace
+does not go below its baseline on the host's channel, or if the blend lacks a feature of the
+analysis; without any blend the slow members count as unresolved ("partly checked"). (11) Step 6
+uses the code of Objective 1's outside checks on the classes of the refit of step 1. (12) A
+fit's reading, for rule 10 of Objective 1, is "possibly contaminated" or "unstable" if one of
+its checked classes reads so.
+
 Fixed on 2026-11-05, before any clustering. A unit that has picked up another neuron's spikes
 averages to a blended waveform, which can sit between narrow and broad. The check asks whether an
 intermediate-width class could come from such units.

@@ -212,26 +212,52 @@ def test_statement_groups():
     model = model_of(table, masks, {2: (0.05, 0.9)})
     reliable = reliability_table(REFERENCE_SESSION, {"trough_to_peak_ms": 0.99, "peak_decay_ms": 0.9})
     groups, to_read, version_rows, agreement = class_statements.statement_groups(
-        sessions, table, masks, model, {2: (0.05, 0.9)}, calibrated([51, 100]), reliable
+        sessions, table, masks, model, {2: (0.05, 0.9)}, calibrated([51, 100]), reliable, {}
     )
     assert len(groups) == 1
     assert [row["version"] for row in groups[0]] == ["main", "strict check", "SNR-only check"]
     assert [row["units"] for row in groups[0]] == [75, 50, 75]
     assert list(to_read) == [("two_feature", "PFC", version) for version in ["main", "strict check", "SNR-only check"]]
-    assert to_read[("two_feature", "PFC", "main")][1:] == (0.05, 0.9)
+    assert to_read[("two_feature", "PFC", "main")][1:] == (0.05, 0.9, None)  # the check has not been run
     assert len(version_rows) == 12  # six versions of the two-feature analysis and of the side check
     assert len(agreement) == 1
+    # with the intermediate-class check run: the main version gets its classes and reading, the
+    # other versions the reading alone
+    checked = {("two_feature", "PFC"): (3, "unstable")}
+    groups, to_read, version_rows, agreement = class_statements.statement_groups(
+        sessions, table, masks, model, {2: (0.05, 0.9)}, calibrated([51, 100]), reliable, checked
+    )
+    assert to_read[("two_feature", "PFC", "main")][3] == (3, "unstable")
+    assert to_read[("two_feature", "PFC", "strict check")][3] == (None, "unstable")
     unreliable = reliability_table(REFERENCE_SESSION, {"trough_to_peak_ms": 0.99, "peak_decay_ms": 0.5})
     groups, to_read, version_rows, agreement = class_statements.statement_groups(
-        sessions, table, masks, model, {2: (0.05, 0.9)}, calibrated([51, 100]), unreliable
+        sessions, table, masks, model, {2: (0.05, 0.9)}, calibrated([51, 100]), unreliable, {}
     )
     assert to_read == {}
     assert {row["reading_1"] for row in groups[0]} == {"no claim"}
     assert groups[0][0]["failed_condition"] == f"reliability of peak_decay_ms is 0.50 in {REFERENCE_SESSION}"
     with pytest.raises(SystemExit):
         class_statements.statement_groups(
-            sessions, table, masks, model, {4: (0.05, 0.9)}, calibrated([51, 100]), reliable
+            sessions, table, masks, model, {4: (0.05, 0.9)}, calibrated([51, 100]), reliable, {}
         )
+
+
+def test_check_readings(tmp_path, monkeypatch):
+    """A fit's reading of the intermediate-class check is the blocking reading of any of its
+    checked classes; without the check's table there is none."""
+    monkeypatch.setattr(class_statements, "OUTPUT_DIR", tmp_path)
+    assert class_statements.check_readings("first") == {}
+    pd.DataFrame({
+        "analysis": ["two_feature", "two_feature", "two_feature", "four_feature"],
+        "fit": ["PFC", "PFC", "DG", "CA3"],
+        "class": [2, 3, 2, 2],
+        "classes": [4, 4, 3, 3],
+        "reading": ["passes", "unstable", "possibly contaminated", "partly checked"],
+    }).to_csv(tmp_path / "class_intermediate_first.csv", index=False)
+    assert class_statements.check_readings("first") == {
+        ("two_feature", "PFC"): (4, "unstable"), ("two_feature", "DG"): (3, "possibly contaminated"),
+        ("four_feature", "CA3"): (3, ""),
+    }
 
 
 def test_every_column_of_a_statement_is_written():
@@ -245,7 +271,7 @@ def test_every_column_of_a_statement_is_written():
     original = (class_statements.TEST_REPEATS, class_statements.SUBSETS)
     class_statements.TEST_REPEATS, class_statements.SUBSETS = 19, 10  # a quick reading: the entries are the same
     try:
-        row = class_statements.read_version(fitted["main"], 0.05, 1.0)
+        row = class_statements.read_version(fitted["main"], 0.05, 1.0, None)
     finally:
         class_statements.TEST_REPEATS, class_statements.SUBSETS = original
     no_cells = pd.DataFrame(columns=["dimensions", "truth", "units", "repeats_done", "repeats_planned"])

@@ -173,23 +173,53 @@ not run them. Each takes one session, or the first and the last of a run of sess
 1. `uv run reliability.py <session>`: how repeatable each feature is, per area.
 2. `uv run class_calibration.py all <features> <processes>`, then `uv run class_calibration.py summary`: the rules applied to simulated units.
 3. `uv run classes.py <sessions>`: the fits, each unit's class, the model file and the figures.
-4. `uv run class_statements.py <sessions>`: what each fit shows, as two readings.
-5. `uv run class_outside.py <sessions>`: how the classes differ in things that did not form them.
-6. `uv run replication.py <new session>`: a new session against the model frozen before it.
+4. `uv run intermediate_check.py <sessions>`: whether a class between the narrowest and the broadest could come from units that picked up another neuron's spikes. It has rows only where a fit has three or more classes by BIC and by ICL.
+5. `uv run class_statements.py <sessions>`: what each fit shows, as two readings.
+6. `uv run class_outside.py <sessions>`: how the classes differ in things that did not form them.
+7. `uv run replication.py <new session>`: a new session against the model frozen before it.
 
 Step 3 makes the fits that give the units their classes and saves them in the model file; steps
-4 and 5 read every version's classes from that file. The rule code behind a statement (step 4)
+4, 5 and 6 read every version's classes from that file. The rule code behind a statement (step 5)
 fits the model file's mixtures again from the same seeds, and a reading whose fits choose another
 number of classes than the model file fails. Each test by simulation also makes fits of its own,
-with 5 starts, of the units and of every simulated data set alike. Step 6 fits the new session
-alone. Steps 2, 4 and 6 run
-several processes at once and take hours. The fits are small, so each process uses one thread;
-the number of threads changes the time and not the numbers. If step 4 or 6 cannot replace a table
+with 5 starts, of the units and of every simulated data set alike. Step 7 fits the new session
+alone. Steps 2, 5 and 7 run
+several processes at once and can take hours. The fits are small, so each process uses one thread;
+the number of threads changes the time and not the numbers. If step 5 or 7 cannot replace a table
 (it is open in another program, say), the table is written beside it as `<name>.unsaved.csv` and
 the run ends with an error; `freeze.py` then refuses the round until that file is renamed or
-removed. It also refuses a round whose model file was written after its statements table: step 4
-is then run again. An interrupt of step 4 or 6 lets the readings that have started finish and writes no
-table.
+removed. It also refuses a round whose model file was written after its statements table: step 5
+is then run again. An interrupt of step 5 or 7 lets the readings that have started finish and
+writes no table.
+
+The intermediate-class check (step 4; its rule is in `analysis_plan.md` under "Intermediate-class
+check") is made on the fit that a claim of more than two classes would be about: the main fit
+with the smaller of the numbers of classes by BIC and by ICL, when that is three or more.
+`outputs/class_intermediate_<name>.csv` has one row for each class of that fit other than the
+narrowest and the broadest:
+
+- `broken`: whether the class is gone, has moved by 33 µs or more, or has changed its share by 10
+  points or more, in the fit without the likely contaminated units (`refit_...`, `moved_us`,
+  `share_change_points`, `rand_index`);
+- `break_rate`: the share of 200 fits that break it when as many randomly drawn testable units
+  that are not likely contaminated are left out instead (`random_refits`, `random_breaks`). A
+  unit is *testable* if it has enough spikes that it could be flagged as likely contaminated and
+  still pass the good-cell rule; the others are *slow*;
+- `enriched`: whether its testable members have a higher `rp_contamination` than the testable
+  members of the other classes (`enriched_p`, one-sided; needs 3 testable members);
+- `slow_members`, and, where the class is not broken and not enriched, the blends: nearby
+  narrowest-class and broadest-class units mixed 75 to 25 on the host's channel and classified
+  (`blends`, `blend_share`), and whether the slow members are too many to be such blends
+  (`too_many_p`, `too_many`);
+- rate and LvR between the classes of the fit without the likely contaminated units
+  (`refit_rate_...`, `refit_lvr_...`);
+- `reading`: `possibly contaminated` (broken while under 5% of the random fits break it, or
+  enriched), `unstable` (broken, and the random fits break it too), `passes`, or `partly checked`
+  (the slow members could be blends). No reading means that contamination is ruled out.
+
+A fit with a class that reads `possibly contaminated` or `unstable` cannot read `more than two
+classes (candidate)`; until the check has run on a fit, that reading carries `intermediate-class
+check pending`. `checks.py` recounts the table except the random fits and the blends themselves.
 
 ### Analyses, fits and versions
 
@@ -331,6 +361,9 @@ with its own code and its own copies of the rules' numbers:
   rates;
 - the outside checks of all six versions (AUCs pair by pair, the tests, the Holm correction, the
   footprint from the stored templates);
+- the intermediate-class check: which classes it must hold, each one's members, share and name,
+  the fit without the likely contaminated units, which units are testable, the enrichment test,
+  that blends were made where the rule calls for them, and each reading from its row;
 - the calibration: every cell's counts, false calls and interval under the adopted setting (a
   cell that is still running and has gained repeats since the summary was written is counted,
   not recounted: nothing reads an unfinished cell);
@@ -347,7 +380,8 @@ It cannot recount what needs the simulations or the classifier run again: the p-
 stability numbers of the statements (it checks that they are there, lie on the grid of 999 data
 sets or 200 subsets, and give the readings), the p and the stability behind a new session's own
 readings (it checks that the first reading is one that the session's fits and p allow), and the
-classifier's accuracy and p. The tests' own gains are not recounted either. An
+classifier's accuracy and p. The tests' own gains are not recounted either, nor are the random
+fits and the blends of the intermediate-class check. An
 interval from resampling (of an AUC, of a held-out gain) and a p from shuffles are compared with
 the check's own resamples, within the range in which two such estimates differ: an interval of a
 level between about 89% and 98.5% passes as 95% for an AUC, between about 92% and 98% for a gain.

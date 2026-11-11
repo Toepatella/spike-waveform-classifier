@@ -70,6 +70,17 @@ MAX_MISSING_SHARE = 0.05  # an analysis stops in a fit where more of the main un
 UNMATCHED_SHARE = 0.95
 RELIABLE_FROM = 0.8
 QUARTER = 0.25  # an intermediate-width class lies at least this share of the gap from both ends
+# The intermediate-class check's numbers as analysis_plan.md states them
+MAIN_CONTAMINATION_CUT = 0.5  # the good-cell rule's cut on rp_contamination
+REFIT_VERSION = "main without likely contaminated"  # step 1's refit
+RANDOM_REFITS = 200
+MOVED_MS = 0.033
+SHARE_CHANGED = 0.10
+FEW_RANDOM_BREAKS = 0.05
+MIN_TESTABLE_MEMBERS = 3
+ENRICHED_BELOW = 0.05
+TOO_MANY_BELOW = 0.05
+BLOCKING_CHECK_READINGS = ["possibly contaminated", "unstable"]  # they stop a third class being claimed
 RELIABLE_FEATURES = ANALYSIS_FEATURES["nine_feature"] + ["pre_peak_ratio", "pre_peak_width_ms"]
 BROADEST_PAIR = ("CA3", "PFC")
 FOOTPRINT_FITS = ["PFC"]
@@ -1557,6 +1568,27 @@ def statement_number_problems(row, model_entry, points, width):
     return problems
 
 
+def intermediate_readings(round_name):
+    """What the intermediate-class check's table says of each fit: {(analysis, fit): reading},
+    where a fit reads "possibly contaminated" or "unstable" if one of its checked classes does
+    (the first of the two that occurs) and "" otherwise. Empty without the table: a fit with a
+    third class to check then reads "pending"."""
+    path = OUTPUT_DIR / f"class_intermediate_{round_name}.csv"
+    readings = {}
+    if not path.exists():
+        return readings
+    table = pd.read_csv(path)
+    for row in table.to_dict("records"):
+        key = (row["analysis"], row["fit"])
+        if key not in readings:
+            readings[key] = ""
+    for blocking in reversed(BLOCKING_CHECK_READINGS):  # so that the first listed is written last and stands
+        for row in table.to_dict("records"):
+            if row["reading"] == blocking:
+                readings[(row["analysis"], row["fit"])] = blocking
+    return readings
+
+
 def check_class_statements(sessions):
     """The statements, re-derived. The table holds the three tested versions of every analysis
     with statements in every area whose main version was fitted, and no other row. A fit that the
@@ -1566,7 +1598,8 @@ def check_class_statements(sessions):
     numbers of classes by BIC and by ICL and dip test are those of the fits table; its tests drew
     999 data sets and its stability 200 subsets; the numbers that rule 7 computes are there and
     no others; its valley ratios and the names of its extra classes follow from its saved
-    mixtures; its readings follow from its numbers by rule 10 under the adopted setting; and each
+    mixtures; its readings follow from its numbers by rule 10 under the adopted setting, with the
+    intermediate-class check's reading of its fit if that check's table exists; and each
     detection rate that is written is the calibration's at the nearest planned size (a rate left
     empty was pending when the statements were written; likewise a wait for a larger calibrated
     size is accepted if the calibration has reached that size since). The fragile marks follow from the three
@@ -1592,6 +1625,7 @@ def check_class_statements(sessions):
     units, features, firing, masks = load_round(sessions)
     areas = analysed_areas(sessions)
     expected = expected_fits(fits, areas, STATEMENT_ANALYSES)
+    checked = intermediate_readings(round_name)
     problems = []
     pending = 0
     waited = 0
@@ -1663,7 +1697,8 @@ def check_class_statements(sessions):
             width = features.trough_to_peak_ms[keys].to_numpy(dtype=float)
             for text in statement_number_problems(row, entry, points, width):
                 problems.append(f"{label}: {text}")
-            reading_1, reading_2, failed = expected_readings(row, row.level, row.valley_limit, "pending")
+            check_reading = checked.get((analysis, fit), "pending")
+            reading_1, reading_2, failed = expected_readings(row, row.level, row.valley_limit, check_reading)
             if [row.reading_1, row.reading_2, row.failed_condition] != [reading_1, reading_2, failed]:
                 problems.append(f"{label}: readings")
         main = group.iloc[0]
@@ -2209,6 +2244,218 @@ def check_class_versions(sessions):
     if len(agreement) != expected_pairs:
         problems.append(f"{len(agreement)} agreement rows, expected {expected_pairs}")
     return problems_result(name, problems, f"{expected_rows} versions and {expected_pairs} pairs of analyses recounted")
+
+
+def testable_recount(num_spikes, total_samples, fs):
+    """Whether a unit with this many spikes could be flagged as likely contaminated while still
+    passing the main cut (analysis_plan.md, "Intermediate-class check"): with the largest whole
+    number of refractory pairs that keeps rp_contamination below 0.5, the lower bound is above
+    0.20. The lower bound is the checks' own (garwood_lower_mean)."""
+    pairs = 0
+    while contamination_from_pairs(pairs + 1, num_spikes, total_samples, fs) < MAIN_CONTAMINATION_CUT:
+        pairs += 1
+    lower = contamination_from_pairs(garwood_lower_mean(pairs), num_spikes, total_samples, fs)
+    return bool(lower > LIKELY_CONTAMINATED_CUT)
+
+
+def claimed_recount(rows):
+    """The number of classes that a claim of more than two classes would be about in one fitted
+    version: the smaller of the numbers by BIC and by ICL among its rows of the fits table."""
+    return min(lowest_classes(rows, "bic"), lowest_classes(rows, "icl"))
+
+
+def means_and_shares_recount(width, labels):
+    """Each class's mean trough-to-peak and its share of the units, in class order; labels count
+    from 1."""
+    means = []
+    shares = []
+    for k in range(1, int(labels.max()) + 1):
+        means.append(float(width[labels == k].mean()))
+        shares.append(float((labels == k).mean()))
+    return means, shares
+
+
+def break_recount(mean_ms, share, refit_means, refit_shares):
+    """Whether a refit breaks a class, with the shift of its mean trough-to-peak (ms) and the
+    change of its share: broken if the refit has fewer than three classes, or if its class
+    nearest in mean trough-to-peak among those between its narrowest and broadest has moved by
+    0.033 ms or more or changed its share by 10 points or more."""
+    if len(refit_means) < 3:
+        return True, np.nan, np.nan
+    nearest = 1
+    for k in range(2, len(refit_means) - 1):
+        if abs(refit_means[k] - mean_ms) < abs(refit_means[nearest] - mean_ms):
+            nearest = k
+    moved = refit_means[nearest] - mean_ms
+    changed = refit_shares[nearest] - share
+    return bool(abs(moved) >= MOVED_MS or abs(changed) >= SHARE_CHANGED), moved, changed
+
+
+def intermediate_reading(row):
+    """The reading that the intermediate-class check's rule gives for the numbers of one row of
+    its table (a dict)."""
+    broken = mark(row["broken"]) is True
+    enriched = mark(row["enriched"]) is True
+    if (broken and row["break_rate"] < FEW_RANDOM_BREAKS) or enriched:  # an empty break rate is not under the limit
+        return "possibly contaminated"
+    if broken:
+        return "unstable"
+    if row["slow_members"] == 0 or mark(row["too_many"]) is True:
+        return "passes"
+    return "partly checked"
+
+
+def check_class_intermediate(sessions, analyzers_by_session):
+    """The intermediate-class check's table, recounted from the unit, feature and firing tables,
+    the fits table and the saved mixtures. The table holds one row for every class other than
+    the narrowest and the broadest of each area's main fit of an analysis with statements whose
+    smaller number of classes by BIC and by ICL is three or more, and no other row. For each
+    row: the class's members, mean trough-to-peak, share and name; the likely contaminated units
+    and members; step 1 from the saved version without the likely contaminated units (its units
+    and classes, whether it breaks the class, the shift, the change of share, the Rand index);
+    that the random refits number 200, or every possible set, or none, and that the break rate
+    is their breaks over their number; the testable and slow members and the enrichment test;
+    that blends were made exactly where step 5 calls for them, with the p of the slow members
+    from the written share; rate and LvR between the refit's classes; and the reading from the
+    row's own numbers. Not recounted: the random refits and the blends themselves. Which units
+    are testable needs each recording's length; without the recordings (`analyzers_by_session`
+    is None) the numbers that rest on it are left alone. Skipped if there is no table."""
+    name = "intermediate-class check"
+    round_name = dataset_name(sessions)
+    path = OUTPUT_DIR / f"class_intermediate_{round_name}.csv"
+    if not path.exists():
+        print(f"SKIP  {name}: no table for {round_name}")
+        return True
+    written_table = pd.read_csv(path)
+    fits = pd.read_csv(OUTPUT_DIR / f"class_fits_{round_name}.csv")
+    with open(OUTPUT_DIR / f"class_model_{round_name}.json", encoding="utf-8") as f:
+        model = json.load(f)
+    units, features, firing, masks = load_round(sessions)
+    problems = []
+    rows_expected = 0
+    for analysis in STATEMENT_ANALYSES:
+        for fit in analysed_areas(sessions):
+            label = f"{analysis} {fit}"
+            written = written_table[(written_table.analysis == analysis) & (written_table.fit == fit)]
+            main_rows = fitted_rows(fits, analysis, fit, "main")
+            if len(main_rows) == 0 or claimed_recount(main_rows) < 3:
+                if len(written) > 0:
+                    problems.append(f"{label}: rows of a fit that has no class to check")
+                continue
+            claimed = claimed_recount(main_rows)
+            rows_expected += claimed - 2
+            if list(written["class"]) != list(range(2, claimed)):
+                problems.append(f"{label}: not one row for each class between the narrowest and the broadest")
+                continue
+            names = ANALYSIS_FEATURES[analysis]
+            keys = version_keys(units, features, masks, analysis, fit, "main")
+            points = scaled_points(features.loc[keys], names, model["scaling"])
+            width = features.trough_to_peak_ms[keys].to_numpy(dtype=float)
+            entry = saved_version(model, analysis, fit, "main")
+            labels = mixture_probabilities(points, entry["numbers"][str(claimed)])[0].argmax(axis=1) + 1
+            means, shares = means_and_shares_recount(width, labels)
+            called = extra_class_names(width, labels).split("; ")
+            likely = (units.rp_contamination_lower[keys] > LIKELY_CONTAMINATED_CUT).to_numpy()
+            contamination = units.rp_contamination[keys].to_numpy(dtype=float)
+            # step 1: the saved version without the likely contaminated units
+            refit_rows = fitted_rows(fits, analysis, fit, REFIT_VERSION)
+            refit_claimed = claimed_recount(refit_rows)
+            refit_keys = version_keys(units, features, masks, analysis, fit, REFIT_VERSION)
+            refit_points = scaled_points(features.loc[refit_keys], names, model["scaling"])
+            refit_entry = saved_version(model, analysis, fit, REFIT_VERSION)
+            refit_labels = mixture_probabilities(refit_points, refit_entry["numbers"][str(refit_claimed)])[0].argmax(axis=1) + 1
+            refit_width = features.trough_to_peak_ms[refit_keys].to_numpy(dtype=float)
+            refit_means, refit_shares = means_and_shares_recount(refit_width, refit_labels)
+            main_class = dict(zip(keys, labels))
+            rand_index = adjusted_rand_score([main_class[key] for key in refit_keys], refit_labels)
+            firing_expected = {}
+            for variable in ["rate_hz", "lvr"]:
+                firing_expected[variable] = (np.nan, np.nan)
+                if refit_claimed >= 2:
+                    values = values_of(variable, refit_keys, [firing, features])
+                    first, second = narrowest_and_broadest(values, refit_labels)
+                    if refit_claimed == 2:
+                        p = stats.mannwhitneyu(first, second, alternative="two-sided").pvalue
+                    else:
+                        groups = []
+                        for k in range(1, refit_claimed + 1):
+                            groups.append(values[(refit_labels == k) & ~np.isnan(values)])
+                        p = stats.kruskal(*groups).pvalue
+                    firing_expected[variable] = (p, pair_share(first, second))
+            testable = None
+            if analyzers_by_session is not None:
+                testable = []
+                for key in keys:
+                    unit = units.loc[key]
+                    analyzer = analyzers_by_session[unit.session][unit.probe]
+                    testable.append(testable_recount(unit.num_spikes, analyzer.get_total_samples(), analyzer.sampling_frequency))
+                testable = np.array(testable)
+            for row in written.to_dict("records"):
+                k = int(row["class"])
+                members = labels == k
+                broken, moved, changed = break_recount(means[k - 1], shares[k - 1], refit_means, refit_shares)
+                expected = {
+                    "classes": claimed, "units": len(keys), "members": int(members.sum()),
+                    "mean_trough_to_peak_ms": means[k - 1], "share": shares[k - 1],
+                    "likely_contaminated_units": int(likely.sum()),
+                    "likely_contaminated_members": int((members & likely).sum()),
+                    "refit_units": len(refit_keys), "refit_classes": refit_claimed,
+                    "moved_us": 1000 * moved, "share_change_points": 100 * changed, "rand_index": rand_index,
+                    "refit_rate_p": firing_expected["rate_hz"][0], "refit_rate_auc": firing_expected["rate_hz"][1],
+                    "refit_lvr_p": firing_expected["lvr"][0], "refit_lvr_auc": firing_expected["lvr"][1],
+                }
+                if testable is not None:
+                    inside = contamination[members & testable]
+                    outside = contamination[~members & testable]
+                    enriched_p = np.nan
+                    if len(inside) >= MIN_TESTABLE_MEMBERS and len(outside) > 0:
+                        enriched_p = stats.mannwhitneyu(inside, outside, alternative="greater").pvalue
+                    median_inside = np.nan
+                    if len(inside) > 0:
+                        median_inside = float(np.median(inside))
+                    expected.update({
+                        "testable_members": int((members & testable).sum()),
+                        "slow_members": int((members & ~testable).sum()),
+                        "slow_share": float((members & ~testable).sum() / members.sum()),
+                        "slow_units": int((~testable).sum()), "enriched_p": enriched_p,
+                        "median_contamination_testable": median_inside,
+                    })
+                    if mark(row["enriched"]) != bool(enriched_p < ENRICHED_BELOW):
+                        problems.append(f"{label} class {k}: enriched")
+                    pool = int((testable & ~likely).sum())
+                    left_out = int(likely.sum())
+                    refits = 0
+                    if left_out <= pool:
+                        refits = min(RANDOM_REFITS, special.comb(pool, left_out, exact=True))
+                    if row["random_refits"] != refits:
+                        problems.append(f"{label} class {k}: the number of random refits")
+                for column, value in expected.items():
+                    if not same_number(row[column], value, 1e-6):
+                        problems.append(f"{label} class {k}: {column}")
+                if mark(row["broken"]) != broken:
+                    problems.append(f"{label} class {k}: broken")
+                if row["called"] != called[k - 2].split(": ")[1]:
+                    problems.append(f"{label} class {k}: what the class is called")
+                rate = np.nan
+                if row["random_refits"] > 0:
+                    rate = row["random_breaks"] / row["random_refits"]
+                if not 0 <= row["random_breaks"] <= row["random_refits"] or not same_number(row["break_rate"], rate, 1e-9):
+                    problems.append(f"{label} class {k}: the break rate")
+                blends_called_for = not broken and mark(row["enriched"]) is False and row["slow_members"] > 0
+                if blends_called_for != (not pd.isna(row["blends"])):
+                    problems.append(f"{label} class {k}: blends where step 5 does not call for them, or none where it does")
+                too_many_p = np.nan
+                if not pd.isna(row["blend_share"]):
+                    too_many_p = stats.binom.sf(row["slow_members"] - 1, row["slow_units"], row["blend_share"])
+                    if not on_grid(row["blend_share"], int(row["blends"])):
+                        problems.append(f"{label} class {k}: the blends' share is not a count over the blends")
+                if not same_number(row["too_many_p"], too_many_p, 1e-9) or mark(row["too_many"]) != bool(too_many_p < TOO_MANY_BELOW):
+                    problems.append(f"{label} class {k}: whether the slow members are too many to be blends")
+                if row["reading"] != intermediate_reading(row):
+                    problems.append(f"{label} class {k}: reading")
+    if len(written_table) != rows_expected:
+        problems.append("the table does not hold exactly the classes to check")
+    return problems_result(name, problems, f"{rows_expected} classes of the round's claimed fits recounted")
 
 
 def earlier_sessions_of(session):
@@ -2860,6 +3107,7 @@ def main(sessions):
     results.append(check_class_statements(sessions))
     results.append(check_class_versions(sessions))
     results.append(check_class_outside(sessions, analyzers_by_session))
+    results.append(check_class_intermediate(sessions, analyzers_by_session))
     for session in sessions:
         results.append(check_replication(session, session != sessions[0]))  # a later session of a round was tested
     results.append(check_calibration())

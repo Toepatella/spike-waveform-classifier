@@ -15,7 +15,7 @@ from sklearn.metrics import adjusted_rand_score
 
 import classes
 from class_calibration import adopted_settings, largest_calibrated_size, planned_sizes
-from class_rules import decide, statement
+from class_rules import BLOCKING_CHECK_READINGS, decide, statement
 from load_data import OUTPUT_DIR
 from mixture import dip_test, hard_labels
 from report import versions
@@ -144,40 +144,69 @@ def detection_rates(adopted, dimensions, units):
     return rates
 
 
-def extra_class_names(width_ms, labels):
-    """What each class other than the narrowest and the broadest is called, from the classes' mean
+def extra_class_name(means, k):
+    """What class k (counted from 0 in width order) is called, from the classes' mean
     trough-to-peak (ms): "intermediate-width" if it lies at least a quarter of the gap from both
-    ends, otherwise an additional narrow-side or broad-side class. Labels count from 0 in width
-    order. Returns text such as "class 2: intermediate-width"; "" with fewer than three classes."""
+    the narrowest and the broadest class, otherwise an additional narrow-side or broad-side
+    class."""
+    gap = means[-1] - means[0]
+    from_narrow = means[k] - means[0]
+    from_broad = means[-1] - means[k]
+    if from_narrow >= QUARTER * gap and from_broad >= QUARTER * gap:
+        return "intermediate-width"
+    if from_narrow < from_broad:
+        return "additional narrow-side class"
+    return "additional broad-side class"
+
+
+def extra_class_names(width_ms, labels):
+    """What each class other than the narrowest and the broadest is called (extra_class_name).
+    Labels count from 0 in width order. Returns text such as "class 2: intermediate-width"; ""
+    with fewer than three classes."""
     count = int(labels.max()) + 1
     if count < 3:
         return ""
     means = []
     for k in range(count):
         means.append(float(np.mean(width_ms[labels == k])))
-    gap = means[-1] - means[0]
     names = []
     for k in range(1, count - 1):
-        from_narrow = means[k] - means[0]
-        from_broad = means[-1] - means[k]
-        if from_narrow >= QUARTER * gap and from_broad >= QUARTER * gap:
-            name = "intermediate-width"
-        elif from_narrow < from_broad:
-            name = "additional narrow-side class"
-        else:
-            name = "additional broad-side class"
-        names.append(f"class {k + 1}: {name}")
+        names.append(f"class {k + 1}: {extra_class_name(means, k)}")
     return "; ".join(names)
 
 
-def read_version(fitted_version, level, valley_limit):
+def check_readings(name):
+    """What the intermediate-class check says of each fit it was run on, from its table:
+    {(analysis, fit): (the number of classes it checked, its reading)}. A fit's reading is
+    "possibly contaminated" or "unstable" if one of its checked classes reads so (the first of
+    the two that occurs), and "" otherwise. Empty if the check has not been run on the round."""
+    path = OUTPUT_DIR / f"class_intermediate_{name}.csv"
+    readings = {}
+    if not path.exists():
+        return readings
+    checked = pd.read_csv(path)
+    for (analysis, fit), rows in checked.groupby(["analysis", "fit"]):
+        reading = ""
+        for blocking in BLOCKING_CHECK_READINGS:
+            if reading == "" and (rows.reading == blocking).any():
+                reading = blocking
+        readings[(analysis, fit)] = (int(rows.classes.iloc[0]), reading)
+    return readings
+
+
+def read_version(fitted_version, level, valley_limit, checked):
     """The readings of one fitted version: the numbers of class_rules.decide, the dip test on its
     units' trough-to-peak, and the statement under the setting. Beside the gain of each test by
     simulation, whose fits are its own (5 starts), stands the gain between the fits that give the
     classes (20 starts): twice their difference in log-likelihood. The test's gain is the smaller
-    of the two when its own fit stops at a lower solution. While the intermediate-class check has
-    not been run, a fit with a third class to check reads "pending". Raises ValueError if the
-    fits behind the numbers choose another number of classes than the version's saved fit."""
+    of the two when its own fit stops at a lower solution.
+
+    `checked` is what the intermediate-class check says of the fit: (the number of classes it
+    checked in the main version, its reading), or None if it has not been run there; a fit with
+    a third class to check then reads "pending". The strict and SNR-only versions take the main
+    version's reading, and are given None as the number of classes. Raises ValueError if the
+    fits behind the numbers choose another number of classes than the version's saved fit, or
+    if the check was made on another number of classes than the main version now claims."""
     numbers, fits = decide(
         fitted_version["points"], fitted_version["counts"], fitted_version["seed"], TEST_REPEATS, SUBSETS, None
     )
@@ -198,6 +227,10 @@ def read_version(fitted_version, level, valley_limit):
     row["extra_classes"] = ""
     if not np.isnan(numbers["claimed_classes"]):
         check_reading = "pending"
+        if checked is not None:
+            classes_checked, check_reading = checked
+            if classes_checked is not None and classes_checked != numbers["claimed_classes"]:
+                raise ValueError("the intermediate-class check was made on another number of classes: run intermediate_check.py again")
         claimed = fitted_version["fits"][int(numbers["claimed_classes"])]  # in width order
         row["extra_classes"] = extra_class_names(width_ms, hard_labels(fitted_version["points"], claimed))
     row.update(statement(numbers, level, valley_limit, check_reading))
@@ -272,14 +305,16 @@ def agreement_rows(fit, main_fits):
     return rows
 
 
-def statement_groups(sessions, table, masks, model, settings, adopted, reliability):
+def statement_groups(sessions, table, masks, model, settings, adopted, reliability, checked):
     """Lay out the statements of every analysis that the round's model holds, in every area,
     without reading any yet. Nothing is fitted here: the classes are read from `model`.
 
     Returns (groups, to_read, version rows, agreement rows). `groups` holds, for each analysis and
     area that gets statements, the rows of its tested versions, main first. `to_read` is
-    {(analysis, fit, version): (the fitted version, test level, valley limit)} for the versions
-    whose readings are still to be computed. A fit that can make no claim gets rows that say why.
+    {(analysis, fit, version): (the fitted version, test level, valley limit, what the
+    intermediate-class check says of the fit)} for the versions whose readings are still to be
+    computed; `checked` is check_readings' result. A fit that can make no claim gets rows that
+    say why.
     Stops the run if the model holds an analysis with statements while no setting is adopted for
     its number of features.
     """
@@ -320,7 +355,10 @@ def statement_groups(sessions, table, masks, model, settings, adopted, reliabili
                     row["failed_condition"] = reason
                 elif version in fitted:
                     row["eligible"] = " ".join(str(count) for count in fitted[version]["counts"])
-                    to_read[(analysis, fit, version)] = (fitted[version], level, valley_limit)
+                    of_fit = checked.get((analysis, fit))
+                    if of_fit is not None and version != classes.MAIN:
+                        of_fit = (None, of_fit[1])  # the main version's reading, whatever this version claims
+                    to_read[(analysis, fit, version)] = (fitted[version], level, valley_limit, of_fit)
                 else:
                     row["reading_1"] = "not testable"  # too few units in this version for two classes
                     row["reading_2"] = "not testable"
@@ -358,7 +396,7 @@ def main(sessions):
     table = classes.load_table(sessions)
     masks = versions(table)
     groups, to_read, all_version_rows, all_agreement_rows = statement_groups(
-        sessions, table, masks, model, settings, adopted, reliability
+        sessions, table, masks, model, settings, adopted, reliability, check_readings(name)
     )
     statement_rows = []
     errors = 0
@@ -366,8 +404,8 @@ def main(sessions):
     pool = ProcessPoolExecutor(max_workers=PROCESSES)
     try:
         readings = {}
-        for key, (fitted_version, level, valley_limit) in to_read.items():
-            readings[key] = pool.submit(read_version, fitted_version, level, valley_limit)
+        for key, (fitted_version, level, valley_limit, of_fit) in to_read.items():
+            readings[key] = pool.submit(read_version, fitted_version, level, valley_limit, of_fit)
         for rows in groups:
             for row in rows:
                 key = (row["analysis"], row["fit"], row["version"])

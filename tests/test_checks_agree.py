@@ -15,6 +15,7 @@ import class_outside
 import class_rules
 import class_statements
 import classes
+import intermediate_check
 import mixture
 import replication
 from report import versions
@@ -487,7 +488,7 @@ def test_statement_numbers_follow_the_rule(monkeypatch):
         inputs = classes.version_inputs(table, masks, "two_feature", "PFC", scaling, ["PFC", classes.ALL_AREAS])
         rows, fitted = classes.fit_versions("two_feature", "PFC", inputs, False)
         entry = json.loads(json.dumps(classes.saved_version(fitted["main"])))
-        written = class_statements.read_version(fitted["main"], 0.05, 1.0)
+        written = class_statements.read_version(fitted["main"], 0.05, 1.0, None)
         row = SimpleNamespace(**written)
         width = fitted["main"]["units"].trough_to_peak_ms.to_numpy(dtype=float)
         assert checks.statement_number_problems(row, entry, fitted["main"]["points"], width) == []
@@ -504,6 +505,48 @@ def test_statement_numbers_follow_the_rule(monkeypatch):
             assert len(problems) == 1
     assert [bic_classes for bic_classes, names in seen] == [1, 2, 3]
     assert seen[2][1] == "class 2: intermediate-width"
+    # the three groups, read with the intermediate-class check's reading of the fit: a blocking
+    # reading stops the candidate, another does not; a check of another number of classes fails
+    assert written["reading_2"] == "more than two classes (candidate), intermediate-class check pending"
+    blocked = class_statements.read_version(fitted["main"], 0.05, 1.0, (3, "unstable"))
+    assert blocked["reading_2"] == "a third component, not shown to be a class"
+    assert blocked["failed_condition"] == "intermediate-class check: unstable"
+    passed = class_statements.read_version(fitted["main"], 0.05, 1.0, (3, ""))
+    assert passed["reading_2"] == "more than two classes (candidate)"
+    with pytest.raises(ValueError):
+        class_statements.read_version(fitted["main"], 0.05, 1.0, (4, "unstable"))
+
+
+def test_intermediate_recounts_agree():
+    """The checks' own copies of the intermediate-class check's rules against
+    intermediate_check.py: which units are testable, when a refit breaks a class, and the reading."""
+    total_samples = 94028353  # a 52-minute recording at about 30 kHz
+    fs = 30000.158158995815
+    for spikes in [501, 7576, 7577, 7726, 7727, 7914, 8210, 8211, 8237, 30000]:
+        assert checks.testable_recount(spikes, total_samples, fs) == intermediate_check.is_testable(spikes, total_samples, fs)
+    rng = np.random.default_rng(5)
+    for trial in range(300):
+        classes_in_refit = int(rng.integers(1, 6))
+        means = np.sort(rng.uniform(0.2, 0.9, classes_in_refit)).tolist()
+        shares = rng.dirichlet(np.ones(classes_in_refit)).tolist()
+        mean_ms = float(rng.uniform(0.3, 0.7))
+        share = float(rng.uniform(0.05, 0.4))
+        by_code = intermediate_check.breaks(mean_ms, share, means, shares)
+        by_check = checks.break_recount(mean_ms, share, means, shares)
+        assert by_code[0] == by_check[0]
+        assert checks.same_number(by_code[1], by_check[1], 1e-12)
+        assert checks.same_number(by_code[2], by_check[2], 1e-12)
+    for broken in [True, False]:
+        for break_rate in [0.0, 0.04, 0.05, 0.5, np.nan]:
+            for enriched in [True, False]:
+                for slow_members in [0, 3]:
+                    for too_many in [True, False]:
+                        row = {
+                            "broken": broken, "break_rate": break_rate, "enriched": enriched,
+                            "slow_members": slow_members, "too_many": too_many,
+                        }
+                        by_code = intermediate_check.reading(broken, break_rate, enriched, slow_members, too_many)
+                        assert checks.intermediate_reading(row) == by_code
 
 
 def test_replication_recounts_agree():
