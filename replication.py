@@ -96,12 +96,25 @@ def load_frozen(earlier):
     return model, statements
 
 
+def sorting_properties(property_keys, metric_columns):
+    """The properties saved with a sorting that are compared between sessions (rule 14), in
+    alphabetical order: those not named like a column of the session's metrics table. A property
+    named like a metric column is a copy of that metric, which a curation may or may not export
+    to Phy; the metrics table's columns are compared in their own right."""
+    kept = []
+    for name in sorted(property_keys):
+        if name not in metric_columns:
+            kept.append(name)
+    return kept
+
+
 def chain_facts(session, probe):
     """What is compared between sessions for one probe, as {fact: value}: the sampling rate, the
     list of processing steps, the settings of the high-pass filter and of the reference, the
     probe's own built-in filter and reference, how the stored waveforms and templates were cut,
-    what the sorted files hold, and three facts that are recorded only: the gain, the probe and
-    the number of artifact events."""
+    what the sorted files hold (the kind of sorting, its properties other than copies of the
+    session's metrics, the saved results and the metrics table's columns), and three facts that
+    are recorded only: the gain, the probe and the number of artifact events."""
     analyzer = load_analyzer(session, probe)
     steps = load_processing_chain(session, probe, analyzer)
     facts = {"sampling rate (Hz)": float(analyzer.sampling_frequency)}
@@ -116,10 +129,11 @@ def chain_facts(session, probe):
         settings = analyzer.get_extension(result).params
         for key in keys:
             facts[f"{result} {key}"] = str(settings[key])
+    metric_columns = sorted(load_metrics(session, probe).columns)
     facts["kind of sorting"] = type(analyzer.sorting).__name__
-    facts["sorting properties"] = ", ".join(sorted(analyzer.sorting.get_property_keys()))
+    facts["sorting properties"] = ", ".join(sorting_properties(analyzer.sorting.get_property_keys(), metric_columns))
     facts["saved results"] = ", ".join(sorted(analyzer.get_saved_extension_names()))
-    facts["metric columns"] = ", ".join(sorted(load_metrics(session, probe).columns))
+    facts["metric columns"] = ", ".join(metric_columns)
     gains = np.unique(np.round(analyzer.recording.get_channel_gains(), 4))
     facts["gain (uV per bit)"] = ", ".join(str(gain) for gain in gains)
     probe_notes = analyzer.get_probe().annotations

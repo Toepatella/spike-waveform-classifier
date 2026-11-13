@@ -430,7 +430,10 @@ holds no blocking difference.
 - `class_replication_chain_<session>.csv`: every recorded difference in processing from the
   reference session. A blocking difference (sampling rate, a filtering or re-referencing step,
   its settings or the order of those steps, the probe's own built-in filter or reference, how the
-  waveforms were cut, what the sorted files hold) stops the run. A setting that only one of the
+  waveforms were cut, what the sorted files hold) stops the run. Of the properties saved with a
+  sorting, those named like a column of the session's metrics table are left out of the
+  comparison: they are copies of the metrics, which a curation may or may not export to Phy, and
+  the metrics table's own columns are compared. A setting that only one of the
   two sessions' files record also counts as a difference. The gain, the probe and the number of
   artifact events are listed and never block; nor does a probe that the new session lacks. A
   probe that only the new session has cannot be compared, and blocks. A session stopped in this

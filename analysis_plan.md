@@ -330,6 +330,15 @@ Rules:
       A probe that the new session lacks is recorded only. A probe that only the new session has
       cannot be compared and makes it a different chain. A session found to be a different chain
       is marked as such in `sessions.py` and left out of every later round.
+      (Dated note, 2026-11-13, the student's decision after this comparison stopped round 2 and
+      the recording lab's answer, before any class was fitted on the new session: of the
+      properties saved with a sorting, those named like a column of the session's metrics table
+      are left out of the comparison. They are copies of the metrics, which a curation may or may
+      not export to Phy; the analysis reads the metrics from the table, whose columns are
+      compared in their own right. The PFC sorting of 2026-07-20 lacks 20 such copies, because
+      fewer metrics were exported for its curation; its quality_metrics.csv holds all 31 columns,
+      filled for all 409 curated units. Without the copies, the four sortings of the two sessions
+      hold the same nine properties.)
     - Transfer, in each area with at least 10 main units, for each analysis that had started: the
       frozen model labels the new units. An analysis is not tested in an area where more than 5%
       of the new session's main units lack one of its features (rule 1), and makes no claim

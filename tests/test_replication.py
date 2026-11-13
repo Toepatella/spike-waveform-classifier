@@ -176,6 +176,45 @@ def test_is_blocking():
     assert replication.is_blocking("CommonReferenceRecording operator", "median", "average")
 
 
+def test_sorting_properties_leave_out_the_copies_of_the_metrics():
+    """Of a sorting's saved properties, those named like a column of the session's metrics table
+    are left out, the others kept in alphabetical order. Would catch the copies compared, or a
+    property of the sorting's own left out."""
+    keys = ["snr", "original_cluster_id", "group", "rp_contamination", "depth"]
+    columns = ["num_spikes", "rp_contamination", "snr"]
+    assert replication.sorting_properties(keys, columns) == ["depth", "group", "original_cluster_id"]
+    everything = ["depth", "group", "original_cluster_id", "rp_contamination", "snr"]
+    assert replication.sorting_properties(keys, []) == everything
+
+
+def test_chain_facts_compare_the_properties_that_are_not_metric_copies(tmp_path, monkeypatch):
+    """On a made-up sorted recording whose sorting carries a property of its own and a copy of a
+    metric, the fact "sorting properties" holds the first and not the second, and "metric
+    columns" holds every column of the metrics table. Would catch chain_facts comparing the
+    copies, or reading the metric columns from somewhere else."""
+    import spikeinterface as si
+
+    recording, sorting = si.generate_ground_truth_recording(
+        durations=[5.0], sampling_frequency=30000.0, num_channels=4, num_units=2, seed=1
+    )
+    sorting.set_property("group", np.array(["good", "mua"]))
+    sorting.set_property("snr", np.array([5.0, 3.0]))
+    analyzer = si.create_sorting_analyzer(sorting, recording, format="binary_folder", folder=tmp_path / "analyzer", sparse=False)
+    analyzer.compute("random_spikes", method="uniform", max_spikes_per_unit=50, seed=1)
+    analyzer.compute("waveforms", ms_before=1.0, ms_after=2.0)
+    analyzer.compute("templates", operators=["average"])
+    steps = [("HighpassFilterRecording", {"freq_min": 300.0})]
+    metrics = pd.DataFrame({"snr": [5.0, 3.0], "num_spikes": [10, 20]})
+    monkeypatch.setattr(replication, "load_analyzer", lambda session, probe: analyzer)
+    monkeypatch.setattr(replication, "load_processing_chain", lambda session, probe, given: steps)
+    monkeypatch.setattr(replication, "load_metrics", lambda session, probe: metrics)
+    facts = replication.chain_facts("made up", "probe")
+    properties = facts["sorting properties"].split(", ")
+    assert "group" in properties
+    assert "snr" not in properties
+    assert facts["metric columns"] == "num_spikes, snr"
+
+
 def test_chain_differences(monkeypatch):
     """Only the facts that differ get a row. A fact that one session lacks is a difference, and a
     different chain unless it is recorded only. A probe the new session lacks is recorded only; a
