@@ -23,13 +23,13 @@ def test_no_session_named_outside_sessions_py():
 
 
 def listed(monkeypatch):
-    """Four made-up sessions in recording order; the third is marked as a different chain."""
+    """Four made-up sessions in the order listed; the third is marked as a different chain."""
     made_up = {"first": {}, "second": {}, "third": {"different_chain": True}, "fourth": {}}
     monkeypatch.setattr(sessions, "SESSIONS", made_up)
 
 
 def test_sessions_between(monkeypatch):
-    """A run holds every session from its first to its last in recording order."""
+    """A run holds every session from its first to its last in the order listed."""
     listed(monkeypatch)
     assert sessions.sessions_between("first", "second") == ["first", "second"]
     assert sessions.sessions_between("second", "second") == ["second"]

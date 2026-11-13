@@ -2,15 +2,27 @@
 
 import sys
 
-# One entry per session, named like its folder in the data directory, in recording order. "probes"
-# maps each probe folder to the areas analysed on it; the area names must match the probe's
-# area-limits file. animal, insertion and track describe how sessions relate; no step reads them.
-# A session whose processing chain differs from the reference session's (replication.py reports
-# it) gets "different_chain": True and is then left out of every round of the class analysis.
+# One entry per session, named like its folder in the data directory, in the order in which the
+# sessions entered the analysis: each session is tested against the round frozen from the sessions
+# listed before it (replication.py). 2026-07-20 was recorded the day before 2026-07-21 and entered
+# after it. "probes" maps each probe folder to the areas analysed on it; the area names must match
+# the probe's area-limits file. animal, insertion and track describe how sessions relate; no step
+# reads them. A session whose processing chain differs from the reference session's
+# (replication.py reports it) gets "different_chain": True and is then left out of every round of
+# the class analysis.
 SESSIONS = {
     "2026-07-21": {
         "animal": "Mars",  # from the SpikeGLX folder name in the recording's provenance
         "insertion": "acute",  # the probes are inserted anew each session, so each session's neurons are new
+        "track": "same trajectory each session",
+        "probes": {
+            "PFC": ["PFC"],
+            "HPC": ["CA3", "DG"],
+        },
+    },
+    "2026-07-20": {
+        "animal": "Mars",  # from the SpikeGLX folder name in the recording's provenance
+        "insertion": "acute",
         "track": "same trajectory each session",
         "probes": {
             "PFC": ["PFC"],
@@ -42,7 +54,7 @@ def is_different_chain(session):
 
 def sessions_between(first, last):
     """The sessions of a run: every session listed in SESSIONS from first to last, both included,
-    in recording order, without those marked as a different chain. A single session (first and
+    in the order listed, without those marked as a different chain. A single session (first and
     last the same) is returned whatever its mark. Raises ValueError if either is unknown, if last
     comes before first, or if the first or last of several is marked as a different chain."""
     known = list(SESSIONS)
@@ -63,7 +75,7 @@ def sessions_between(first, last):
 def sessions_from_command_line():
     """The sessions named on the command line: one session, or the first and the last of a run,
     which stands for every session listed between them. Stops the run, listing the known sessions,
-    unless one or two known sessions are named in recording order."""
+    unless one or two known sessions are named in the order listed."""
     names = sys.argv[1:]
     try:
         if len(names) == 1:
