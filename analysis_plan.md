@@ -28,8 +28,111 @@ does with it.
 ## Objective 1: classes
 
 Fixed on 2026-11-10, before any class was fitted to recorded units. The rules do not depend on the
-number of units. They say when a fit can be made, and every round applies them unchanged. A
-*round* is one pass over all the sessions received so far, ending in a frozen model.
+number of units. They say when a fit can be made, and every analysis applies them unchanged. The
+*pooled analysis* is one fit of all the sessions in `sessions.py` that are not marked different
+chain, made again whole each time a session is added; rule 14 says how each of its sessions is
+then left out in turn. (Reworded on 2026-11-14 by the note below; until then a *round* was one
+pass over all the sessions received so far, ending in a frozen model.)
+
+*Changed on 2026-11-14 by the student's decision, after round 1 was frozen (2026-11-10) and
+round 2 was run and reviewed (2026-11-13).* The rounds are replaced by the usual design for several sessions: one pooled
+analysis of every session not marked different chain, with the scaling taken over all of them (rule 3),
+and each session left out in turn (rule 14). The reasons: it is the standard design, no session's
+units set the scaling or the order in which sessions are tested, and it is easier to defend.
+What changes, and what was known when it changed:
+
+- *Seen before the change.* Round 1 (2026-07-21) was frozen. Round 2 tested 2026-07-20 against
+  it, then fitted the two sessions together in 2026-07-21's constants.
+  - Two-feature CA3, not replicated: 2026-07-20 alone read "two components, not shown to be
+    separate classes", with an adjusted Rand index of 0.754 against round 1's labels, a held-out
+    gain of two classes over one of −0.10 (p 0.78) and 9 of 77 units unmatched (p 0.048).
+  - Two-feature DG, not replicated: 2026-07-20 alone read "no classes shown", with an adjusted
+    Rand index of 0.31 and 8 of 51 units unmatched (p 0.019).
+  - Two-feature PFC: refit not run (24 units; two classes need 33). Round 1 had chosen one class
+    there. Its two-class mixture gave a held-out gain over its one-class mixture of 0.21 (95%
+    interval −0.005 to 0.40, one-sided p 0.0275). A held-out session that holds only one of two
+    classes can give such a gain too.
+  - Four-feature CA3: refit not run (77 units; 87 needed). The classifier told the sessions apart
+    (p 0.016), so the row marked "sessions differ".
+  - The two sessions together read "two classes / no third component shown" in two-feature PFC
+    (fragile), CA3 and DG (fragile) and in four-feature CA3, and "two classes / not testable" in
+    four-feature DG.
+  - Every table of round 2 and its review were seen. Rule 12 on the two sessions together:
+    with two features no stated direction was met (PFC rate and CA3 LvR one unit from met,
+    Holm 0.0545), and CA3's rate ran against it (two-sided p 0.007, mostly from 2026-07-20);
+    with four, CA3 LvR was met and CA3's rate also ran against the direction (two-sided p
+    0.038). CA3's choice of two components over three rested on the k-means starts (one unit
+    flips the main choice), and four "no third component shown" readings came with a test of
+    two against three that rejected. 57 of 178 pooled two-feature CA3 units were uncertain (10
+    of 101 in round 1). PFC's stability was 0.89 at the rule's seed
+    (0.80 to 0.91 over 21 seeds). CA3's unmatched p of 0.048 was 0.08 to 0.48 under ten other
+    fold shuffles (DG 0.009 to 0.23). The curation counts under rule 14 and the rows reopened
+    under "Re-checks on the next session" were seen too.
+  - The planning of this change also computed, from those outputs: the pooled valleys
+    (two-feature CA3 0.939 against 0.554 in 2026-07-21 alone, four-feature CA3 0.797 against
+    0.387, two-feature DG 0.307 against 0.112); the pooled classes' members by session
+    (four-feature CA3: class 1 holds 30 units of 2026-07-21 and 28 of 2026-07-20, class 2 holds
+    71 and 49; Fisher p 0.42); and the log10 constants (SDs: trough-to-peak 0.212 pooled
+    against 0.215 in 2026-07-21 alone; half-width 0.179 pooled against 0.160, and 0.203 in
+    2026-07-20 alone; peak/trough ratio 0.154 against 0.142, with mean −0.620 pooled against
+    −0.604 in 2026-07-21 and −0.642 in 2026-07-20; recovery slope 0.174 against 0.177).
+- *What two sessions can show.* With these two sessions no verdict of rule 14 can read
+  "replicated", whatever the new numbers show. Two-feature CA3 and DG fail in the fold that
+  leaves out 2026-07-20, which is round 2's test. PFC and the four-feature analyses have no
+  testable fold (PFC 24 units against 33; four-feature 77, 65 and 51 against 87). No third class
+  can be replicated, because round 1 has no candidate. The fold that leaves out 2026-07-21 adds
+  numbers, not verdicts. It rests on the same two sessions in swapped roles, and its training
+  analysis fits 2026-07-20 alone again, in that session's own constants and seeds, so its
+  reading can differ from round 2's refit (rule 3). Whatever it reads, the fold that leaves out
+  2026-07-20 has failed wherever this one is testable (two-feature CA3 and DG), and a verdict
+  needs every testable fold. All of this holds also if a revisit of a reopened re-check row
+  changes a rule that changes the per-session tables but no area's main units: round 2's test
+  then stays the fold of 2026-07-20 in the verdicts of the two sessions (rule 14, *Freezing*).
+  A change of the main units, for example by the injection re-check, would reopen it. Which
+  verdict each analysis gets ("not replicated", "not tested by leaving sessions out" or nothing
+  to replicate) waits for the pooled readings, which the new scaling can move (rule 3). The
+  verdict rules apply from two sessions on; with these units, only from the third session can a
+  verdict read "replicated". Every fold of a pool of two trains on one session, so the pooled
+  readings get no test on units outside them.
+- *Given up.* Pooling no longer waits for a held-out test. The scaling constants change when a
+  session is added, so analyses made at different times are compared by their labels, not by
+  their saved numbers. The approved decision that "every new session is first a held-out test
+  of the model frozen before it, then pooled" keeps its test and loses its order. A two-class
+  "replicated" no longer needs a prospective test: it can rest on refitted folds alone, whose
+  models are fitted after their held-out sessions were seen; for 2026-07-21 and 2026-07-20,
+  the rules that judge those folds were also written with both sessions seen.
+- *Kept.* The pooled analysis is frozen before each new session is opened, and the newest
+  session is tested on the frozen files (rule 14). A third class needs that test, so a third
+  class still counts only after a later session confirms it. The consequence of "sessions
+  differ" is kept: an analysis is frozen only after a dated decision on each such row, round
+  2's included. The chain check's comparisons are unchanged; rule 14 adds a definition of the
+  state of curation, written after round 2's review (see there), and says the chain rule changes
+  only for every session at once.
+- *Still not symmetric.* The chain check compares every later session with the first session of
+  the pool. The good-cell thresholds, the re-checks, rule 12's directions, the clustering feature
+  set (`repolarization_ms` left out on its reliability there) and rule 13's pooling (chosen by
+  simulations from its values) were set or scored on 2026-07-21.
+- *Power.* A held-out session holds 24 to 101 main units in an area here. At those sizes two real
+  classes 4 SD apart read "two classes" in 28% of runs at 51 units and 71% at 100 with two
+  features, and in 1% at 100 with four (rule 11; 32% at 217). Each added session adds a fold
+  whose own refit must read "two classes" at one session's size, so "not replicated" is weak
+  evidence that the classes are absent.
+- *Unchanged.* The features, the three analyses and the side check, the content of rules 4 to
+  13 apart from the changes marked there, and the calibration: `mixture.py` and `class_rules.py`
+  are as they were. The calibration cannot tell two classes from two sessions whose units are
+  offset, so each pooled reading is printed beside its classes' members by session.
+- *Records.* Round 2 is not frozen. Round 1's and round 2's outputs stay in `outputs/` and were
+  copied, with the SHA-256 of each file's bytes, to a folder that git ignores
+  (`reference/round_design_3a6df21/`; the SHA-256 of the bytes of its list `sha256.csv` is
+  `806d152ae13c6ba60256def25f9cdd3831ea6a932b22ae0303e0c37c87d4f84a`). The text each change
+  replaces is under "Superseded: the round design" at the end of this objective.
+- *Reading older text.* In the dated notes and history lines kept as written, "round" keeps its
+  old meaning where it records what was done. Where such text still says how a step is made (the
+  decision of 2026-11-10 under "Waveform features", the note of 2026-11-12 under rule 3, note (7)
+  of the intermediate-class check, the first note of 2026-11-10 under "Re-checks on the next
+  session"), "round" in any form ("a round", "the round's", "that round", "no round") reads
+  "pooled analysis or fold" (the pooled analysis, or a refitted fold of rule 14). In dated text,
+  "the reference session" is 2026-07-21.
 
 Terms:
 
@@ -59,7 +162,8 @@ Terms:
 
 Rules:
 
-1. **Units and fits.** Main-analysis units of every session received. One fit per analysed area,
+1. **Units and fits.** Main-analysis units of every session in the pool (rule 14; reworded on
+   2026-11-14). One fit per analysed area,
    each with statements: the prefrontal fit tests Hypothesis 1 (more than two classes, some of
    intermediate width); the CA3 and DG fits are reference fits, read descriptively. A fit of all
    areas together is descriptive only (the number of classes by BIC and ICL, the class-by-area
@@ -78,15 +182,23 @@ Rules:
      `fall_slope`, `rise_slope`.
    - Side check: `trough_to_peak_ms` alone: the number of classes by BIC, the boundary in ms, and
      the agreement with the analyses. No statement.
-   - An analysis starts in an area in the first round where two classes are eligible there
-     (rule 5). Each analysis makes its own statement. The summary says where the analyses agree; a
-     class seen with one feature set and not another is reported as such.
+   - An analysis starts in an area in the first pooled analysis where two classes are eligible
+     there (rule 5), and in a fold of rule 14 where they are eligible on the fold's own units
+     (reworded on 2026-11-14). Each analysis makes its own statement. The summary says where the
+     analyses agree; a class seen with one feature set and not another is reported as such.
 3. **Transform and scaling.** log10 of the durations, of the ratio and of the size of each slope,
-   then z-scores with the means and SDs of the main units of the reference session (2026-07-21,
-   all analysed areas together), saved with the model. A full-covariance fit does not depend on
-   these constants; they stay fixed so that distances and saved models are comparable between
-   rounds: once the reference session's own round is frozen, every later round reads them from
-   its frozen model.
+   then z-scores with the means and SDs (divisor n, a missing value left out) of the main units
+   of the analysed areas of the sessions fitted, saved with the model. The pooled analysis takes
+   them over all its sessions, a refitted fold of rule 14 over its training sessions, and a
+   frozen analysis keeps its own. Held-out units, in the transfer, the held-out gain, the
+   classifier and the refit of rule 14, are transformed with the constants of the model they are
+   tested on, and an adjusted Rand index between two models labels the units with each model's
+   own constants. The constants change when a session is added. An exact
+   full-covariance mixture would not depend on them; this code's fits do a little, through the
+   k-means starts, the 0.001 added to each variance, the simulated data sets and the
+   classifier's penalty, so a reading can move when a session is added, even in an area whose
+   units did not change. *(Rewritten on 2026-11-14; until then the constants were those of
+   2026-07-21's main units, read from its frozen model in every later round.)*
 4. **Model.** A Gaussian mixture with a full covariance per class (scikit-learn's
    `GaussianMixture`), 0.001 added to each variance (`reg_covar`), tolerance 1e-5 (`tol`), at most
    1,000 iterations, fixed seeds. Each start is a k-means partition of the units (scikit-learn's
@@ -96,8 +208,10 @@ Rules:
    covariance with divisor n plus the 0.001. The log-likelihood is computed from the fitted
    weights, means and covariances. Classes are numbered by their members' mean trough-to-peak in
    ms, narrowest first. A fit that stops at the 1,000 iterations without having converged is
-   marked in the table of fits; a round that holds one is not frozen until a dated note here
-   says what is done with it.
+   marked in the table of fits; a pooled analysis or fold that holds one is not frozen, and no
+   verdict of rule 14 on that analysis and area rests on it, until a dated note here says what
+   is done with it. *(Changed on 2026-11-14: a refitted fold of rule 14 is never frozen, so the
+   old guard alone, "a round that holds one is not frozen", would hold nothing back there.)*
    *Noted on 2026-11-10, from the review of the first round; nothing was changed.* The best of
    20 starts is not always the highest fit that other seeds reach, and a start can end on a slow
    stretch below its maximum, where a step gains less than the tolerance. Of the 184 fits with
@@ -112,9 +226,10 @@ Rules:
 5. **Eligible numbers of classes.** K from 1 to 5, as long as the units number at least 3 times
    the free parameters of the mixture, (K − 1) + K·d + K·d(d + 1)/2 for d features. Two classes
    need 33 units with two features, 87 with four and 327 with nine; three classes need 51, 132 and
-   492. This is decided once per fit and round, on the main version, and reused for that fit's
-   subsets, simulated data sets, the three "main without" versions and every refit of the
-   intermediate-class check. The strict and SNR-only versions decide their own. In every fit and
+   492. This is decided once per fit of each analysis (the pooled analysis, or a fold of rule
+   14), on the main version, and reused for that fit's subsets, simulated data sets, the three
+   "main without" versions and every refit of the intermediate-class check (reworded on
+   2026-11-14). The strict and SNR-only versions decide their own. In every fit and
    refit, a K whose best solution has a class of fewer than 5 units (each unit counted in its most
    probable class) is not chosen, by BIC or by ICL; its fit still enters the tests and the valley
    ratios. Three units per parameter is a convention; rule 11 is what measures how often a fit of
@@ -164,8 +279,8 @@ Rules:
     - Each reading is the first that applies, in the order written here. (Clarified on
       2026-11-10, after the first round; it changed no reading.)
     - A candidate becomes "replicated in this animal" only through rule 14. The number of classes
-      is looked at again every round, so a candidate alone is not reported as support for
-      Hypothesis 1.
+      is looked at again whenever a session is added, so a candidate alone is not reported as
+      support for Hypothesis 1 (reworded on 2026-11-14).
 11. **Calibration on simulated units**, before the first fit to recorded units with a given number
     of features. The statements of rule 10, stability included (50 subsets, computed only when the
     claim's other conditions hold; 99 simulated data sets per test, the drawing stopped once 5
@@ -196,16 +311,20 @@ Rules:
     - Only the gating cells must have finished before the first fit: they alone decide the
       setting. The other cells change no rule and may finish later. Until a cell has finished,
       the detection rate that rule 10 takes from it stays empty and its size does not count as
-      calibrated. A round frozen before then keeps the empty rate.
+      calibrated. An analysis frozen before then keeps the empty rate (reworded on 2026-11-14).
     - Settings are tried in this order, as (test level, valley limit): (0.05, 1.0), (0.05, 0.9),
       (0.05, 0.8), (0.02, 0.8), (0.01, 0.8). For each number of features, the first setting under
       which every gating cell passes is adopted for both tests and recorded here with each cell's
       rate and its exact 95% interval. If none passes, no fit is made until the rule is revised
       with a dated note.
     - A fit of more than twice the largest calibrated size of its number of features waits until
-      the truths have been run at a size at least as large as that fit. The largest calibrated
+      the largest calibrated size is at least half the fit's size. The largest calibrated
       size is the largest at which every truth without an extra class has finished its repeats.
-      The fit of all areas makes no statement and does not wait.
+      The fit of all areas makes no statement and does not wait. *(Changed on 2026-11-14 to
+      match the code, which has always waited only while a fit is more than twice the largest
+      calibrated size; the replaced words, "until the truths have been run at a size at least as
+      large as that fit", asked more. No reading changes: the largest area fit so far has 178
+      units, and fits of up to 900 units can make claims.)*
     - No analysis with statements is fitted to recorded units while its number of features has no
       adopted setting. Until then the rows of its fits that could otherwise be made read
       "waiting", in the fit of all areas too. The other analyses go on, and so does the side
@@ -263,6 +382,9 @@ Rules:
       first session are known to be bursty): two-sided, with the distributions shown. The
       broadest class of CA3 against the broadest class of the prefrontal fit is descriptive: the
       AUC and its interval, no test.
+    - The pooled analysis includes 2026-07-21, the session the directions were stated after, so
+      its test of them is not cleanly confirmatory. From three sessions on, the same tests are
+      also reported on the units of the other sessions alone (added on 2026-11-14).
     - The Spearman correlation of rate and of LvR with trough-to-peak inside each class.
     - Each remaining reliable feature's AUC between classes. `pre_peak_ratio` and
       `pre_peak_width_ms` are reported, not interpreted (a zero-phase high-pass filter makes a
@@ -290,15 +412,17 @@ Rules:
 13. **Reliability gate**, measured on every session before its units are fitted (measurement
     only). Split-half reliability of each feature within each area's main units: the features are
     measured on the average of the odd-numbered and of the even-numbered stored spikes, and the
-    Spearman correlation r between the halves is corrected to a full template as 2r / (1 + r). A
-    round asks its sessions together: for each feature and area, r is averaged over the sessions
-    that have 10 or more main units in the area (the number rule 14 needs to test a session
-    there), weighted by the units measured in both halves, and then corrected. If that is below
-    0.8 for a feature of an analysis, the analysis makes no claim for that area in that round;
-    nor does it where no session has 10 main units in the area. The test of a new session under
-    rule 14 is gated by that session's own values. A session in which fewer than two units have
+    Spearman correlation r between the halves is corrected to a full template as 2r / (1 + r). The
+    pooled analysis asks all its sessions together, and a refitted fold of rule 14 its training
+    sessions: for each feature and area, r is averaged over the sessions that have 10 or more main
+    units in the area (the number rule 14 needs to test a held-out session there), weighted by the
+    units measured in both halves, and then corrected. If that is below 0.8 for a feature of an
+    analysis, the analysis makes no claim for that area in that pooled analysis or fold; nor does
+    it where no session has 10 main units in the area. A held-out session's test under rule 14 is
+    gated by that session's own values. A session in which fewer than two units have
     the feature in both halves has no correlation and carries no weight in the average
     (clarified on 2026-11-10, before a second session was opened; the case has not arisen).
+    *(Reworded on 2026-11-14 for the pooled analysis; the gate is unchanged.)*
     *Changed on 2026-11-10, before any class was fitted and before a second session was opened.*
     The gate first asked each session alone (with two or more main units). Simulations on made-up
     half-template values, with the first session's values taken as the truth, showed that a
@@ -310,15 +434,19 @@ Rules:
     1.00 / 1.00 / 0.99; peak/trough ratio 0.98 / 0.96 / 0.96; peak decay 0.92 / 0.88 / 0.85;
     recovery slope 0.87 / 0.92 / 0.91; falling phase 0.99 / 0.98 / 0.97; rising phase 1.00 / 0.99 /
     0.99; fall slope 0.99 / 0.99 / 0.97; rise slope 0.99 / 0.96 / 0.95. No analysis is held back.
-14. **Every new session is tested before it is pooled.** A session is opened only after the round
-    before it is frozen: its model and its statements table are copied to `models/`, and the
-    SHA-256 of each file's text (with Unix line endings) is recorded below.
-    - The session's processing record is compared with the reference session's. A difference in
-      sampling rate, in the high-pass filter's corner, order or direction, in the reference, in
-      the template window or the cap on spikes per template, in the sorter or the state of
-      curation, or a missing metric column, makes the session "different chain": it is neither a
-      replication nor pooled. Gain, probe serial and the number of events are recorded only.
-      Two sampling rates count as the same within 1 Hz, because each probe's clock is calibrated
+14. **Each session is left out in turn.** *(Rewritten on 2026-11-14 by the note at the top of
+    this objective; the text it replaces is under "Superseded: the round design". The two dated
+    notes of 2026-11-13 below stay as written.)*
+    - *The pool* is every session in `sessions.py` not marked different chain, in the order the
+      sessions were received. That order fixes the order of the units, and with it the k-means
+      starts, the threshold folds and the resamples; a new session is added at the end.
+    - *Chain.* The processing record of every later session of the pool is compared with that of
+      the first. A difference in sampling rate, in the high-pass filter's corner, order or
+      direction, in the reference, in the template window or the cap on spikes per template, in
+      the sorter or the state of curation, or a missing metric column, makes the later session
+      "different chain": it is neither tested nor pooled. Gain, probe serial and the number of
+      events are recorded only. Two sampling rates count as the same within 1 Hz, because each
+      probe's clock is calibrated
       and the stored rates differ after the decimal point. A filtering or re-referencing step that
       only one of the two sessions has is a difference in the filter or the reference; any other
       difference in the list of steps is recorded only. The sorted files do not name the
@@ -327,9 +455,10 @@ Rules:
       setting of the high-pass step and of the reference step is compared, and so are the order
       of those steps and the probe's own built-in high-pass filter and reference as stored with
       the recording: a difference in any of them is a difference in the filter or the reference.
-      A probe that the new session lacks is recorded only. A probe that only the new session has
-      cannot be compared and makes it a different chain. A session found to be a different chain
-      is marked as such in `sessions.py` and left out of every later round.
+      A probe that the later session lacks is recorded only. A probe that only the later session
+      has cannot be compared and makes it a different chain. A session found to be a different
+      chain is marked as such in `sessions.py` and left out of the pool. This rule changes only
+      by a dated note, for every session at once.
       (Dated note, 2026-11-13, the student's decision after this comparison stopped round 2 and
       the recording lab's answer, before any class was fitted on the new session: of the
       properties saved with a sorting, those named like a column of the session's metrics table
@@ -346,55 +475,144 @@ Rules:
       curated units, and the nine columns the analysis reads have no empty cell; eight other
       columns are partly empty, as in the other sortings. The recording lab gave the missing
       properties' cause as probable, not certain.)
-    - Transfer, in each area with at least 10 main units, for each analysis that had started: the
-      frozen model labels the new units. An analysis is not tested in an area where more than 5%
-      of the new session's main units lack one of its features (rule 1), and makes no claim
-      where rule 13 or rule 11 excludes the new session's units. Class shares are compared with the earlier sessions'
-      (Fisher's exact test for two classes; for more, the chi-square statistic of the
-      sessions-by-classes table against 9,999 seeded shuffles of which units are new). A unit is
-      *unmatched* if its distance to the nearest class is above the threshold: the k-th smallest
-      of the n such distances of the frozen model's own units, each scored by a model fitted
-      without it (10-fold), with k the smallest whole number at or above 0.95 × (n + 1). The share
-      unmatched is tested one-sided against the beta-binomial distribution that allows for the
-      threshold having been estimated from n units.
-    - Refit, where two classes are eligible in the new session alone: frozen "two classes" and
-      the new session "two classes" with an adjusted Rand index of 0.8 or more against the
-      transferred labels is *replicated*; frozen "two classes" and anything else is *not
-      replicated*, printed with the detection rate at that size; frozen anything else is *nothing
-      to replicate*. The new session is read under the setting of the frozen round. The adjusted
-      Rand index is between the new session's own two-class labels and the frozen two-class
-      mixture's labels of the same units.
-    - Held-out gain: the mean, over the new units, of the difference in log-density between the
-      frozen two-class and one-class models, and between the frozen three-class and two-class
-      models where three were eligible; with a 95% interval (the 2.5th to 97.5th percentile) and a
-      one-sided p from 9,999 resamples of the units, p = (1 + resampled means at or below 0) /
-      (1 + 9,999), and the share of the summed gain that the five units with the largest gains
-      contribute.
-    - Session against the earlier sessions: the balanced accuracy of a logistic regression with
-      balanced class weights on the analysis's scaled features (stratified 10-fold, repeated 10
-      times) and its p from 1,999 shuffles of the session labels. It is a lower bound on
-      session-to-session variation on one track. If p is 0.05 or less, the replication table marks
-      "sessions differ" and the next round's model is not named the reference without a dated
-      decision.
-    - The next round fits all sessions together by the same rules, with a class-by-session table.
-      It is fitted only when every session after its first has been tested in this way.
-      Analyses that have become eligible start there. From three sessions on, each analysis is
-      also fitted with each session left out in turn, and the left-out session's transferred
-      labels are compared with its own fit (adjusted Rand index).
-    - "More than two classes (replicated in this animal)": a candidate in the frozen model of one
-      round, a held-out gain p of 0.05 or less on the next session, and an adjusted Rand index of
-      0.8 or more between the next round's labels and the frozen three-class labels. A class first
-      seen in a round is "not yet held out".
-    - If the area limits are relabelled, the frozen models stay as fitted and a second model,
-      marked with the date of the relabelling, is reported beside the current round's.
+    - *State of curation*: the procedure applied after sorting, meaning who curated, with which
+      tool, which steps (merges, splits, labels) and which automatic settings. Sessions curated by
+      the same procedure are in the same state, however many merges or splits it led to. The
+      recording lab's statement decides; until it is given, results that use the session are
+      provisional and shown to no one. (Added on 2026-11-14. Round 2's review had noticed that the
+      curation of 2026-07-20's PFC probe made fewer new clusters than the other sortings, 0.33
+      per final unit against 1.15 to 1.75, with 1 of its 24 main units a merge or split product
+      against 18 of 51 on 2026-07-21. The definition counts the procedure, not those numbers. It
+      was written with them known, and knowing that the pooled PFC reads "two classes" only with
+      these 24 units (2026-07-21 alone: "no classes shown"). The lab was not asked about those
+      numbers. Its one statement was made on 2026-11-13, after the chain comparison had stopped
+      round 2 and before any class was fitted on 2026-07-20. It answered whether the probe was
+      sorted and curated the same way, with the metrics just not saved: "It is likely, I
+      probably changed them to avoid measuring all these quality metrics that are time consuming
+      and I still did not use". The student replied that day that 2026-07-20 would be used as the
+      second session. For 2026-07-20, both probes, that statement is taken as the lab's
+      statement, by the student's decision of 2026-11-14, made with these numbers and the pooled
+      PFC reading known and resting on the reply of 2026-11-13; the decision takes the change the
+      lab names, fewer metrics computed for that probe's export, as no different state of
+      curation. The lab has not been asked about the procedure as defined here. The sorter's
+      name and version are not yet given for either session.)
+    - *Freezing.* A session is opened (its per-session steps are run) only after the pooled
+      analysis of the sessions before it is frozen: its model, its statements table and, from two
+      sessions on, the two tables of its folds (the rows below and their summary) are copied to
+      `models/`, and the SHA-256 of each file's text (with Unix line endings) is recorded below.
+      An analysis is frozen only after a dated decision on each of its "sessions differ" rows,
+      only after each re-check row that its sessions reopened has been revisited with a dated
+      note ("Re-checks on the next session"), and only when no row of its folds ended in an error
+      and no reading 2 has the intermediate-class check pending. A frozen analysis stays as a
+      record, and tests no further session, if one of its sessions is later marked different
+      chain, or if a rule that changes the per-session tables changes after it was frozen; the
+      pool is then frozen again before the next session is opened. A prospective fold that has
+      been run stays the fold of its held-out session, as run, in the verdicts of the pool it was
+      run for, also when
+      that pool is made again under a changed rule; the held-out session then also gets a
+      refitted fold, and both count. It stays reported, as run, beside every later verdict on its
+      analysis and area.
+    - *Folds.* In a pool of two or more sessions each session is held out in turn. The newest
+      session, the last of the pool, is tested on the frozen analysis of exactly the other
+      sessions that was frozen before the newest session was opened (its freeze committed before
+      the commit that adds the session to `sessions.py`), read from `models/` and checked against
+      its SHA-256 lines below: the *prospective* fold. Of two such freezes, the later is used.
+      Its numbers are fixed by the frozen files, the held-out session's tables and the seeds, so
+      a run that computes it again gives the numbers of its first run; for 2026-07-20 those are
+      round 2's test, kept in `reference/round_design_3a6df21/`. Where there is no such frozen
+      analysis, the run says "no prospective fold", and the newest session is tested like the
+      others. Where the SHA-256 lines below record that analysis and one of its files is missing
+      or does not match them, the run stops; it never falls back to a refitted fold. Every other
+      session is tested on a *refitted fold*: the pooled analysis of the other sessions, made by
+      the same code, with the same seeds as a run of those sessions alone.
+    - *Rows.* One per held-out session, analysis with statements and area. A row is not tested,
+      and holds only its reason, where the training analysis has no fit there, the area is not
+      analysed in the training sessions, the held-out session has fewer than 10 main units there
+      or more than 5% of them lack one of the analysis's features (rule 1), or rule 13 or rule 11
+      excludes the held-out units. Every other row holds what follows; the refit is left out
+      where two classes are not eligible in the held-out session alone. A row whose training
+      analysis makes no claim there holds the same, and is not a testable fold.
+    - *Transfer*: the training model labels the held-out units. Class shares are compared with
+      the training units' (Fisher's exact test for two classes; for more, the chi-square
+      statistic of the sessions-by-classes table against 9,999 seeded shuffles of which units are
+      held out). A unit is *unmatched* if its distance to the nearest class is above the
+      threshold: the k-th smallest of the n such distances of the training model's own units,
+      each scored by a model fitted without it (10-fold), with k the smallest whole number at or
+      above 0.95 × (n + 1). The share unmatched is tested one-sided against the beta-binomial
+      distribution that allows for the threshold having been estimated from n units.
+    - *Refit*: the held-out session fitted on its own, in the training model's constants, read
+      under the setting of the training statements. The adjusted Rand index is between its own
+      two-class labels and the training two-class mixture's labels of the same units. (The text of 2026-11-10 also named "the
+      transferred labels"; those come from the chosen mixture, which can have more than two
+      classes, and the code has always used the two-class mixture.)
+    - *Held-out gain*: the mean, over the held-out units, of the difference in log-density
+      between the training two-class and one-class models, and between the training three-class
+      and two-class models where three were eligible; with a 95% interval (the 2.5th to 97.5th
+      percentile) and a one-sided p from 9,999 resamples of the units, p = (1 + resampled means at
+      or below 0) / (1 + 9,999), and the share of the summed gain that the five units with the
+      largest gains contribute.
+    - *Held-out session against the training sessions*: the balanced accuracy of a logistic
+      regression with balanced class weights on the analysis's scaled features (stratified
+      10-fold, repeated 10 times) and its p from 1,999 shuffles of the session labels. It is a
+      lower bound on session-to-session variation on one track. If p is 0.05 or less, the row
+      marks "sessions differ" (see *Freezing*).
+    - *A testable fold* for two classes: the training analysis makes a claim in the area (two
+      classes eligible, not stopped, no "no claim"), and the held-out session passes the gates
+      of *Rows* and has two classes eligible on its own. In a testable fold the pooled two
+      classes are *replicated* when the training reading 1 is "two classes", the refit's reading
+      1 is "two classes", the refit's adjusted Rand index is 0.8 or more, and the adjusted Rand
+      index between the training model's and the pooled analysis's two-class labels of the
+      training units is 0.8 or more. Otherwise they are *not replicated*, naming the first of
+      these conditions that failed.
+    - *The verdict*, where the pooled reading 1 is "two classes": "replicated" when at least one
+      fold is testable and every testable fold replicates; "not replicated" when a testable fold
+      does not; "not tested by leaving sessions out" when no fold is testable. It is printed as
+      "m of k testable folds (of n)", with each fold's reason and the detection rates of rule 10
+      at the held-out session's size. Any other pooled reading has nothing to replicate; its
+      folds are reported.
+    - *More than two classes (replicated in this animal)*, where the pooled reading 2 or the
+      prospective fold's frozen reading 2 is a candidate (elsewhere there is no third class to
+      replicate). A candidate here is rule 10's "more than two classes (candidate)"; a reading
+      with the intermediate-class check pending gives no third-class verdict until the check has
+      run. The prospective fold is *testable for three* when its training analysis has
+      three classes eligible and makes a claim, and the held-out session passes the gates of
+      *Rows*; three classes need not be eligible in the held-out session alone. "Replicated in
+      this animal": the pooled reading 2 is a candidate, the prospective fold is testable for
+      three, its frozen reading 2 is a candidate, the held-out gain of the three-class over the
+      two-class mixture has a p of 0.05 or less, and the adjusted Rand index between the frozen
+      and the pooled three-class labels of the training units is 0.8 or more. "Not yet held out":
+      there is no prospective fold, its frozen reading 2 is not a candidate, or it is not
+      testable for three. Otherwise "not replicated". The other folds are reported beside it.
+    - A row that ended in an error leaves no verdict, for two classes or for more, until it is run
+      again. A verdict that rests on a fit marked as not converged (rule 4: the pooled analysis's
+      fit of that analysis and area, or a training analysis's) waits for the dated note of rule 4.
+      The held-out session's refit has no table of fits and is not marked, as in the round
+      design.
+      A two-class verdict is still "not replicated" once a testable fold that rests on no such fit
+      has failed.
+    - Printed with every verdict: the folds share training units and seeds, so their results are
+      not independent, and no correction is made across them; each added session adds a fold
+      whose own refit must read "two classes" at one session's size, so "not replicated" is weak
+      evidence that the classes are absent.
+    - *Reported in this order*: the prospective fold as run, and every earlier prospective fold as
+      run (from the frozen tables of its analysis; the one of 2026-07-20 against round 1 is round
+      2's test, kept in `reference/round_design_3a6df21/`); the pooled readings, each with its classes' members by session and the classifiers'
+      rows, marked "not tested out of sample" while every fold trains on a single session; the
+      refitted folds.
+    - If the area limits are relabelled, the analyses already made stay as fitted, and a second
+      analysis, marked with the date of the relabelling, is reported beside the current one.
     - Sessions from one animal on one track replicate across units, not across animals.
+    - The order of a run: the chain check, the fits, the intermediate-class check, the
+      statements, the outside checks, the folds with their tests, and the checks.
 15. **Names.** Narrow-, intermediate- and broad-waveform classes, with the number of members that
     have an axon-like footprint. No cell-type names. The 0.40 ms cut of the narrow-share report
     stays; the fitted boundary is printed beside it. (Clarified on 2026-11-10, after the review
     of the first round: the fitted boundary is the one the side check finds on trough-to-peak
     alone; it is in the class summary and is drawn beside the cut in every class map.)
 
-Frozen rounds (rule 14), each with the SHA-256 of its two files' text:
+Frozen analyses (rule 14; the heading read "Frozen rounds" until 2026-11-14), each with the
+SHA-256 of its files' text (the model and the statements; from two sessions on also the two fold
+tables):
 
 - Round 2026-07-21 (one session), frozen on 2026-11-10 after an independent review of its
   outputs:
@@ -402,13 +620,16 @@ Frozen rounds (rule 14), each with the SHA-256 of its two files' text:
     `36531b6e6972da4eff5f268e19621fdd49f3f684b281b12d06729f71899f8e67`
   - `models/class_statements_2026-07-21.csv`:
     `3744efc3e8435bf52adeb8f242bcd88151552482f73ab8d22771506fbacadd53`
+- Round 2026-07-21 to 2026-07-20 (two sessions) was run and reviewed on 2026-11-13 and not
+  frozen; the rounds were replaced on 2026-11-14 (the note at the top of this objective).
 
 Three points differ from the project proposal's Objective 1:
 
 - No contest between feature sets by the consistency of their classes over random subsets:
   stability rewards the smallest set and the two-way split, and choosing by it and then reporting
   it is circular. The three feature sets are declared in advance and each is fitted in full; the
-  consistency of each set's classes across left-out sessions is reported from three sessions on.
+  consistency of each set's classes across left-out sessions is reported from two sessions on
+  (rule 14; reworded on 2026-11-14).
 - A class needs a test, a valley and stability, not only the score. Overlapping groups are
   reported as components however many units there are.
 - A difference in firing rate or regularity between classes is a supporting check: any cut of a
@@ -417,6 +638,147 @@ Three points differ from the project proposal's Objective 1:
 The test is in area 8/46, where the recordings were made, not the proposal's 9/46. Objective 2
 reuses these rules and their code, not the models: by the rule under "Comparing cultured and
 monkey neurons", the model is fitted again on monkey waveforms rebuilt through the dish chain.
+
+
+### Superseded: the round design
+
+*Kept word for word on 2026-11-14, when the pooled analysis replaced the rounds (the note at
+the top of this objective). Nothing in this section is in force.*
+
+The definition, under the heading of this objective (its last two sentences):
+
+> They say when a fit can be made, and every round applies them unchanged. A *round* is one pass over all the sessions received so far, ending in a frozen model.
+
+Rule 1, its first sentence:
+
+> Main-analysis units of every session received.
+
+Rule 2, the first sentence of its fifth item:
+
+> An analysis starts in an area in the first round where two classes are eligible there (rule 5).
+
+Rule 3:
+
+> 3. **Transform and scaling.** log10 of the durations, of the ratio and of the size of each slope,
+> then z-scores with the means and SDs of the main units of the reference session (2026-07-21,
+> all analysed areas together), saved with the model. A full-covariance fit does not depend on
+> these constants; they stay fixed so that distances and saved models are comparable between
+> rounds: once the reference session's own round is frozen, every later round reads them from
+> its frozen model.
+
+Rule 4, its last sentence:
+
+> A fit that stops at the 1,000 iterations without having converged is marked in the table of fits; a round that holds one is not frozen until a dated note here says what is done with it.
+
+Rule 5, its third sentence:
+
+> This is decided once per fit and round, on the main version, and reused for that fit's subsets, simulated data sets, the three "main without" versions and every refit of the intermediate-class check.
+
+Rule 10, its last item:
+
+> - A candidate becomes "replicated in this animal" only through rule 14. The number of classes
+> is looked at again every round, so a candidate alone is not reported as support for
+> Hypothesis 1.
+
+Rule 11, the last sentence of its third item and the first sentence of its fifth:
+
+> A round frozen before then keeps the empty rate.
+>
+> A fit of more than twice the largest calibrated size of its number of features waits until the truths have been run at a size at least as large as that fit.
+
+Rule 13, as rewritten on 2026-11-10 (its dated note and the first session's values stay in
+the rule):
+
+> 13. **Reliability gate**, measured on every session before its units are fitted (measurement
+> only). Split-half reliability of each feature within each area's main units: the features are
+> measured on the average of the odd-numbered and of the even-numbered stored spikes, and the
+> Spearman correlation r between the halves is corrected to a full template as 2r / (1 + r). A
+> round asks its sessions together: for each feature and area, r is averaged over the sessions
+> that have 10 or more main units in the area (the number rule 14 needs to test a session
+> there), weighted by the units measured in both halves, and then corrected. If that is below
+> 0.8 for a feature of an analysis, the analysis makes no claim for that area in that round;
+> nor does it where no session has 10 main units in the area. The test of a new session under
+> rule 14 is gated by that session's own values. A session in which fewer than two units have
+> the feature in both halves has no correlation and carries no weight in the average
+> (clarified on 2026-11-10, before a second session was opened; the case has not arisen).
+
+Rule 14, without its two dated notes of 2026-11-13, which stay in the rule:
+
+> 14. **Every new session is tested before it is pooled.** A session is opened only after the round
+> before it is frozen: its model and its statements table are copied to `models/`, and the
+> SHA-256 of each file's text (with Unix line endings) is recorded below.
+> - The session's processing record is compared with the reference session's. A difference in
+> sampling rate, in the high-pass filter's corner, order or direction, in the reference, in
+> the template window or the cap on spikes per template, in the sorter or the state of
+> curation, or a missing metric column, makes the session "different chain": it is neither a
+> replication nor pooled. Gain, probe serial and the number of events are recorded only.
+> Two sampling rates count as the same within 1 Hz, because each probe's clock is calibrated
+> and the stored rates differ after the decimal point. A filtering or re-referencing step that
+> only one of the two sessions has is a difference in the filter or the reference; any other
+> difference in the list of steps is recorded only. The sorted files do not name the
+> sorter: what is compared is the kind of saved sorting and the properties saved with it,
+> and the sorter's name and version are recorded from whoever sorted the data. Every stored
+> setting of the high-pass step and of the reference step is compared, and so are the order
+> of those steps and the probe's own built-in high-pass filter and reference as stored with
+> the recording: a difference in any of them is a difference in the filter or the reference.
+> A probe that the new session lacks is recorded only. A probe that only the new session has
+> cannot be compared and makes it a different chain. A session found to be a different chain
+> is marked as such in `sessions.py` and left out of every later round.
+>
+> - Transfer, in each area with at least 10 main units, for each analysis that had started: the
+> frozen model labels the new units. An analysis is not tested in an area where more than 5%
+> of the new session's main units lack one of its features (rule 1), and makes no claim
+> where rule 13 or rule 11 excludes the new session's units. Class shares are compared with the earlier sessions'
+> (Fisher's exact test for two classes; for more, the chi-square statistic of the
+> sessions-by-classes table against 9,999 seeded shuffles of which units are new). A unit is
+> *unmatched* if its distance to the nearest class is above the threshold: the k-th smallest
+> of the n such distances of the frozen model's own units, each scored by a model fitted
+> without it (10-fold), with k the smallest whole number at or above 0.95 × (n + 1). The share
+> unmatched is tested one-sided against the beta-binomial distribution that allows for the
+> threshold having been estimated from n units.
+> - Refit, where two classes are eligible in the new session alone: frozen "two classes" and
+> the new session "two classes" with an adjusted Rand index of 0.8 or more against the
+> transferred labels is *replicated*; frozen "two classes" and anything else is *not
+> replicated*, printed with the detection rate at that size; frozen anything else is *nothing
+> to replicate*. The new session is read under the setting of the frozen round. The adjusted
+> Rand index is between the new session's own two-class labels and the frozen two-class
+> mixture's labels of the same units.
+> - Held-out gain: the mean, over the new units, of the difference in log-density between the
+> frozen two-class and one-class models, and between the frozen three-class and two-class
+> models where three were eligible; with a 95% interval (the 2.5th to 97.5th percentile) and a
+> one-sided p from 9,999 resamples of the units, p = (1 + resampled means at or below 0) /
+> (1 + 9,999), and the share of the summed gain that the five units with the largest gains
+> contribute.
+> - Session against the earlier sessions: the balanced accuracy of a logistic regression with
+> balanced class weights on the analysis's scaled features (stratified 10-fold, repeated 10
+> times) and its p from 1,999 shuffles of the session labels. It is a lower bound on
+> session-to-session variation on one track. If p is 0.05 or less, the replication table marks
+> "sessions differ" and the next round's model is not named the reference without a dated
+> decision.
+> - The next round fits all sessions together by the same rules, with a class-by-session table.
+> It is fitted only when every session after its first has been tested in this way.
+> Analyses that have become eligible start there. From three sessions on, each analysis is
+> also fitted with each session left out in turn, and the left-out session's transferred
+> labels are compared with its own fit (adjusted Rand index).
+> - "More than two classes (replicated in this animal)": a candidate in the frozen model of one
+> round, a held-out gain p of 0.05 or less on the next session, and an adjusted Rand index of
+> 0.8 or more between the next round's labels and the frozen three-class labels. A class first
+> seen in a round is "not yet held out".
+> - If the area limits are relabelled, the frozen models stay as fitted and a second model,
+> marked with the date of the relabelling, is reported beside the current round's.
+> - Sessions from one animal on one track replicate across units, not across animals.
+
+The heading of the frozen models:
+
+> Frozen rounds (rule 14), each with the SHA-256 of its two files' text:
+
+The first point that differs from the proposal, its last clause:
+
+> the consistency of each set's classes across left-out sessions is reported from three sessions on.
+
+The intermediate-class check's reading "Passes":
+
+> Passes: not broken, not enriched, and step 5 finds the slow members too many to be blends (or there are none). Reported as "not explained by detectable contamination or by 25% blends", still a one-session pilot.
 
 ## Intermediate-class check
 
@@ -517,7 +879,8 @@ Reading, for each fit on its own, with no correction across tests:
   it enriched. Not shown to be contamination, and not robust; the break rate is reported.
 - Passes: not broken, not enriched, and step 5 finds the slow members too many to be blends (or
   there are none). Reported as "not explained by detectable contamination or by 25% blends", still
-  a one-session pilot.
+  a pilot until the class is replicated in this animal (Objective 1, rule 14; reworded on
+  2026-11-14).
 - Partly checked: not broken and not enriched, but the slow members could be blends. Reported as
   "fast members pass; slow members unresolved".
 - No result reads "contamination ruled out". In the 2026-07-21 session PFC has one
@@ -559,6 +922,29 @@ Notes of 2026-11-10, made before any class was fitted:
   run.
 - For each replication the unit rule is the frozen one, whatever the other re-checks show. A
   threshold that is reopened is revisited afterwards, with a dated note.
+
+*Noted on 2026-11-14, when Objective 1's rounds were replaced (the note at the top of that
+objective).*
+- "The first replication" is the first pooled analysis of two or more sessions with its folds
+  (Objective 1, rule 14): that of 2026-07-21 and 2026-07-20. The two re-checks that blend or
+  inject spikes are therefore due. Neither has code yet, and any intermediate-class reading stays
+  provisional until the blend re-check has run. They hold a freeze only once they have run and
+  reopened a row (rule 14, *Freezing*). "Each replication" is each new session's prospective
+  fold.
+- 2026-07-20 reopens the "Peak time" row: 11 of its 111 broad units (9.9%) move by 0.1 ms or more
+  between halves, against 7 of 152 (4.6%) in the first session.
+- 2026-07-20 also reopens the Bombcell row when it is counted as for the first session: every
+  downward unit, white matter against grey matter more than 200 µm from every area limit. White-
+  matter units are then flagged 0.92 times as often (3 of 71 against 19 of 414). Counted over
+  main units (3 of 27 against 10 of 191) the ratio is 2.1, which does not reopen it. The first
+  session's way of counting is kept; it was chosen with both counts known.
+- The pooled analysis of the two sessions is made on the current rules. Both reopened rows are
+  revisited, with dated notes, before that analysis is frozen: a rule changed after a freeze
+  would leave the frozen analysis measured under other rules than the next session. If a revisit
+  changes a rule that changes the per-session tables, the pooled analysis is made again under it
+  before the freeze, and round 1's frozen files then test no further session (Objective 1, rule
+  14). The prospective fold already run, round 2's test, then stays the fold of 2026-07-20, as
+  run, in the verdicts of the two sessions, and 2026-07-20 also gets a refitted fold.
 
 | Threshold | Test on the new session | Reopened if | Then |
 |---|---|---|---|
