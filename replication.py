@@ -99,8 +99,10 @@ def load_frozen(earlier):
 def sorting_properties(property_keys, metric_columns):
     """The properties saved with a sorting that are compared between sessions (rule 14), in
     alphabetical order: those not named like a column of the session's metrics table. A property
-    named like a metric column is a copy of that metric, which a curation may or may not export
-    to Phy; the metrics table's columns are compared in their own right."""
+    named like a metric column holds that metric's values as saved with the sorting at its
+    curation, which may carry more or fewer of them (their values need not equal the table's);
+    the analysis reads the metrics from the table, whose columns are compared in their own
+    right."""
     kept = []
     for name in sorted(property_keys):
         if name not in metric_columns:
@@ -297,8 +299,9 @@ def session_classifier(earlier_points, new_points, seed):
 def refit(points, counts, seed, level, valley_limit, frozen_two):
     """The new units fitted on their own. Returns a dict: their two readings under the setting,
     the number of classes by BIC and the first test's p behind them, how many simulated data sets
-    and subsets they rest on, the seed of the fits, and the adjusted Rand index of their own
-    two-class labels against the frozen two-class mixture's labels of the same units."""
+    they rest on and how many stability subsets (empty where none were drawn), the seed of the
+    fits, and the adjusted Rand index of their own two-class labels against the frozen two-class
+    mixture's labels of the same units."""
     numbers, fits = decide(points, counts, seed, TEST_REPEATS, SUBSETS, None)
     check_reading = ""
     if not np.isnan(numbers["claimed_classes"]):
@@ -306,10 +309,13 @@ def refit(points, counts, seed, level, valley_limit, frozen_two):
     readings = statement(numbers, level, valley_limit, check_reading)
     own_labels = hard_labels(points, fits[2])
     frozen_labels = hard_labels(points, frozen_two)
+    subsets = np.nan  # the stability subsets the readings rest on, where any were drawn
+    if not (np.isnan(numbers["two_share"]) and np.isnan(numbers["many_share"])):
+        subsets = SUBSETS
     return {
         "new_reading_1": readings["reading_1"], "new_reading_2": readings["reading_2"],
         "new_bic_classes": numbers["bic_classes"], "new_p_one_two": numbers["p_one_two"],
-        "new_drawn_one_two": numbers["drawn_one_two"], "new_subsets": SUBSETS, "refit_seed": seed,
+        "new_drawn_one_two": numbers["drawn_one_two"], "new_subsets": subsets, "refit_seed": seed,
         "rand_index": float(adjusted_rand_score(frozen_labels, own_labels)),
     }
 
@@ -417,7 +423,10 @@ def plot_transfer(ax, analysis, fit, numbers, scaling, units, assigned):
         ax.scatter(logs[names[0]][beyond], logs[names[1]][beyond], s=30, color=colour, marker="x")
         classes.draw_class_ellipse(ax, numbers, k, 0, 1, scaling, names, colour)
     ax.set_xlabel(f"log10 {names[0]}")
-    ax.set_ylabel(f"log10 size of {names[1]}")
+    if names[1] in classes.NEGATIVE_FEATURES:
+        ax.set_ylabel(f"log10 size of {names[1]}")  # a downward slope: the log is taken of its size
+    else:
+        ax.set_ylabel(f"log10 {names[1]}")
     ax.set_title(f"{analysis}, {fit}: {len(units)} new units, {int(unmatched.sum())} unmatched", fontsize=9)
     ax.legend(fontsize=7)
 

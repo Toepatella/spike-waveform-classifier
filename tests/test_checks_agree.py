@@ -715,7 +715,8 @@ def test_waited_at_an_earlier_size():
 
 def test_refit_recount_agrees(monkeypatch):
     """A new session's own number of classes by BIC and its Rand index against the frozen
-    two-class mixture, recounted by the checks from the seed, equal those of replication.refit."""
+    two-class mixture, recounted by the checks from the seed, equal those of replication.refit;
+    a row with stability subsets where none were drawn, or none where some were, is found."""
     monkeypatch.setattr(replication, "TEST_REPEATS", 19)  # quick readings: the fits are the same
     monkeypatch.setattr(replication, "SUBSETS", 10)
     rng = np.random.default_rng(16)
@@ -743,5 +744,8 @@ def test_refit_recount_agrees(monkeypatch):
         assert "rand_index" in checks.refit_problems(changed, recount, 0.05, 1.0)
         changed = dict(row)
         changed["new_reading_1"] = "two classes" if row["new_reading_1"] == "no classes shown" else "no classes shown"
+        assert len(checks.refit_problems(changed, recount, 0.05, 1.0)) > 0
+        changed = dict(row)
+        changed["new_subsets"] = 10 if pd.isna(row["new_subsets"]) else np.nan  # subsets where none were drawn, or none where some were
         assert len(checks.refit_problems(changed, recount, 0.05, 1.0)) > 0
     assert seen == [2, 1]

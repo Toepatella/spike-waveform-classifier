@@ -2642,7 +2642,9 @@ def refit_recount(points, features, seed, frozen_two):
 def refit_problems(row, recount, level, valley_limit):
     """What is wrong in the cells of a tested row that come from the new session fitted alone:
     its number of classes by BIC and its Rand index (recounted from the fits); that its test drew
-    999 data sets, on their grid, and its stability 200 subsets; that its first reading is the
+    999 data sets, on their grid, and its stability 200 subsets where the rules draw one (the first
+    test rejecting at the loosest setting's level, with a valley below its limit) and none where
+    they do not (with fewer than three classes by BIC); that its first reading is the
     one rule 10 gives as far as it can be told without the simulations (no classes shown unless
     BIC chooses two or more and the test rejects at the frozen round's level; then two classes
     only with a valley); and the verdict that follows."""
@@ -2653,8 +2655,12 @@ def refit_problems(row, recount, level, valley_limit):
         wrong.append("rand_index")
     for text in simulation_test_problems(row["new_p_one_two"], row["new_drawn_one_two"]):
         wrong.append(f"the new session's test of 1 against 2: {text}")
-    if not row["new_subsets"] == STABILITY_SUBSETS:
+    first_level, first_limit = SETTINGS[0]
+    drawn = bool(recount["bic_classes"] >= 2 and row["new_p_one_two"] <= first_level and recount["two_valley"] < first_limit)
+    if drawn and not row["new_subsets"] == STABILITY_SUBSETS:
         wrong.append(f"the new session's readings: not {STABILITY_SUBSETS} stability subsets")
+    if not drawn and recount["bic_classes"] < 3 and not is_empty(row["new_subsets"]):
+        wrong.append("the new session's readings: a number of stability subsets where none was drawn")
     first_rejects = bool(recount["bic_classes"] >= 2 and row["new_p_one_two"] <= level)
     if not first_rejects:
         allowed = ["no classes shown"]

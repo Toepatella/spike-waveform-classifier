@@ -339,6 +339,13 @@ Rules:
       fewer metrics were exported for its curation; its quality_metrics.csv holds all 31 columns,
       filled for all 409 curated units. Without the copies, the four sortings of the two sessions
       hold the same nine properties.)
+      (Dated correction, 2026-11-13, after the review of round 2; the decision and its code are
+      unchanged: the properties left out are metric values saved with the sorting at its
+      curation, not copies of the table, whose values they do not equal for most units in any of
+      the four sortings. The PFC metrics table of 2026-07-20 holds all 31 columns for all 409
+      curated units, and the nine columns the analysis reads have no empty cell; eight other
+      columns are partly empty, as in the other sortings. The recording lab gave the missing
+      properties' cause as probable, not certain.)
     - Transfer, in each area with at least 10 main units, for each analysis that had started: the
       frozen model labels the new units. An analysis is not tested in an area where more than 5%
       of the new session's main units lack one of its features (rule 1), and makes no claim

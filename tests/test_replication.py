@@ -127,9 +127,10 @@ def test_session_classifier(monkeypatch):
 
 
 def test_refit_and_verdict(monkeypatch):
-    """New units with the same two groups as the frozen mixture read "two classes" and agree with
-    its labels: replicated. One group only is not replicated; a frozen fit without two classes has
-    nothing to replicate."""
+    """New units with the same two groups as the frozen mixture read "two classes", rest on the
+    stability subsets and agree with its labels: replicated. One group only reads "no classes
+    shown", draws no subsets and is not replicated; a frozen fit without two classes has nothing to
+    replicate. Would catch subsets written where none were drawn."""
     monkeypatch.setattr(replication, "TEST_REPEATS", 19)
     monkeypatch.setattr(replication, "SUBSETS", 10)
     frozen_two = fit_mixture(two_groups(1, [40, 60], 6.0), 2, 20, 0)
@@ -142,6 +143,7 @@ def test_refit_and_verdict(monkeypatch):
     one_group = two_groups(3, [60, 0], 0.0)
     result = replication.refit(one_group, [1, 2, 3], 0, 0.05, 1.0, frozen_two)
     assert result["new_reading_1"] == "no classes shown"
+    assert np.isnan(result["new_subsets"])  # no stability was drawn
     assert replication.verdict("two classes", result["new_reading_1"], result["rand_index"]) == "not replicated"
     assert replication.verdict("two classes", "two classes", 0.79) == "not replicated"
     assert replication.verdict("two classes", "two classes", REPLICATED_RAND) == "replicated"
