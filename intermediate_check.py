@@ -14,6 +14,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 from sklearn.metrics import adjusted_rand_score
+from threadpoolctl import threadpool_limits
 
 import classes
 from class_outside import FIRING, class_differences
@@ -375,6 +376,7 @@ def main(sessions, name):
     """Run the check on every analysis with statements in every area's fit of the model file
     written under `name` for these sessions (the pool, or a fold's training sessions), and write
     the table. Fits whose claimed number of classes is under three get no row."""
+    threadpool_limits(1)  # one thread, so that a fit gives the same numbers in every process
     classes.refuse_frozen_name(name)
     model = classes.load_model(name)
     table = classes.load_table(sessions)

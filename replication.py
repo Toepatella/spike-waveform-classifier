@@ -16,6 +16,7 @@ from scipy import special, stats
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import adjusted_rand_score
 from sklearn.model_selection import RepeatedStratifiedKFold, permutation_test_score
+from threadpoolctl import threadpool_limits
 
 import classes
 from class_calibration import adopted_settings, file_hash
@@ -336,6 +337,7 @@ def main(new_session):
     PROCESSES at a time, each in a process of its own on one thread. A fit whose refit or
     classifier fails is written as "error" with the reason. The run ends with an error, after the
     table is written, if one failed or the table had to be written under another name."""
+    threadpool_limits(1)  # one thread, so that a fit gives the same numbers in every process
     earlier = earlier_sessions(new_session)
     classes.require_same_chain(earlier + [new_session])
     model, frozen_statements = load_frozen(earlier)

@@ -17,11 +17,12 @@ import pandas as pd
 from scipy import optimize, special, stats
 from sklearn.metrics import adjusted_rand_score
 from sklearn.mixture import GaussianMixture
+from threadpoolctl import threadpool_limits
 
 from features import FEATURES, waveform_features
 from good_cells import contamination_from_pairs
 from load_data import OUTPUT_DIR, PROJECT_DIR, chain_steps, load_analyzer, load_broadband_provenance
-from sessions import REFERENCE_SESSION, SESSIONS, dataset_name, sessions_from_command_line
+from sessions import SESSIONS, dataset_name, sessions_from_command_line
 
 # Copies of the unit table and metric histograms made with commit 0cb6002, before the session
 # input, the new columns and Task 2 were added
@@ -1015,16 +1016,12 @@ def check_class_units(sessions, run_name):
     return problems_result(name, problems, detail)
 
 
-def reference_scaling(units, features, masks):
-    """The scaling a round's model must hold: that of the frozen model of the reference session's
-    round if there is one, otherwise the mean and SD of each feature's log10 over the reference
-    session's main units in that session's analysed areas."""
-    frozen = PROJECT_DIR / "models" / f"class_model_{REFERENCE_SESSION}.json"
-    if frozen.exists():
-        with open(frozen, encoding="utf-8") as f:
-            return json.load(f)["scaling"]
-    reference = masks["main"] & units.analysed & (units.session == REFERENCE_SESSION)
-    logs = log_points(features[reference.to_numpy()], ANALYSIS_FEATURES["nine_feature"])
+def scaling_recount(units, features, masks):
+    """The scaling a model must hold (rule 3), recounted here: the mean and SD (divisor n) of each
+    feature's log10 over the main units of the analysed areas of the sessions fitted together,
+    each feature's missing values left out."""
+    members = masks["main"] & units.analysed
+    logs = log_points(features[members.to_numpy()], ANALYSIS_FEATURES["nine_feature"])
     scaling = {}
     for place, feature in enumerate(ANALYSIS_FEATURES["nine_feature"]):
         scaling[feature] = {"mean": float(np.nanmean(logs[:, place])), "sd": float(np.nanstd(logs[:, place]))}
@@ -1082,16 +1079,17 @@ def in_width_order(probabilities, width):
 
 
 def check_class_model(sessions, run_name):
-    """The saved model reproduces the class tables. It names the round's sessions and the
-    reference session, and holds exactly the fits whose main version was fitted, each with
-    exactly its other fitted versions. Its scaling is the frozen first round's, or the mean and SD
-    of each feature's log10 over the reference session's main units. Every saved mixture of
-    every version gives the log-likelihood, ICL and smallest class of its row in the fits table,
-    and has its classes in order of trough-to-peak. The main version's chosen mixture gives each
-    unit's probabilities, class, distances and unmatched mark; the unmatched threshold is found
-    again by fitting the ten folds, with its rank and in-sample value. Frozen copies of the model
-    and of the statements in models/, if there are any, have their SHA-256 written in
-    analysis_plan.md and the same content as the outputs. Skipped if there is no model file."""
+    """The saved model reproduces the class tables. It names the sessions fitted, and holds
+    exactly the fits whose main version was fitted, each with exactly its other fitted versions.
+    Its scaling is the mean and SD of each feature's log10 over the main units of the analysed
+    areas of those sessions (rule 3), and a number for every feature: a feature that none of
+    those units has fails. Every saved mixture of every version gives the log-likelihood, ICL
+    and smallest class of its row in the fits table, and has its classes in order of
+    trough-to-peak. The main version's chosen mixture gives each unit's probabilities, class,
+    distances and unmatched mark; the unmatched threshold is found again by fitting the ten
+    folds, with its rank and in-sample value. Frozen copies of the model and of the statements in
+    models/, if there are any, have their SHA-256 written in analysis_plan.md and the same
+    content as the outputs. Skipped if there is no model file."""
     name = "class model"
     path = OUTPUT_DIR / f"class_model_{run_name}.json"
     if not path.exists():
@@ -1104,8 +1102,8 @@ def check_class_model(sessions, run_name):
     units, features, firing, masks = load_round(sessions)
     areas = analysed_areas(sessions)
     problems = []
-    if model.get("sessions") != list(sessions) or model.get("reference_session") != REFERENCE_SESSION:
-        problems.append("the model does not name this round's sessions and the reference session")
+    if model.get("sessions") != list(sessions):
+        problems.append("the model does not name the sessions fitted")
     expected = expected_fits(fits, areas + [ALL_AREAS_FIT], list(ANALYSIS_FEATURES))
     saved_pairs = []
     for analysis, saved_fits in model["fits"].items():
@@ -1113,7 +1111,7 @@ def check_class_model(sessions, run_name):
             saved_pairs.append((analysis, fit))
     if sorted(saved_pairs) != sorted(expected):
         problems.append("the model does not hold exactly the fits whose main version was fitted")
-    expected_scaling = reference_scaling(units, features, masks)
+    expected_scaling = scaling_recount(units, features, masks)
     for feature in ANALYSIS_FEATURES["nine_feature"]:
         saved = model["scaling"].get(feature, {"mean": np.nan, "sd": np.nan})
         same_mean = same_number(saved["mean"], expected_scaling[feature]["mean"], 1e-12)
@@ -3110,6 +3108,7 @@ def check_calibration():
 def main(sessions):
     """Run the checks on each listed session's outputs and on the class tables fitted to those
     sessions together; exit with status 1 if any fails."""
+    threadpool_limits(1)  # one thread, so that a fit gives the same numbers in every process
     results = []
     analyzers_by_session = {}
     for session in sessions:

@@ -111,6 +111,20 @@ def test_cells():
     assert len(set(two)) == len(two)
 
 
+def test_main_lists_the_cells(capsys):
+    """`class_calibration.py list <features>` prints the cells of that number of features in the
+    order they are run, one "<truth> <units> <features>" per line; arguments of no listed form
+    stop the run."""
+    cal.main(["list", "2"])
+    printed = capsys.readouterr().out.splitlines()
+    expected = []
+    for truth, units, repeats in cal.cells(2):
+        expected.append(f"{truth} {units} 2")
+    assert printed == expected
+    with pytest.raises(SystemExit):
+        cal.main(["list"])
+
+
 def test_true_valley_ratio():
     """Two classes 4 SD apart have a deep valley; 2 SD apart with unequal weights they have none;
     one class and skewed truths have no Gaussian-mixture density to follow."""

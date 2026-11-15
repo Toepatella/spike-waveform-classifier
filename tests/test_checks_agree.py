@@ -246,8 +246,12 @@ def test_width_boundaries_agree():
 
 def made_up_round(tmp_path, monkeypatch):
     """Two made-up sessions written as unit, feature and firing tables: both analyse PFC, only
-    the second analyses OFC, and neither analyses the white matter. One main unit has no lower
-    bound of its contamination. Returns the sessions."""
+    the second analyses OFC, and neither analyses the white matter. Unit 1 of each session is a
+    main unit without a lower bound of its contamination, and unit 3 a main unit near the
+    white-matter limit. Every feature of the nine-feature analysis but trough-to-peak is drawn
+    from a range 1.6 times as large in size in the second session (the two downward slopes more
+    negative), and unit 2 of each session lacks its half-width. Every unit's LvR is 1. Returns
+    the sessions."""
     made_up = {
         "first": {"probes": {"PFC": ["PFC"], "HPC": ["CA3"]}},
         "second": {"probes": {"PFC": ["PFC", "OFC"], "HPC": ["CA3"]}},
@@ -256,6 +260,7 @@ def made_up_round(tmp_path, monkeypatch):
         monkeypatch.setattr(module, "SESSIONS", made_up)
         monkeypatch.setattr(module, "OUTPUT_DIR", tmp_path)
     rng = np.random.default_rng(8)
+    other_features = np.random.default_rng(9)  # no column drawn from rng depends on the draws of this one
     for session in made_up:
         probes = ["PFC"] * 12 + ["HPC"] * 8
         # the last three: units labelled PFC on the HPC probe, where no session analyses PFC
@@ -270,15 +275,200 @@ def made_up_round(tmp_path, monkeypatch):
             "near_wm_limit": rng.random(count) < 0.2,
         })
         units.loc[1, "main_analysis"] = True
+        units.loc[3, "main_analysis"] = True
+        units.loc[3, "near_wm_limit"] = True
         features = units[["session", "probe", "unit_id", "phy_cluster_id", "area"]].copy()
         features["bombcell_non_somatic"] = rng.random(count) < 0.2
         features["trough_to_peak_ms"] = rng.uniform(0.2, 0.9, count)
+        larger = 1.0
+        if session == "second":
+            larger = 1.6
+        features["half_width_ms"] = other_features.uniform(0.1, 0.4, count) * larger
+        features["peak_trough_ratio"] = other_features.uniform(0.1, 1.0, count) * larger
+        features["recovery_slope"] = -other_features.uniform(0.5, 5.0, count) * larger  # a downward slope
+        features["peak_decay_ms"] = other_features.uniform(0.2, 2.0, count) * larger
+        features["falling_phase_ms"] = other_features.uniform(0.05, 0.3, count) * larger
+        features["rising_phase_ms"] = other_features.uniform(0.1, 0.6, count) * larger
+        features["fall_slope"] = -other_features.uniform(1.0, 10.0, count) * larger  # a downward slope
+        features["rise_slope"] = other_features.uniform(0.5, 5.0, count) * larger
+        features.loc[2, "half_width_ms"] = np.nan
         firing = units[["session", "probe", "unit_id"]].copy()
         firing["rate_hz"] = rng.uniform(0.5, 20, count)
+        firing["lvr"] = 1.0  # class_summary reads it
         units.to_csv(tmp_path / f"good_cells_{session}.csv", index=False)
         features.to_csv(tmp_path / f"features_{session}.csv", index=False)
         firing.to_csv(tmp_path / f"firing_{session}.csv", index=False)
     return list(made_up)
+
+
+def test_the_scaling_agrees_over_two_sessions(tmp_path, monkeypatch):
+    """The checks' recount of the scaling agrees with classes.fit_scaling over the main units of
+    the analysed areas of two made-up sessions together, whose values differ, the missing values
+    left out; neither is the first session's own scaling, and neither reads a model frozen under
+    either session's name in models/."""
+    sessions = made_up_round(tmp_path, monkeypatch)
+    for module in [classes, checks]:
+        monkeypatch.setattr(module, "PROJECT_DIR", tmp_path)
+    (tmp_path / "models").mkdir()
+    decoy = {}
+    for feature in checks.ANALYSIS_FEATURES["nine_feature"]:
+        decoy[feature] = {"mean": 5.0, "sd": 9.0}
+    for session in sessions:
+        with open(tmp_path / "models" / f"class_model_{session}.json", "w", encoding="utf-8") as f:
+            json.dump({"sessions": [session], "scaling": decoy, "fits": {}}, f)
+    table = classes.load_table(sessions)
+    masks = versions(table)
+    by_code = classes.fit_scaling(table, masks["main"] & table.analysed)
+    units, features, firing, check_masks = checks.load_round(sessions)
+    by_checks = checks.scaling_recount(units, features, check_masks)
+    assert sorted(by_checks) == sorted(by_code) == sorted(checks.ANALYSIS_FEATURES["nine_feature"])
+    for feature in by_code:
+        assert by_checks[feature]["mean"] == pytest.approx(by_code[feature]["mean"], abs=1e-12), feature
+        assert by_checks[feature]["sd"] == pytest.approx(by_code[feature]["sd"], abs=1e-12), feature
+        assert by_code[feature]["mean"] != 5.0
+    first_alone = classes.fit_scaling(table, masks["main"] & table.analysed & (table.session == "first"))
+    assert abs(by_code["half_width_ms"]["mean"] - first_alone["half_width_ms"]["mean"]) > 0.05
+
+
+def fit_made_up_round(monkeypatch, sessions, name):
+    """Run classes.main on made-up sessions under `name`. The adopted setting stood in for is of
+    nine features, which no made-up fit is large enough for, so only the width side check is
+    fitted; the chain check, the waveform vectors and the figures are stood in for."""
+    monkeypatch.setattr(classes, "require_same_chain", lambda sessions_listed: None)
+    monkeypatch.setattr(classes, "adopted_settings", lambda: ({9: (0.05, 1.0)}, None))
+    monkeypatch.setattr(classes, "load_vectors", lambda sessions_listed, units: (np.zeros((len(units), 10)), np.arange(10)))
+    monkeypatch.setattr(classes, "plot_map", lambda *arguments: None)
+    monkeypatch.setattr(classes, "plot_waveform_pca", lambda *arguments: None)
+    classes.main(sessions, name)
+
+
+def write_model(folder, name, model):
+    """Write a model file under `name`, as classes.main writes it."""
+    with open(folder / f"class_model_{name}.json", "w", encoding="utf-8") as f:
+        json.dump(model, f, indent=1)
+
+
+def test_the_model_check_recounts_the_scaling_and_the_sessions(tmp_path, monkeypatch):
+    """checks.check_class_model passes the model that classes.main fits to two made-up sessions
+    together, whose values differ, with main units outside the analysed areas, analysed units
+    outside the main analysis and main units near the white-matter limit, while models frozen
+    under either session's name and under the pool's name are in models/. It fails the same model
+    naming the first session alone, the two sessions in the other order, or the two with a third
+    between them (a list of the same name), or without its sessions; with the mean or the SD of
+    any feature moved by 1e-11, or without the scaling of a feature that no fit uses; and the
+    model that classes.main fits with the scaling of the first session's units alone."""
+    sessions = made_up_round(tmp_path, monkeypatch)
+    for module in [classes, checks]:
+        monkeypatch.setattr(module, "PROJECT_DIR", tmp_path)
+    monkeypatch.setattr(classes, "pool_sessions", lambda: sessions)
+    (tmp_path / "models").mkdir()
+    decoy = {}
+    for feature in checks.ANALYSIS_FEATURES["nine_feature"]:
+        decoy[feature] = {"mean": 5.0, "sd": 9.0}
+    for session in sessions:
+        write_model(tmp_path / "models", session, {"sessions": [session], "scaling": decoy, "fits": {}})
+    write_model(tmp_path / "models", "pooled_first_to_second", {"sessions": sessions, "scaling": decoy, "fits": {}})
+    fit_made_up_round(monkeypatch, sessions, "made_up_pool")
+    with open(tmp_path / "class_model_made_up_pool.json", encoding="utf-8") as f:
+        model = json.load(f)
+    assert list(model["fits"]["width"]) == ["all_areas"]  # a fit whose mixtures the check recounts
+    assert checks.check_class_model(sessions, "made_up_pool")
+    for named in [["first"], ["second", "first"], ["first", "third", "second"]]:
+        changed = json.loads(json.dumps(model))
+        changed["sessions"] = named
+        write_model(tmp_path, "made_up_pool", changed)
+        assert not checks.check_class_model(sessions, "made_up_pool"), named
+    changed = json.loads(json.dumps(model))
+    del changed["sessions"]
+    write_model(tmp_path, "made_up_pool", changed)
+    assert not checks.check_class_model(sessions, "made_up_pool")
+    # a move this small leaves the width fit's recounted numbers within their tolerances
+    for feature in checks.ANALYSIS_FEATURES["nine_feature"]:
+        for number in ["mean", "sd"]:
+            changed = json.loads(json.dumps(model))
+            changed["scaling"][feature][number] = changed["scaling"][feature][number] + 1e-11
+            write_model(tmp_path, "made_up_pool", changed)
+            assert not checks.check_class_model(sessions, "made_up_pool"), (feature, number)
+    changed = json.loads(json.dumps(model))
+    del changed["scaling"]["rise_slope"]
+    write_model(tmp_path, "made_up_pool", changed)
+    assert not checks.check_class_model(sessions, "made_up_pool")
+    pooled = classes.fit_scaling
+    monkeypatch.setattr(classes, "fit_scaling", lambda table, members: pooled(table, members & (table.session == "first")))
+    fit_made_up_round(monkeypatch, sessions, "made_up_first_scaling")
+    assert not checks.check_class_model(sessions, "made_up_first_scaling")
+
+
+def test_the_model_check_fails_a_scaling_that_no_unit_gives(tmp_path, monkeypatch, capsys):
+    """checks.check_class_model fails the model that classes.main fits to two made-up sessions in
+    which no unit has a rise slope, whose scaling of the rise slope is missing as its recount is,
+    and the same model without that feature's scaling; in both, that scaling is the only
+    problem."""
+    sessions = made_up_round(tmp_path, monkeypatch)
+    for module in [classes, checks]:
+        monkeypatch.setattr(module, "PROJECT_DIR", tmp_path)
+    for session in sessions:
+        features = pd.read_csv(tmp_path / f"features_{session}.csv")
+        features["rise_slope"] = np.nan
+        features.to_csv(tmp_path / f"features_{session}.csv", index=False)
+    fit_made_up_round(monkeypatch, sessions, "made_up_pool")
+    with open(tmp_path / "class_model_made_up_pool.json", encoding="utf-8") as f:
+        model = json.load(f)
+    assert list(model["fits"]["width"]) == ["all_areas"]  # a fit whose mixtures the check recounts
+    assert np.isnan(model["scaling"]["rise_slope"]["mean"])
+    capsys.readouterr()
+    assert not checks.check_class_model(sessions, "made_up_pool")
+    assert "1 problems, first: scaling of rise_slope" in capsys.readouterr().out
+    del model["scaling"]["rise_slope"]
+    write_model(tmp_path, "made_up_pool", model)
+    assert not checks.check_class_model(sessions, "made_up_pool")
+    assert "1 problems, first: scaling of rise_slope" in capsys.readouterr().out
+
+
+def test_the_model_check_compares_the_frozen_copies(tmp_path, monkeypatch):
+    """checks.check_class_model passes a model and statements frozen in models/ under the name
+    checked, with both SHA-256 in analysis_plan.md and the content of the outputs. It fails with
+    either SHA-256 left out of analysis_plan.md, with the frozen model or the statements of the
+    outputs changed, without the statements of the outputs, and with either frozen copy alone."""
+    sessions = made_up_round(tmp_path, monkeypatch)
+    for module in [classes, checks]:
+        monkeypatch.setattr(module, "PROJECT_DIR", tmp_path)
+    fit_made_up_round(monkeypatch, sessions, "made_up_pool")
+    statements = tmp_path / "class_statements_made_up_pool.csv"
+    statements.write_text("analysis,fit\n", encoding="utf-8")  # the check reads it only as text
+    (tmp_path / "models").mkdir()
+    frozen_model = tmp_path / "models" / "class_model_made_up_pool.json"
+    frozen_statements = tmp_path / "models" / "class_statements_made_up_pool.csv"
+    frozen_model.write_bytes((tmp_path / "class_model_made_up_pool.json").read_bytes())
+    frozen_statements.write_bytes(statements.read_bytes())
+    model_line = checks.text_sha256(frozen_model)
+    statements_line = checks.text_sha256(frozen_statements)
+    plan = tmp_path / "analysis_plan.md"
+    plan.write_text(f"{model_line}\n{statements_line}\n", encoding="utf-8")
+    assert checks.check_class_model(sessions, "made_up_pool")
+    plan.write_text(f"{statements_line}\n", encoding="utf-8")
+    assert not checks.check_class_model(sessions, "made_up_pool")
+    plan.write_text(f"{model_line}\n", encoding="utf-8")
+    assert not checks.check_class_model(sessions, "made_up_pool")
+    plan.write_text(f"{model_line}\n{statements_line}\n", encoding="utf-8")
+    statements.write_text("analysis,fit\nwidth,all_areas\n", encoding="utf-8")
+    assert not checks.check_class_model(sessions, "made_up_pool")
+    statements.unlink()
+    assert not checks.check_class_model(sessions, "made_up_pool")
+    statements.write_bytes(frozen_statements.read_bytes())
+    with open(frozen_model, encoding="utf-8") as f:
+        changed = json.load(f)
+    changed["sessions"] = ["first"]
+    write_model(tmp_path / "models", "made_up_pool", changed)
+    plan.write_text(f"{checks.text_sha256(frozen_model)}\n{statements_line}\n", encoding="utf-8")
+    assert not checks.check_class_model(sessions, "made_up_pool")
+    frozen_model.write_bytes((tmp_path / "class_model_made_up_pool.json").read_bytes())
+    plan.write_text(f"{model_line}\n{statements_line}\n", encoding="utf-8")
+    frozen_statements.unlink()
+    assert not checks.check_class_model(sessions, "made_up_pool")
+    frozen_statements.write_bytes(statements.read_bytes())
+    frozen_model.unlink()
+    assert not checks.check_class_model(sessions, "made_up_pool")
 
 
 def test_fit_members_and_versions_agree(tmp_path, monkeypatch):
@@ -300,7 +490,7 @@ def test_fit_members_and_versions_agree(tmp_path, monkeypatch):
     assert list(masks) == list(by_report)
     for version in masks:
         assert list(masks[version]) == list(by_report[version])
-    assert bool(masks["main without likely contaminated"].iloc[1])  # the unit without a lower bound
+    assert bool(masks["main without likely contaminated"].iloc[1])  # the first session's unit without a lower bound
 
 
 def test_no_claim_reason_agrees():

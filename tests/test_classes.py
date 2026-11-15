@@ -12,9 +12,9 @@ import class_statements
 import classes
 import intermediate_check
 import sessions
-from mixture import fit_mixture, hard_labels, sample_mixture
+from load_data import PROJECT_DIR
+from mixture import fit_mixture, hard_labels, log_likelihood, sample_mixture
 from report import versions
-from sessions import REFERENCE_SESSION
 
 # The rule's numbers as analysis_plan.md states them, written out here rather than imported
 UNCERTAIN_BELOW = 0.9
@@ -34,13 +34,13 @@ BROAD = {
 
 
 def made_up_table(seed, narrow_units, broad_units):
-    """A unit table of one area ("PFC") of the reference session with a narrow and a broad group:
-    each feature is its group's centre times 10 to a Gaussian of SD 0.05. Every unit is in the
-    main and SNR-only versions; the first two thirds are in the strict version."""
+    """A unit table of one area ("PFC") of a made-up session, "first", with a narrow and a broad
+    group: each feature is its group's centre times 10 to a Gaussian of SD 0.05. Every unit is in
+    the main and SNR-only versions; the first two thirds are in the strict version."""
     rng = np.random.default_rng(seed)
     units = narrow_units + broad_units
     table = pd.DataFrame({
-        "session": REFERENCE_SESSION, "probe": "PFC", "unit_id": np.arange(units),
+        "session": "first", "probe": "PFC", "unit_id": np.arange(units),
         "phy_cluster_id": np.arange(units) + 1000, "area": "PFC", "analysed": True,
         "main_analysis": True, "main_analysis_snr_only": True,
         "main_analysis_strict": np.arange(units) % 3 != 2,
@@ -92,7 +92,7 @@ def test_log_features():
     assert np.isnan(logs.recovery_slope[2])  # an upward value where the feature is a downward slope
 
 
-def test_scaling_gives_z_scores_on_the_reference_units():
+def test_scaling_gives_z_scores_on_the_units_it_comes_from():
     """On the units the scaling comes from, every feature of every analysis has mean 0 and SD 1."""
     table = made_up_table(0, 30, 45)
     scaling = classes.fit_scaling(table, table.main_analysis)
@@ -103,12 +103,27 @@ def test_scaling_gives_z_scores_on_the_reference_units():
         assert np.allclose(points.std(axis=0), 1.0, atol=1e-9)
 
 
-def test_scaling_needs_the_reference_session():
-    """Without units of the reference session there is nothing to scale by."""
-    table = made_up_table(0, 30, 45)
-    table["session"] = "another session"
+def test_the_scaling_is_taken_over_every_session_given():
+    """The scaling is the mean and SD (divisor n) of each feature's log10 over the units given of
+    every session together, here two sessions whose values differ, so that neither session's
+    own constants are taken; a missing value is left out of its feature. Without units there is
+    nothing to scale by."""
+    first = made_up_table(0, 30, 45)
+    second = made_up_table(1, 30, 45)
+    second["session"] = "second"
+    second["trough_to_peak_ms"] = second["trough_to_peak_ms"] * 2
+    table = pd.concat([first, second], ignore_index=True)
+    table.loc[3, "peak_decay_ms"] = np.nan
+    scaling = classes.fit_scaling(table, table.main_analysis)
+    widths = np.log10(table["trough_to_peak_ms"].to_numpy())
+    assert scaling["trough_to_peak_ms"]["mean"] == pytest.approx(widths.mean(), abs=1e-12)
+    assert scaling["trough_to_peak_ms"]["sd"] == pytest.approx(widths.std(), abs=1e-12)
+    decays = np.log10(table["peak_decay_ms"].to_numpy())
+    assert scaling["peak_decay_ms"]["mean"] == pytest.approx(np.nanmean(decays), abs=1e-12)
+    alone = classes.fit_scaling(first, first.main_analysis)
+    assert abs(scaling["trough_to_peak_ms"]["mean"] - alone["trough_to_peak_ms"]["mean"]) > 0.1
     with pytest.raises(ValueError):
-        classes.fit_scaling(table, table.main_analysis)
+        classes.fit_scaling(table, table.session == "third")
 
 
 def test_number_by_width():
@@ -418,21 +433,6 @@ def test_a_version_with_fewer_units_than_classes_is_not_fitted():
     assert statuses["main"] == "fitted"
 
 
-def test_round_scaling_is_read_from_the_frozen_model(tmp_path, monkeypatch):
-    """Before the reference session's round is frozen the scaling is fitted on its main units;
-    afterwards it is read from the frozen model, whatever the table then holds."""
-    table = made_up_table(0, 30, 45)
-    masks = versions(table)
-    monkeypatch.setattr(classes, "PROJECT_DIR", tmp_path)
-    fitted = classes.round_scaling(table, masks)
-    assert fitted == classes.fit_scaling(table, masks["main"])
-    (tmp_path / "models").mkdir()
-    frozen = {"scaling": {"trough_to_peak_ms": {"mean": -0.3, "sd": 0.2}}}
-    with open(tmp_path / "models" / f"class_model_{REFERENCE_SESSION}.json", "w", encoding="utf-8") as f:
-        json.dump(frozen, f)
-    assert classes.round_scaling(table, masks) == frozen["scaling"]
-
-
 def test_width_boundary():
     """The side check's boundary lies between the two groups' trough-to-peak centres."""
     table = made_up_table(3, 30, 45)
@@ -598,12 +598,21 @@ def test_classes_main_needs_the_chain_tables(tmp_path, monkeypatch):
 def test_classes_main_writes_under_the_name_given(tmp_path, monkeypatch):
     """classes.main writes its fits table, unit table, summary and model under the name it is
     given and nothing under any other name, and the model records the sessions it was fitted to,
-    not the pool, which holds one session more here, as for a fold. The figures are not drawn;
-    each figure function is given the same name."""
+    not the pool, which holds one session more here, as for a fold. Its scaling is taken over
+    the units fitted, not read from a model frozen under the session's name. The figures are
+    not drawn; each figure function is given the same name."""
     table = made_up_table(3, 20, 30)
-    monkeypatch.setattr(classes, "OUTPUT_DIR", tmp_path)
+    outputs = tmp_path / "outputs"
+    outputs.mkdir()
+    (tmp_path / "models").mkdir()
+    decoy = {"sessions": ["first"], "scaling": {"trough_to_peak_ms": {"mean": 5.0, "sd": 9.0}}, "fits": {}}
+    with open(tmp_path / "models" / "class_model_first.json", "w", encoding="utf-8") as f:
+        json.dump(decoy, f)
+    made_up = {"first": {"probes": {"PFC": ["PFC"]}}, "later": {"probes": {"PFC": ["PFC"]}}}
+    monkeypatch.setattr(classes, "SESSIONS", made_up)
+    monkeypatch.setattr(classes, "OUTPUT_DIR", outputs)
     monkeypatch.setattr(classes, "PROJECT_DIR", tmp_path)
-    monkeypatch.setattr(classes, "pool_sessions", lambda: [REFERENCE_SESSION, "later"])
+    monkeypatch.setattr(classes, "pool_sessions", lambda: ["first", "later"])
     monkeypatch.setattr(classes, "adopted_settings", lambda: ({2: (0.05, 1.0)}, None))
     monkeypatch.setattr(classes, "load_table", lambda sessions_listed: table)
     monkeypatch.setattr(classes, "load_vectors", lambda sessions_listed, units: (np.zeros((len(units), 10)), np.arange(10)))
@@ -614,14 +623,98 @@ def test_classes_main_writes_under_the_name_given(tmp_path, monkeypatch):
 
     monkeypatch.setattr(classes, "plot_map", draw)
     monkeypatch.setattr(classes, "plot_waveform_pca", draw)
-    classes.main([REFERENCE_SESSION], "made_up_fold")
-    written = sorted(path.name for path in tmp_path.iterdir())
+    classes.main(["first"], "made_up_fold")
+    written = sorted(path.name for path in outputs.iterdir())
     assert written == [
         "class_fits_made_up_fold.csv", "class_model_made_up_fold.json", "class_summary_made_up_fold.csv",
         "class_units_made_up_fold.csv",
     ]
-    with open(tmp_path / "class_model_made_up_fold.json", encoding="utf-8") as f:
-        assert json.load(f)["sessions"] == [REFERENCE_SESSION]
+    with open(outputs / "class_model_made_up_fold.json", encoding="utf-8") as f:
+        model = json.load(f)
+    assert model["sessions"] == ["first"]
+    assert model["scaling"] == classes.fit_scaling(table, table.main_analysis & table.analysed)
     assert len(names_drawn) > 0
     for name in names_drawn:
         assert name == "made_up_fold"
+
+
+def test_classes_main_takes_the_scaling_over_every_session_given(tmp_path, monkeypatch):
+    """classes.main saves the scaling of the main units of the analysed areas of all the sessions
+    it is given, scales every fit's points with it, names those sessions in the order given, and
+    saves no key beside the sessions, the scaling and the fits. Here two made-up sessions whose
+    values differ are given in an order that is neither alphabetical nor the order SESSIONS lists
+    them in, and only the later analyses OFC: every fifth unit is in OFC, the next is an analysed
+    unit outside the main analysis, and the next a main unit near the white-matter limit, so the
+    PFC fit holds fewer units than the scaling. Only the width side check is fitted: 18 units are
+    too few for the two-feature analysis."""
+    first = made_up_table(3, 5, 8)
+    later = made_up_table(4, 5, 8)
+    later["session"] = "later"
+    for name in NARROW:
+        later[name] = later[name] * 1.6
+    table = pd.concat([later, first], ignore_index=True)
+    table.loc[table.index % 5 == 0, "area"] = "OFC"
+    table.loc[(table.index % 5 == 0) & (table.session == "first"), "analysed"] = False
+    table.loc[table.index % 5 == 1, "main_analysis"] = False
+    table.loc[table.index % 5 == 2, "near_wm_limit"] = True
+    outputs = tmp_path / "outputs"
+    outputs.mkdir()
+    made_up = {"first": {"probes": {"PFC": ["PFC"]}}, "later": {"probes": {"PFC": ["PFC", "OFC"]}}}
+    monkeypatch.setattr(classes, "SESSIONS", made_up)
+    monkeypatch.setattr(classes, "OUTPUT_DIR", outputs)
+    monkeypatch.setattr(classes, "PROJECT_DIR", tmp_path)
+    monkeypatch.setattr(classes, "require_same_chain", lambda sessions_listed: None)
+    monkeypatch.setattr(classes, "adopted_settings", lambda: ({2: (0.05, 1.0)}, None))
+    monkeypatch.setattr(classes, "load_table", lambda sessions_listed: table)
+    monkeypatch.setattr(classes, "load_vectors", lambda sessions_listed, units: (np.zeros((len(units), 10)), np.arange(10)))
+    monkeypatch.setattr(classes, "plot_map", lambda *arguments: None)
+    monkeypatch.setattr(classes, "plot_waveform_pca", lambda *arguments: None)
+    classes.main(["later", "first"], "made_up_pool")
+    with open(outputs / "class_model_made_up_pool.json", encoding="utf-8") as f:
+        model = json.load(f)
+    assert list(model["fits"]["width"]) == ["PFC", classes.ALL_AREAS]
+    assert sorted(model) == ["fits", "scaling", "sessions"]
+    assert model["sessions"] == ["later", "first"]
+    assert model["scaling"] == classes.fit_scaling(table, table.main_analysis & table.analysed)
+    later_alone = classes.fit_scaling(table, table.main_analysis & table.analysed & (table.session == "later"))
+    assert abs(model["scaling"]["trough_to_peak_ms"]["mean"] - later_alone["trough_to_peak_ms"]["mean"]) > 0.05
+    # the saved PFC mixtures give the fits table's likelihoods on its units in the saved constants
+    fits_table = pd.read_csv(outputs / "class_fits_made_up_pool.csv")
+    pfc = table[table.main_analysis & table.analysed & (table.area == "PFC")]
+    constants = model["scaling"]["trough_to_peak_ms"]
+    logs = np.log10(pfc.trough_to_peak_ms.to_numpy())
+    points = ((logs - constants["mean"]) / constants["sd"]).reshape(len(logs), 1)
+    for count, numbers in model["fits"]["width"]["PFC"]["numbers"].items():
+        row = fits_table[
+            (fits_table.analysis == "width") & (fits_table.fit == "PFC") & (fits_table.version == "main")
+            & (fits_table.classes == int(count))
+        ]
+        expected = row.log_likelihood.iloc[0]
+        assert log_likelihood(points, classes.from_plain(numbers)) == pytest.approx(expected, abs=1e-9), count
+
+
+def test_every_fitting_script_of_objective_1_uses_one_thread():
+    """classes.py, intermediate_check.py, class_statements.py, replication.py, checks.py and
+    class_calibration.py, the scripts of Objective 1 that fit mixtures in their own process or in
+    processes they start, each limit their own process to one thread at the start of main, before
+    anything is fitted. Would catch the limit left out of one of them, or set to another number."""
+    for script in [
+        "classes.py", "intermediate_check.py", "class_statements.py", "replication.py", "checks.py",
+        "class_calibration.py",
+    ]:
+        text = (PROJECT_DIR / script).read_text(encoding="utf-8")
+        main = text.split("\ndef main(")[1]
+        after_docstring = main.split('"""')[2]
+        assert after_docstring.startswith("\n    threadpool_limits(1)"), script
+
+
+def test_every_script_that_starts_processes_gives_them_one_thread():
+    """class_calibration.py, class_statements.py and replication.py, the scripts of Objective 1
+    that start processes, set OMP_NUM_THREADS to 1 in the function that starts them, before they
+    start: a process reads the variable when it starts, and threadpool_limits(1) reaches only its
+    own process. Would catch the line left out of one of them, set to another number, or moved
+    below the start of the processes."""
+    for script in ["class_calibration.py", "class_statements.py", "replication.py"]:
+        text = (PROJECT_DIR / script).read_text(encoding="utf-8")
+        function = text.split("ProcessPoolExecutor(max_workers=")[0].split("\ndef ")[-1]
+        assert '\n    os.environ["OMP_NUM_THREADS"] = "1"' in function, script

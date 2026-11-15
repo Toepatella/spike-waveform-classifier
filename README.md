@@ -192,8 +192,9 @@ fits the model file's mixtures again from the same seeds, and a reading whose fi
 number of classes than the model file fails. Each test by simulation also makes fits of its own,
 with 5 starts, of the units and of every simulated data set alike. Step 8 fits the new session
 alone. Steps 2, 6 and 8 run several processes at once and can take hours. The fits are small,
-so each process uses one thread; the number of threads changes the time and not the numbers.
-If step 6 or 8 cannot replace a table (it is open in another program, say), the table is
+so the steps above that fit (2, 4, 5, 6 and 8) and `checks.py` each use one thread, in their own
+process and in each process they start: that is faster, and a fit gives the same numbers in every
+process. If step 6 or 8 cannot replace a table (it is open in another program, say), the table is
 written beside it with `.unsaved.csv` in place of `.csv` and the run ends with an error; if that
 is the statements table, `freeze.py` refuses the analysis until the file is renamed or removed.
 `freeze.py` also refuses an analysis whose model file was written after its statements table:
@@ -239,9 +240,9 @@ check pending`. `checks.py` recounts the table except the random fits and the bl
 | `width` (side check, no statement) | `trough_to_peak_ms` | 15 | 24 |
 
 - Each feature enters as its log10 (the log10 of its size for the two downward slopes), then as a
-  z-score with the mean and SD of the main units of the reference session (`REFERENCE_SESSION` in
-  `sessions.py`). The constants stay fixed when sessions are added: once the reference session's
-  round is frozen they are read from its frozen model.
+  z-score with the mean and SD of the main units of the analysed areas of the sessions fitted
+  together (for the pooled analysis, every session of the pool), saved with the model. The
+  constants change when a session is added.
 - A *fit* is one analysis in one area. The fit named `all_areas` holds every analysed area and is
   descriptive only, because area and probe cannot be told apart. A unit is in an area's fit only
   where its own session analyses that area (the areas listed for its probe in `sessions.py`).
@@ -338,7 +339,7 @@ the sizes the calibration runs that truth at. A rate is empty while that cell ha
 | `class_fits_<name>.csv` | analysis, fit, version and number of classes | units, units lacking a feature, parameters, log-likelihood, BIC, ICL, the smallest class, which number BIC chooses (`chosen`) and which ICL would (`chosen_by_icl`), and Hartigan's dip test of the version's trough-to-peak (`dip`, `dip_p`; a small p speaks against a single peak) |
 | `class_units_<name>.csv` | analysis, fit and main unit | its class, its probability of each class, its distance to each class in units of that class's spread, `uncertain` (probability of its class under 0.9) and `unmatched` (farther from every class than the threshold in the model file) |
 | `class_summary_<name>.csv` | analysis, fit and class | units, share with its exact binomial 95% interval (the classes taken as given), range of trough-to-peak, the units marked uncertain (`uncertain_units`), medians of the features, rate and LvR, areas and sessions; for the side check, its boundaries in ms (`width_boundaries_ms`): the trough-to-peak at which the most probable class changes, between the centres of the narrowest and the broadest class |
-| `class_model_<name>.json` | | the scaling constants, and per analysis and fit the mixture of every eligible number of classes, the number chosen and the unmatched threshold of the main version, and the mixtures and chosen number of each other version (`other_versions`) |
+| `class_model_<name>.json` | | the sessions fitted, the scaling constants, and per analysis and fit the mixture of every eligible number of classes, the number chosen and the unmatched threshold of the main version, and the mixtures and chosen number of each other version (`other_versions`) |
 | `class_statements_<name>.csv` | analysis, fit and tested version | the numbers behind the readings (`gain_one_two` and `p_one_two` of the test, `fits_gain_one_two` between the fits that give the classes, `two_valley`, `two_share`, `two_overlap`, the same for two against three, and `many_...` for the claim of more than two), how many simulated data sets and subsets they rest on (`drawn_...`, `subsets`; empty where none was drawn), the dip test on trough-to-peak, the two readings, the failed condition, what an extra class is called, the detection rates and the fragile marks |
 | `class_versions_<name>.csv` | analysis, fit and version | the classes chosen, their shares, and the adjusted Rand index against the main version (1 for the same classes, about 0 for chance agreement) |
 | `class_agreement_<name>.csv` | fit and pair of analyses | the adjusted Rand index between the two analyses' classes |
@@ -359,6 +360,9 @@ with its own code and its own copies of the rules' numbers:
 - which fits, versions and rows there must be, why a version was not fitted, and that every fit
   converged;
 - the eligible and chosen numbers of classes;
+- the model's sessions and scaling: that it names exactly the sessions checked, in their order,
+  and that its scaling is the mean and SD of each feature's log10 over the main units of the
+  analysed areas of those sessions;
 - for every version: each saved mixture's likelihood, ICL and smallest class, each unit's class,
   the class shares and the agreement with the main version;
 - the summary and the side check's boundary;

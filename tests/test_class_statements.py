@@ -8,7 +8,6 @@ import pytest
 import class_statements
 import classes
 from report import versions
-from sessions import REFERENCE_SESSION
 from tests.test_classes import made_up_table, model_of
 
 # The rule's numbers as analysis_plan.md states them, written out here rather than imported
@@ -202,15 +201,16 @@ def test_load_reliability_needs_every_session(tmp_path, monkeypatch):
         class_statements.load_reliability(["first", "second"])
 
 
-def test_statement_groups():
+def test_statement_groups(monkeypatch):
     """On the made-up table the two-feature analysis gets three versions to read in its area; with
     an unreliable feature its rows read "no claim" and nothing is read; a model that holds an
     analysis without a setting for its number of features stops the run before anything is read."""
     table = made_up_table(1, 30, 45)
     masks = versions(table)
-    sessions = [REFERENCE_SESSION]
+    monkeypatch.setattr(classes, "SESSIONS", {"first": {"probes": {"PFC": ["PFC"]}}})
+    sessions = ["first"]
     model = model_of(table, masks, {2: (0.05, 0.9)})
-    reliable = reliability_table(REFERENCE_SESSION, {"trough_to_peak_ms": 0.99, "peak_decay_ms": 0.9})
+    reliable = reliability_table("first", {"trough_to_peak_ms": 0.99, "peak_decay_ms": 0.9})
     groups, to_read, version_rows, agreement = class_statements.statement_groups(
         sessions, table, masks, model, {2: (0.05, 0.9)}, calibrated([51, 100]), reliable, {}
     )
@@ -229,13 +229,13 @@ def test_statement_groups():
     )
     assert to_read[("two_feature", "PFC", "main")][3] == (3, "unstable")
     assert to_read[("two_feature", "PFC", "strict check")][3] == (None, "unstable")
-    unreliable = reliability_table(REFERENCE_SESSION, {"trough_to_peak_ms": 0.99, "peak_decay_ms": 0.5})
+    unreliable = reliability_table("first", {"trough_to_peak_ms": 0.99, "peak_decay_ms": 0.5})
     groups, to_read, version_rows, agreement = class_statements.statement_groups(
         sessions, table, masks, model, {2: (0.05, 0.9)}, calibrated([51, 100]), unreliable, {}
     )
     assert to_read == {}
     assert {row["reading_1"] for row in groups[0]} == {"no claim"}
-    assert groups[0][0]["failed_condition"] == f"reliability of peak_decay_ms is 0.50 in {REFERENCE_SESSION}"
+    assert groups[0][0]["failed_condition"] == "reliability of peak_decay_ms is 0.50 in first"
     with pytest.raises(SystemExit):
         class_statements.statement_groups(
             sessions, table, masks, model, {4: (0.05, 0.9)}, calibrated([51, 100]), reliable, {}

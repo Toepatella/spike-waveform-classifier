@@ -12,6 +12,7 @@ from concurrent.futures import ProcessPoolExecutor
 import numpy as np
 import pandas as pd
 from sklearn.metrics import adjusted_rand_score
+from threadpoolctl import threadpool_limits
 
 import classes
 from class_calibration import adopted_settings, largest_calibrated_size, planned_sizes
@@ -391,6 +392,7 @@ def main(sessions, name):
     thread. A version whose reading fails is written as "error" with the reason. The run ends
     with an error, after the tables are written, if a reading failed or a table had to be
     written under another name."""
+    threadpool_limits(1)  # one thread, so that a fit gives the same numbers in every process
     classes.refuse_frozen_name(name)
     settings, adopted = adopted_settings()
     reliability = load_reliability(sessions)

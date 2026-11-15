@@ -43,10 +43,6 @@ SESSIONS = {
     },
 }
 
-# The session whose main units give the scaling constants of the class fits. It stays the same when
-# sessions are added, so that saved class models remain comparable between rounds.
-REFERENCE_SESSION = "2026-07-21"
-
 
 def session_from_command_line():
     """The session named as the only command-line argument. Stops the run, listing the known

@@ -10,6 +10,7 @@ import pandas as pd
 from matplotlib.patches import Ellipse
 from scipy import stats
 from sklearn.decomposition import PCA
+from threadpoolctl import threadpool_limits
 
 from chain_check import chain_table_path
 from class_calibration import adopted_settings
@@ -20,7 +21,7 @@ from mixture import (
     lowest_score, responsibilities,
 )
 from report import versions
-from sessions import REFERENCE_SESSION, SESSIONS, dataset_name, pool_from_command_line, pool_sessions
+from sessions import SESSIONS, dataset_name, pool_from_command_line, pool_sessions
 
 # The features of each analysis (rule 2). "width" is the side check: it gets no statement.
 ANALYSES = {
@@ -103,28 +104,18 @@ def log_features(table, names):
 
 
 def fit_scaling(table, members):
-    """The mean and SD of each feature's log10 over the reference session's main units of the
-    analysed areas: {feature: {"mean": ..., "sd": ...}}."""
-    reference = table[members & (table.session == REFERENCE_SESSION)]
-    if len(reference) == 0:
-        raise ValueError(f"the reference session {REFERENCE_SESSION} is not among the sessions given")
-    logs = log_features(reference, ANALYSES["nine_feature"])
+    """The mean and SD (divisor n) of each feature's log10 over the units marked in `members`,
+    each feature's missing values left out: {feature: {"mean": ..., "sd": ...}}. Rule 3 takes
+    them over the main units of the analysed areas of the sessions fitted together. Raises
+    ValueError if no unit is marked."""
+    chosen = table[members]
+    if len(chosen) == 0:
+        raise ValueError("no units to take the scaling from")
+    logs = log_features(chosen, ANALYSES["nine_feature"])
     scaling = {}
     for name in logs.columns:
         scaling[name] = {"mean": float(logs[name].mean()), "sd": float(logs[name].std(ddof=0))}
     return scaling
-
-
-def round_scaling(table, masks):
-    """The scaling of a round's fits (rule 3). Once the reference session's own round is frozen,
-    the scaling is read from its frozen model, so that it is the same in every later round
-    whatever is added or relabelled; until then it is fitted on the reference session's main
-    units of that session's analysed areas."""
-    frozen = PROJECT_DIR / "models" / f"class_model_{REFERENCE_SESSION}.json"
-    if frozen.exists():
-        with open(frozen, encoding="utf-8") as f:
-            return json.load(f)["scaling"]
-    return fit_scaling(table, masks[MAIN] & table.analysed)
 
 
 def waits_for_calibration(analysis, settings):
@@ -651,10 +642,12 @@ def print_fits(fits_table):
 def main(sessions, name):
     """Fit every analysis in every fit and version of the listed sessions, and write under `name`
     the fits table, each main unit's class, the class summary, the model file and the figures.
-    The sessions are the pool, or some of its sessions, as a fold's training sessions. An
-    analysis that gets statements is fitted only once the calibration has adopted a setting for
-    its number of features; until then its rows in the fits table say that it waits. Nothing is
-    fitted, the side check included, before some number of features has an adopted setting."""
+    The sessions are the pool, or some of its sessions, as a fold's training sessions; the
+    scaling is taken over the main units of their analysed areas (rule 3). An analysis that gets
+    statements is fitted only once the calibration has adopted a setting for its number of
+    features; until then its rows in the fits table say that it waits. Nothing is fitted, the
+    side check included, before some number of features has an adopted setting."""
+    threadpool_limits(1)  # one thread, so that a fit gives the same numbers in every process
     refuse_frozen_name(name)
     require_same_chain(sessions)
     settings, calibration_rows = adopted_settings()
@@ -663,13 +656,13 @@ def main(sessions, name):
     table = load_table(sessions)
     masks = versions(table)
     fits_listed = fit_names(sessions)
-    scaling = round_scaling(table, masks)
+    scaling = fit_scaling(table, masks[MAIN] & table.analysed)
     fit_rows = []
     unit_tables = []
     summary_rows = []
     maps = []  # what each class map shows, drawn once the side check's boundaries are known
     side_check_boundaries = {}  # fit -> the boundaries (ms) of the width side check
-    model = {"reference_session": REFERENCE_SESSION, "sessions": sessions, "scaling": scaling, "fits": {}}
+    model = {"sessions": sessions, "scaling": scaling, "fits": {}}
     for analysis in ANALYSES:
         model["fits"][analysis] = {}
         for fit in fits_listed:

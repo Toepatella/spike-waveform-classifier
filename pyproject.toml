@@ -13,6 +13,7 @@ dependencies = [
     "scikit-learn>=1.9.1",
     "scipy>=1.18.1",
     "spikeinterface~=0.105.0",
+    "threadpoolctl>=3.7.0",
 ]
 
 [dependency-groups]

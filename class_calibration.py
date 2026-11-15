@@ -19,6 +19,7 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 import numpy as np
 import pandas as pd
 from scipy import stats
+from threadpoolctl import threadpool_limits
 
 from class_rules import decide, largest_valley_ratio, statement
 from load_data import OUTPUT_DIR, PROJECT_DIR
@@ -469,6 +470,7 @@ def summarize():
 
 def main(arguments):
     """Run one cell, list or run the cells of a number of features, or write the summary."""
+    threadpool_limits(1)  # one thread, so that a fit gives the same numbers in every process
     if arguments == ["summary"]:
         summarize()
     elif len(arguments) == 2 and arguments[0] == "list":
