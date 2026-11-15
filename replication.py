@@ -1,7 +1,6 @@
 """A new session against the classes frozen before it (analysis_plan.md, Objective 1, rule 14).
-The session's processing chain is compared with the reference session's; the frozen model labels
-the new units; the new session is fitted on its own; the frozen mixtures are scored on the new
-units; and a classifier tries to tell the new session from the earlier ones.
+The frozen model labels the new units; the new session is fitted on its own; the frozen mixtures
+are scored on the new units; and a classifier tries to tell the new session from the earlier ones.
 
 `replication.py <new session>`: the earlier sessions are those listed before it in sessions.py."""
 
@@ -25,10 +24,10 @@ from class_statements import (
     DETECTION_COLUMNS, PROCESSES, SUBSETS, TEST_REPEATS, detection_rates, load_reliability, no_claim_reason,
     write_table,
 )
-from load_data import OUTPUT_DIR, PROJECT_DIR, load_analyzer, load_metrics, load_processing_chain
+from load_data import OUTPUT_DIR, PROJECT_DIR
 from mixture import class_log_densities, eligible_class_counts, hard_labels
 from report import versions
-from sessions import REFERENCE_SESSION, SESSIONS, dataset_name, is_different_chain
+from sessions import SESSIONS, dataset_name, is_different_chain
 
 MIN_TRANSFER_UNITS = 10  # an area of the new session is tested with at least this many main units
 REPLICATED_RAND = 0.8  # replicated: the refit's classes agree with the frozen ones at least this well
@@ -39,21 +38,7 @@ CLASSIFIER_FOLDS = 10
 CLASSIFIER_REPEATS = 10
 CLASSIFIER_SHUFFLES = 1999
 DIFFER_LEVEL = 0.05  # sessions differ: the classifier's p is at or below this
-RATE_TOLERANCE_HZ = 1.0  # two sampling rates are the same within this (each probe's clock is calibrated)
 REPLICATION_SEED = 500_000_000  # added to a fit's seed: apart from every seed of the rounds' own fits
-# Processing steps and stored settings in which any difference from the reference session makes
-# the new session a different chain
-BLOCKING_STEPS = ["HighpassFilterRecording", "CommonReferenceRecording"]
-RECORDED_ONLY = ["saved results", "gain (uV per bit)", "probe", "artifact events"]  # never a different chain
-STORED_SETTINGS = {
-    "random_spikes": ["max_spikes_per_unit", "method"],
-    "waveforms": ["ms_before", "ms_after"],
-    "templates": ["ms_before", "ms_after"],
-}
-# What the probe's own settings say of its built-in high-pass filter and of its reference, site by
-# site: fact -> the name the settings are stored under
-PROBE_SETTINGS = {"probe's built-in high-pass filter": "ap_hp_filters", "probe's reference": "references"}
-CHAIN_COLUMNS = ["probe", "fact", "reference", "new", "blocking"]
 REPLICATION_COLUMNS = (
     [
         "analysis", "fit", "frozen_round", "new_session", "frozen_classes", "frozen_reading_1", "frozen_reading_2",
@@ -82,7 +67,8 @@ def earlier_sessions(new_session):
 
 def load_frozen(earlier):
     """The model and the statements frozen for the round of the earlier sessions. Stops the run
-    unless both files are in models/ with their SHA-256 written in analysis_plan.md."""
+    unless both files are in models/ with their SHA-256 written in analysis_plan.md, and unless
+    the model was fitted to exactly those sessions."""
     name = dataset_name(earlier)
     plan_text = (PROJECT_DIR / "analysis_plan.md").read_text(encoding="utf-8")
     for file_name in [f"class_model_{name}.json", f"class_statements_{name}.csv"]:
@@ -92,116 +78,10 @@ def load_frozen(earlier):
             raise SystemExit(f"The SHA-256 of models/{file_name} is not in analysis_plan.md")
     with open(PROJECT_DIR / "models" / f"class_model_{name}.json", encoding="utf-8") as f:
         model = json.load(f)
+    if model["sessions"] != list(earlier):
+        raise SystemExit(f"models/class_model_{name}.json was fitted to other sessions: {', '.join(model['sessions'])}")
     statements = pd.read_csv(PROJECT_DIR / "models" / f"class_statements_{name}.csv")
     return model, statements
-
-
-def sorting_properties(property_keys, metric_columns):
-    """The properties saved with a sorting that are compared between sessions (rule 14), in
-    alphabetical order: those not named like a column of the session's metrics table. A property
-    named like a metric column holds that metric's values as saved with the sorting at its
-    curation, which may carry more or fewer of them (their values need not equal the table's);
-    the analysis reads the metrics from the table, whose columns are compared in their own
-    right."""
-    kept = []
-    for name in sorted(property_keys):
-        if name not in metric_columns:
-            kept.append(name)
-    return kept
-
-
-def chain_facts(session, probe):
-    """What is compared between sessions for one probe, as {fact: value}: the sampling rate, the
-    list of processing steps, the settings of the high-pass filter and of the reference, the
-    probe's own built-in filter and reference, how the stored waveforms and templates were cut,
-    what the sorted files hold (the kind of sorting, its properties other than copies of the
-    session's metrics, the saved results and the metrics table's columns), and three facts that
-    are recorded only: the gain, the probe and the number of artifact events."""
-    analyzer = load_analyzer(session, probe)
-    steps = load_processing_chain(session, probe, analyzer)
-    facts = {"sampling rate (Hz)": float(analyzer.sampling_frequency)}
-    facts["processing steps"] = " > ".join(name for name, settings in steps)
-    for name, settings in steps:
-        if name in BLOCKING_STEPS:
-            for key, value in settings.items():
-                facts[f"{name} {key}"] = str(value)
-        if name == "RemoveArtifactsRecording":
-            facts["artifact events"] = str(len(settings["list_triggers"][0]))
-    for result, keys in STORED_SETTINGS.items():
-        settings = analyzer.get_extension(result).params
-        for key in keys:
-            facts[f"{result} {key}"] = str(settings[key])
-    metric_columns = sorted(load_metrics(session, probe).columns)
-    facts["kind of sorting"] = type(analyzer.sorting).__name__
-    facts["sorting properties"] = ", ".join(sorting_properties(analyzer.sorting.get_property_keys(), metric_columns))
-    facts["saved results"] = ", ".join(sorted(analyzer.get_saved_extension_names()))
-    facts["metric columns"] = ", ".join(metric_columns)
-    gains = np.unique(np.round(analyzer.recording.get_channel_gains(), 4))
-    facts["gain (uV per bit)"] = ", ".join(str(gain) for gain in gains)
-    probe_notes = analyzer.get_probe().annotations
-    facts["probe"] = f"{probe_notes.get('model_name', 'unknown')}, serial {probe_notes.get('serial_number', 'unknown')}"
-    site_settings = analyzer.get_probe().contact_annotations
-    for fact, stored_name in PROBE_SETTINGS.items():
-        if stored_name in site_settings:
-            values = np.unique(site_settings[stored_name])  # one value if every site is set alike
-            facts[fact] = ", ".join(str(value) for value in values)
-    return facts
-
-
-def filter_and_reference_steps(steps):
-    """The steps of a processing chain, written as "a > b > c", that filter or re-reference the
-    signal."""
-    kept = []
-    for name in steps.split(" > "):
-        if "Filter" in name or "Reference" in name:
-            kept.append(name)
-    return kept
-
-
-def is_blocking(fact, reference_value, new_value):
-    """Whether a difference in one fact makes the new session a different chain."""
-    if fact == "sampling rate (Hz)":
-        return abs(new_value - reference_value) > RATE_TOLERANCE_HZ
-    if fact == "processing steps":
-        # a filtering or re-referencing step that only one session has; other steps are recorded only
-        return filter_and_reference_steps(reference_value) != filter_and_reference_steps(new_value)
-    if fact in RECORDED_ONLY:
-        return False
-    if fact in ["sorting properties", "metric columns"]:
-        for item in reference_value.split(", "):
-            if item not in new_value.split(", "):
-                return True  # something the reference session has is missing
-        return False
-    return reference_value != new_value
-
-
-def chain_differences(new_session, reference_session):
-    """One row per fact that differs between the new session and the reference session, probe by
-    probe, with whether it makes the new session a different chain. A fact that only one session
-    has counts as a difference. A probe that the new session lacks is recorded only: it adds no
-    units. A probe that only the new session has cannot be compared, so it is a different chain."""
-    rows = []
-    for probe in SESSIONS[new_session]["probes"]:
-        if probe not in SESSIONS[reference_session]["probes"]:
-            rows.append({"probe": probe, "fact": "probe recorded", "reference": "no", "new": "yes", "blocking": True})
-    for probe in SESSIONS[reference_session]["probes"]:
-        if probe not in SESSIONS[new_session]["probes"]:
-            rows.append({"probe": probe, "fact": "probe recorded", "reference": "yes", "new": "no", "blocking": False})
-            continue
-        reference_facts = chain_facts(reference_session, probe)
-        new_facts = chain_facts(new_session, probe)
-        for fact in list(reference_facts) + [fact for fact in new_facts if fact not in reference_facts]:
-            if fact not in reference_facts or fact not in new_facts:
-                rows.append({
-                    "probe": probe, "fact": fact, "reference": reference_facts.get(fact, "missing"),
-                    "new": new_facts.get(fact, "missing"), "blocking": fact not in RECORDED_ONLY,
-                })
-            elif reference_facts[fact] != new_facts[fact]:
-                rows.append({
-                    "probe": probe, "fact": fact, "reference": reference_facts[fact], "new": new_facts[fact],
-                    "blocking": is_blocking(fact, reference_facts[fact], new_facts[fact]),
-                })
-    return rows
 
 
 def class_counts(labels, classes_count):
@@ -449,22 +329,16 @@ def plot_panels(new_session, panels, scaling):
 
 
 def main(new_session):
-    """Test one new session against the round frozen before it. Writes the differences in the
-    processing chain and, unless the chain differs, the replication table and figure. The refits
-    and the classifiers run PROCESSES at a time, each in a process of its own on one thread. A
-    fit whose refit or classifier fails is written as "error" with the reason. The run ends with
-    an error, after the table is written, if one failed or the table had to be written under
-    another name."""
+    """Test one new session against the round frozen before it. Writes the replication table and
+    figure. The run stops before reading any frozen file if the new session is not in the pool,
+    or if it or an earlier session, other than the first of the pool, has no chain table against
+    that first session or one with a blocking row (rule 14). The refits and the classifiers run
+    PROCESSES at a time, each in a process of its own on one thread. A fit whose refit or
+    classifier fails is written as "error" with the reason. The run ends with an error, after the
+    table is written, if one failed or the table had to be written under another name."""
     earlier = earlier_sessions(new_session)
+    classes.require_same_chain(earlier + [new_session])
     model, frozen_statements = load_frozen(earlier)
-    differences = pd.DataFrame(chain_differences(new_session, REFERENCE_SESSION), columns=CHAIN_COLUMNS)
-    differences.to_csv(OUTPUT_DIR / f"class_replication_chain_{new_session}.csv", index=False)
-    if differences.blocking.any():
-        print(differences[differences.blocking].to_string(index=False))
-        raise SystemExit(
-            f"{new_session} is a different chain: it is neither a replication nor pooled. "
-            f'Mark it in sessions.py with "different_chain": True'
-        )
     settings, adopted = adopted_settings()
     reliability = load_reliability([new_session])
     scaling = model["scaling"]
@@ -477,7 +351,7 @@ def main(new_session):
     errors = 0
     tasks = {}  # (analysis, fit, "classifier" or "refit") -> the task that computes it
     os.environ["OMP_NUM_THREADS"] = "1"  # read by the processes started below
-    pool = ProcessPoolExecutor(max_workers=PROCESSES)
+    workers = ProcessPoolExecutor(max_workers=PROCESSES)
     try:
         for analysis in classes.STATEMENT_ANALYSES:
             for fit in classes.analysed_areas(earlier):
@@ -506,11 +380,11 @@ def main(new_session):
                 row.update(entries)
                 row.update(gain_entries(saved, new_points, seed + 100))
                 panels.append((analysis, fit, numbers, new_units, assigned))
-                tasks[(analysis, fit, "classifier")] = pool.submit(session_classifier, earlier_points, new_points, seed + 200)
+                tasks[(analysis, fit, "classifier")] = workers.submit(session_classifier, earlier_points, new_points, seed + 200)
                 counts = eligible_class_counts(len(new_points), len(classes.ANALYSES[analysis]))
                 if 2 in counts:
                     # the new session is read under the setting of the frozen round
-                    tasks[(analysis, fit, "refit")] = pool.submit(
+                    tasks[(analysis, fit, "refit")] = workers.submit(
                         refit, new_points, counts, seed + 1000, float(frozen.level), float(frozen.valley_limit),
                         classes.from_plain(saved["numbers"]["2"]),
                     )
@@ -536,7 +410,7 @@ def main(new_session):
             row.update(detection_rates(adopted, len(classes.ANALYSES[row["analysis"]]), row["new_units"]))
             print(f"{key[0]}, {key[1]}: {row['verdict']}", flush=True)
     finally:
-        pool.shutdown(cancel_futures=True)  # after an interrupt: drops the tasks that no process has taken yet
+        workers.shutdown(cancel_futures=True)  # after an interrupt: drops the tasks that no process has taken yet
     path = OUTPUT_DIR / f"class_replication_{new_session}.csv"
     written = write_table(rows, REPLICATION_COLUMNS, path)
     plot_panels(new_session, panels, scaling)

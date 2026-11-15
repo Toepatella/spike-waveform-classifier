@@ -9,6 +9,7 @@ import pandas as pd
 import pytest
 from scipy import stats
 
+import chain_check
 import checks
 import class_calibration
 import class_outside
@@ -631,8 +632,8 @@ def test_gain_recount_agrees():
 
 
 def test_chain_marks_agree():
-    """The checks' own reading of rule 14's list of differences against replication.is_blocking,
-    and the marks that replication.chain_differences gives a fact or a probe that only one
+    """The checks' own reading of rule 14's list of differences against chain_check.is_blocking,
+    and the marks that chain_check.chain_differences gives a fact or a probe that only one
     session has."""
     steps = "PhaseShiftRecording > HighpassFilterRecording > CommonReferenceRecording"
     differences = [
@@ -646,6 +647,7 @@ def test_chain_marks_agree():
         ("probe", "NP1015, serial 1", "NP1015, serial 2"), ("artifact events", "640", "512"),
         ("metric columns", "num_spikes, snr", "num_spikes, snr, extra"), ("metric columns", "num_spikes, snr", "num_spikes"),
         ("sorting properties", "group, original_cluster_id", "group"),
+        ("sorting properties", "ch, main_channel_id", "main_channel_id"),
         ("HighpassFilterRecording freq_min", "300", "150"), ("HighpassFilterRecording margin_ms", "5.0", "10.0"),
         ("CommonReferenceRecording operator", "median", "average"), ("waveforms ms_after", "2.0", "3.0"),
         ("kind of sorting", "NumpySorting", "PhySortingExtractor"),
@@ -653,7 +655,7 @@ def test_chain_marks_agree():
     ]
     blocking = 0
     for fact, reference, new in differences:
-        by_code = replication.is_blocking(fact, reference, new)
+        by_code = chain_check.is_blocking(fact, reference, new)
         assert checks.chain_row_blocks(fact, reference, new) == by_code, fact
         assert checks.chain_row_blocks(fact, str(reference), str(new)) == by_code, fact  # as read back from the table
         blocking += by_code
@@ -662,32 +664,85 @@ def test_chain_marks_agree():
     assert checks.chain_row_blocks("HighpassFilterRecording direction", "missing", "forward-backward")
     assert checks.chain_row_blocks("probe's reference", "0", "missing")
     assert not checks.chain_row_blocks("artifact events", "640", "missing")
-    # a probe that the new session lacks is recorded only; one that only it has is a different chain
+    # a probe that the later session lacks is recorded only; one that only it has is a different
+    # chain
     assert not checks.chain_row_blocks("probe recorded", "yes", "no")
     assert checks.chain_row_blocks("probe recorded", "no", "yes")
 
 
 def test_chain_marks_of_written_rows_agree(monkeypatch):
-    """Every row that replication.chain_differences writes carries the mark the checks derive from
-    it: a difference in a setting, a fact only one session records, a probe only one session has."""
+    """Every row that chain_check.chain_differences gives carries the mark the checks derive
+    from it: a difference in a setting, a fact only one session records, a metric column that
+    the later session lacks, a probe only one session has."""
     made_up = {
         "reference": {"probes": {"PFC": ["PFC"], "HPC": ["CA3"]}},
         "new": {"probes": {"PFC": ["PFC"], "HPC2": ["DG"]}},
     }
-    monkeypatch.setattr(replication, "SESSIONS", made_up)
+    monkeypatch.setattr(chain_check, "SESSIONS", made_up)
     facts = {
-        "reference": {"sampling rate (Hz)": 30000.2, "HighpassFilterRecording freq_min": "300", "artifact events": "640"},
-        "new": {"sampling rate (Hz)": 30000.9, "HighpassFilterRecording freq_min": "150", "probe's reference": "0"},
+        "reference": {
+            "sampling rate (Hz)": 30000.2, "HighpassFilterRecording freq_min": "300", "artifact events": "640",
+            "metric columns": "num_spikes, snr",
+        },
+        "new": {
+            "sampling rate (Hz)": 30000.9, "HighpassFilterRecording freq_min": "150", "probe's reference": "0",
+            "metric columns": "num_spikes",
+        },
     }
 
     def made_up_facts(session, probe):
         return facts[session]
 
-    monkeypatch.setattr(replication, "chain_facts", made_up_facts)
-    rows = replication.chain_differences("new", "reference")
-    assert len(rows) == 6
+    monkeypatch.setattr(chain_check, "chain_facts", made_up_facts)
+    rows = chain_check.chain_differences("new", "reference")
+    assert len(rows) == 7
     for row in rows:
         assert checks.chain_row_blocks(row["fact"], row["reference"], row["new"]) == row["blocking"], row
+
+
+def test_a_chain_table_is_read_back_as_texts(tmp_path, monkeypatch):
+    """A setting written as 300 in one session and as 300.0 in the other differs, since
+    chain_check compares settings as texts. The checks read the table back as texts and agree
+    with its marks, even where every value in the table looks like a number."""
+    made_up = {"first": {"probes": {"PFC": ["PFC"]}}, "second": {"probes": {"PFC": ["PFC"]}}}
+    facts = {
+        "first": {"sampling rate (Hz)": 30000.2, "HighpassFilterRecording freq_min": "300"},
+        "second": {"sampling rate (Hz)": 30000.4, "HighpassFilterRecording freq_min": "300.0"},
+    }
+    monkeypatch.setattr(chain_check, "SESSIONS", made_up)
+    monkeypatch.setattr(chain_check, "chain_facts", lambda session, probe: facts[session])
+    monkeypatch.setattr(chain_check, "OUTPUT_DIR", tmp_path)
+    with pytest.raises(SystemExit):
+        chain_check.main(["first", "second"])
+    problems = checks.chain_table_problems(tmp_path / "class_chain_second_against_first.csv")
+    assert problems == ["the chain table holds a difference that makes the session a different chain"]
+
+
+def test_chain_tables_are_read_where_chain_check_writes_them(tmp_path, monkeypatch):
+    """checks.check_chain_tables reads, for each later session, the table that chain_check.main
+    writes, under the same name. A missing table fails; a single session is skipped; a table
+    with a blocking row fails."""
+    made_up = {"first": {"probes": {"PFC": ["PFC"]}}, "second": {"probes": {"PFC": ["PFC"]}}}
+    facts = {
+        "first": {"sampling rate (Hz)": 30000.2, "HighpassFilterRecording freq_min": "300"},
+        "second": {"sampling rate (Hz)": 30000.4, "HighpassFilterRecording freq_min": "300"},
+    }
+
+    def made_up_facts(session, probe):
+        return facts[session]
+
+    monkeypatch.setattr(chain_check, "SESSIONS", made_up)
+    monkeypatch.setattr(chain_check, "chain_facts", made_up_facts)
+    monkeypatch.setattr(chain_check, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(checks, "OUTPUT_DIR", tmp_path)
+    assert checks.check_chain_tables(["first"])
+    assert not checks.check_chain_tables(["first", "second"])
+    chain_check.main(["first", "second"])
+    assert checks.check_chain_tables(["first", "second"])
+    facts["second"]["HighpassFilterRecording freq_min"] = "150"
+    with pytest.raises(SystemExit):
+        chain_check.main(["first", "second"])
+    assert not checks.check_chain_tables(["first", "second"])
 
 
 def test_waited_at_an_earlier_size():
@@ -749,3 +804,98 @@ def test_refit_recount_agrees(monkeypatch):
         changed["new_subsets"] = 10 if pd.isna(row["new_subsets"]) else np.nan  # subsets where none were drawn, or none where some were
         assert len(checks.refit_problems(changed, recount, 0.05, 1.0)) > 0
     assert seen == [2, 1]
+
+
+def test_every_later_chain_table_is_checked(tmp_path, monkeypatch):
+    """check_chain_tables reads the table of every later session against the first session of
+    the pool: a later session without one fails the check although another later session's
+    table is there, and so does a blocking table of any later session."""
+    monkeypatch.setattr(checks, "OUTPUT_DIR", tmp_path)
+    sessions = ["first", "second", "third"]
+    header = "probe,fact,reference,new,blocking\n"
+    (tmp_path / "class_chain_third_against_first.csv").write_text(header, encoding="utf-8")
+    assert not checks.check_chain_tables(sessions)
+    (tmp_path / "class_chain_second_against_first.csv").write_text(
+        header + "PFC,HighpassFilterRecording freq_min,300,150,True\n", encoding="utf-8"
+    )
+    assert not checks.check_chain_tables(sessions)
+    (tmp_path / "class_chain_second_against_first.csv").write_text(header, encoding="utf-8")
+    assert checks.check_chain_tables(sessions)
+
+
+def test_a_wrong_mark_in_a_chain_table_fails_the_check(tmp_path, monkeypatch):
+    """A row of a fact that is recorded only, marked as making the session a different chain, is
+    a wrong mark, and so is a mark that is neither True nor False: the chain check fails although
+    no row makes the session a different chain."""
+    monkeypatch.setattr(checks, "OUTPUT_DIR", tmp_path)
+    path = tmp_path / "class_chain_second_against_first.csv"
+    path.write_text("probe,fact,reference,new,blocking\nPFC,gain (uV per bit),2.3438,4.6875,True\n", encoding="utf-8")
+    assert checks.chain_table_problems(path) == ["chain table, PFC gain (uV per bit): the blocking mark"]
+    assert not checks.check_chain_tables(["first", "second"])
+    path.write_text("probe,fact,reference,new,blocking\nPFC,gain (uV per bit),2.3438,4.6875,\n", encoding="utf-8")
+    assert checks.chain_table_problems(path) == ["chain table, PFC gain (uV per bit): the blocking mark"]
+
+
+# Every check that checks.main runs, each stood in for by a recorder in the tests below
+MAIN_CHECKS = [
+    "check_regression", "check_earlier_tables", "check_lower_bound", "check_features_table", "check_firing",
+    "check_report", "check_reliability", "check_chain_tables", "check_class_fits",
+    "check_class_units", "check_class_model", "check_class_statements", "check_class_versions",
+    "check_class_outside", "check_class_intermediate", "check_replication", "check_calibration",
+]
+CLASS_CHECKS = [
+    "check_class_fits", "check_class_units", "check_class_model", "check_class_statements", "check_class_versions",
+    "check_class_outside", "check_class_intermediate",
+]
+
+
+def recorder(calls, check_name):
+    """A stand-in for one check that records what it was given in calls[check_name] and passes."""
+    def record(*arguments):
+        calls[check_name].append(arguments)
+        return True
+    return record
+
+
+def recorded_calls(monkeypatch, sessions):
+    """What each check was given when checks.main ran on these sessions, with every check that
+    checks.main runs stood in for by a recorder and each session's recordings by a text that
+    names the session."""
+    calls = {}
+    for check_name in MAIN_CHECKS:
+        calls[check_name] = []
+        monkeypatch.setattr(checks, check_name, recorder(calls, check_name))
+    monkeypatch.setattr(checks, "load_analyzers", lambda session: {"probe": f"analyzer of {session}"})
+    checks.main(sessions)
+    return calls
+
+
+def test_checks_main_checks_the_chain_and_the_pooled_tables(monkeypatch):
+    """checks.main gives the chain check the sessions it is given, each class check those sessions
+    with the pool's name, the two class checks that recount from the recordings each session's
+    own recordings, and the test of a new session each session in turn."""
+    calls = recorded_calls(monkeypatch, ["first", "second"])
+    assert calls["check_chain_tables"] == [(["first", "second"],)]
+    recordings = {"first": {"probe": "analyzer of first"}, "second": {"probe": "analyzer of second"}}
+    for check_name in CLASS_CHECKS:
+        expected = (["first", "second"], "pooled_first_to_second")
+        if check_name in ["check_class_outside", "check_class_intermediate"]:
+            expected = (["first", "second"], "pooled_first_to_second", recordings)
+        assert calls[check_name] == [expected], check_name
+    assert calls["check_replication"] == [("first",), ("second",)]
+
+
+def test_checks_main_on_one_session_checks_its_own_class_tables(monkeypatch):
+    """Given one session, checks.main gives the chain check that session alone and each class
+    check that session under its own name, so that `checks.py <session>` still recounts the
+    class tables fitted to that session alone (round 1's, for the first session). Would catch
+    the class checks run only for several sessions."""
+    calls = recorded_calls(monkeypatch, ["first"])
+    assert calls["check_chain_tables"] == [(["first"],)]
+    recordings = {"first": {"probe": "analyzer of first"}}
+    for check_name in CLASS_CHECKS:
+        expected = (["first"], "first")
+        if check_name in ["check_class_outside", "check_class_intermediate"]:
+            expected = (["first"], "first", recordings)
+        assert calls[check_name] == [expected], check_name
+    assert calls["check_replication"] == [("first",)]

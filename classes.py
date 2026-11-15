@@ -11,6 +11,7 @@ from matplotlib.patches import Ellipse
 from scipy import stats
 from sklearn.decomposition import PCA
 
+from chain_check import chain_table_path
 from class_calibration import adopted_settings
 from features import NARROW_TTP_MS
 from load_data import OUTPUT_DIR, PROJECT_DIR
@@ -19,7 +20,7 @@ from mixture import (
     lowest_score, responsibilities,
 )
 from report import versions
-from sessions import REFERENCE_SESSION, SESSIONS, dataset_name, sessions_from_command_line
+from sessions import REFERENCE_SESSION, SESSIONS, dataset_name, pool_from_command_line, pool_sessions
 
 # The features of each analysis (rule 2). "width" is the side check: it gets no statement.
 ANALYSES = {
@@ -133,21 +134,30 @@ def waits_for_calibration(analysis, settings):
     return analysis in STATEMENT_ANALYSES and len(ANALYSES[analysis]) not in settings
 
 
-def require_tested(sessions):
-    """Stop the run unless every session after the first of a round has been tested against the
-    round frozen before it, by replication.py, before it is pooled (rule 14): it has a
-    replication table, its chain table holds no difference that makes it a different chain, and
-    no fit of it failed in the test (a verdict that starts with "error")."""
-    for session in sessions[1:]:
-        table_path = OUTPUT_DIR / f"class_replication_{session}.csv"
-        if not table_path.exists():
-            raise SystemExit(f"{session} has not been tested against the round before it: run replication.py {session} first")
-        chain = pd.read_csv(OUTPUT_DIR / f"class_replication_chain_{session}.csv")
-        if chain.blocking.any():
-            raise SystemExit(f'{session} is a different chain: it is not pooled. Mark it in sessions.py with "different_chain": True')
-        verdicts = pd.read_csv(table_path).verdict.astype(str)
-        if verdicts.str.startswith("error").any():
-            raise SystemExit(f"A fit of {session} could not be tested: run replication.py {session} again first")
+def require_same_chain(sessions):
+    """Stop the run unless every session given is in the pool and, other than the first session of
+    the pool, has a chain table against that first session (chain_check.py) with no difference
+    that makes it a different chain (rule 14). Sessions that leave out some of the pool, as a
+    fold's training sessions do, are checked the same way."""
+    pool = pool_sessions()
+    first = pool[0]
+    for session in sessions:
+        if session not in pool:
+            raise SystemExit(f"{session} is not in the pool: it is marked as a different chain or unknown")
+        if session == first:
+            continue
+        path = chain_table_path(session, first)
+        if not path.exists():
+            raise SystemExit(f"{session} has no chain table against {first}: run chain_check.py on the pool first")
+        if pd.read_csv(path).blocking.any():
+            raise SystemExit(f'{session} is a different chain: mark it in sessions.py with "different_chain": True')
+
+
+def refuse_frozen_name(name):
+    """Stop the run before anything is written under the name of an analysis frozen in models/:
+    its outputs are records and are not written again."""
+    if (PROJECT_DIR / "models" / f"class_model_{name}.json").exists():
+        raise SystemExit(f"{name} is frozen in models/: its outputs are not written again")
 
 
 def to_points(table, analysis, scaling):
@@ -295,7 +305,7 @@ def saved_fit(analysis, fitted, unmatched):
 
 
 def load_model(name):
-    """The model file of a round, as classes.py wrote it. Stops the run if there is none."""
+    """The model file that classes.py wrote under `name`. Stops the run if there is none."""
     path = OUTPUT_DIR / f"class_model_{name}.json"
     if not path.exists():
         raise SystemExit(f"outputs/{path.name} is missing: run classes.py first")
@@ -638,14 +648,15 @@ def print_fits(fits_table):
         print(unfinished[["analysis", "fit", "version", "classes"]].to_string(index=False))
 
 
-def main(sessions):
-    """Fit every analysis in every fit and version of the listed sessions. Writes the fits table,
-    each main unit's class, the class summary, the model file and the figures. An analysis that
-    gets statements is fitted only once the calibration has adopted a setting for its number of
-    features; until then its rows in the fits table say that it waits. Nothing is fitted, the
-    side check included, before some number of features has an adopted setting."""
-    name = dataset_name(sessions)
-    require_tested(sessions)
+def main(sessions, name):
+    """Fit every analysis in every fit and version of the listed sessions, and write under `name`
+    the fits table, each main unit's class, the class summary, the model file and the figures.
+    The sessions are the pool, or some of its sessions, as a fold's training sessions. An
+    analysis that gets statements is fitted only once the calibration has adopted a setting for
+    its number of features; until then its rows in the fits table say that it waits. Nothing is
+    fitted, the side check included, before some number of features has an adopted setting."""
+    refuse_frozen_name(name)
+    require_same_chain(sessions)
     settings, calibration_rows = adopted_settings()
     if len(settings) == 0:
         raise SystemExit("The calibration has adopted no setting yet: no class is fitted, the side check included")
@@ -714,4 +725,5 @@ def main(sessions):
 
 
 if __name__ == "__main__":
-    main(sessions_from_command_line())
+    sessions = pool_from_command_line()
+    main(sessions, dataset_name(sessions))

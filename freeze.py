@@ -1,6 +1,6 @@
-"""Freeze a round of the class analysis (analysis_plan.md, Objective 1, rule 14): copy its model
-and its statements table from outputs/ to models/, and print the SHA-256 of each for
-analysis_plan.md. A round is frozen once: a file already in models/ is not replaced."""
+"""Freeze Objective 1's pooled analysis (analysis_plan.md, rule 14) before a new session is opened:
+copy its model and its statements table from outputs/ to models/, and print the SHA-256 of each
+for analysis_plan.md. An analysis is frozen once: a file already in models/ is not replaced."""
 
 import json
 import shutil
@@ -10,7 +10,7 @@ import pandas as pd
 from class_calibration import file_hash
 from classes import ALL_AREAS, STATEMENT_ANALYSES
 from load_data import OUTPUT_DIR, PROJECT_DIR
-from sessions import dataset_name, sessions_from_command_line
+from sessions import dataset_name, pool_from_command_line
 
 
 def fits_with_statements(model):
@@ -25,18 +25,20 @@ def fits_with_statements(model):
 
 
 def main(sessions):
-    """Copy the round's model and statements table to models/ and print their SHA-256. A round
-    is not frozen if its statements table holds a reading that failed ("error"), if the
-    statements were last written under another name (<name>.unsaved.csv), if the model file was
-    written after the statements table (the statements must be read from the model that is
-    frozen), or if the table does not hold the statements of exactly the model's fits."""
+    """Copy the pooled analysis's model and statements table to models/ and print their SHA-256.
+    It is not frozen if its statements table holds a reading that failed ("error"), if the
+    statements were last written under another name (class_statements_<name>.unsaved.csv), if
+    the model file was written after the statements table (the statements must be read from the
+    model that is frozen), if the model was fitted to other sessions than these (a pool's name
+    holds only its first and its last session), or if the table does not hold the statements of
+    exactly the model's fits."""
     name = dataset_name(sessions)
     file_names = [f"class_model_{name}.json", f"class_statements_{name}.csv"]
     models = PROJECT_DIR / "models"
     models.mkdir(exist_ok=True)
     for file_name in file_names:
         if (models / file_name).exists():
-            raise SystemExit(f"models/{file_name} exists: the round {name} is already frozen")
+            raise SystemExit(f"models/{file_name} exists: {name} is already frozen")
         if not (OUTPUT_DIR / file_name).exists():
             raise SystemExit(f"outputs/{file_name} is missing: run classes.py and class_statements.py first")
     statements = pd.read_csv(OUTPUT_DIR / f"class_statements_{name}.csv")
@@ -50,6 +52,11 @@ def main(sessions):
         raise SystemExit(f"outputs/{model_path.name} was written after the statements table: run class_statements.py again before freezing")
     with open(model_path, encoding="utf-8") as f:
         model = json.load(f)
+    if model["sessions"] != list(sessions):
+        raise SystemExit(
+            f"outputs/{model_path.name} was fitted to {', '.join(model['sessions'])}, not to the pool: "
+            "run the class scripts again before freezing"
+        )
     if sorted(set(zip(statements.analysis, statements.fit))) != sorted(fits_with_statements(model)):
         raise SystemExit("The statements table does not hold the fits of the model file: run class_statements.py again before freezing")
     for file_name in file_names:
@@ -58,4 +65,4 @@ def main(sessions):
 
 
 if __name__ == "__main__":
-    main(sessions_from_command_line())
+    main(pool_from_command_line())

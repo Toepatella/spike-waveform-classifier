@@ -6,7 +6,12 @@ import numpy as np
 import pandas as pd
 import pytest
 
+import chain_check
+import class_outside
+import class_statements
 import classes
+import intermediate_check
+import sessions
 from mixture import fit_mixture, hard_labels, sample_mixture
 from report import versions
 from sessions import REFERENCE_SESSION
@@ -356,31 +361,43 @@ def test_fitted_versions_are_read_back_from_the_model():
         classes.load_fitted("two_feature", renamed, inputs)
 
 
-def test_a_new_session_is_tested_before_it_is_pooled(tmp_path, monkeypatch):
-    """A round of several sessions needs, for every session after the first, a replication table
-    in which no fit failed and a chain table without a difference that makes it a different
-    chain."""
-    monkeypatch.setattr(classes, "OUTPUT_DIR", tmp_path)
-    classes.require_tested(["first"])
+def test_a_session_is_fitted_only_with_the_chain_of_the_first(tmp_path, monkeypatch):
+    """Every session given, other than the first session of the pool, needs a chain table against
+    that first session with no blocking row. A fold's training sessions, which leave out some of
+    the pool, are checked the same way; the first session alone needs none. A table made against
+    another first session is not read."""
+    monkeypatch.setattr(classes, "pool_sessions", lambda: ["first", "second", "third"])
+    monkeypatch.setattr(chain_check, "OUTPUT_DIR", tmp_path)
+    classes.require_same_chain(["first"])
     with pytest.raises(SystemExit):
-        classes.require_tested(["first", "second"])
-    table = tmp_path / "class_replication_second.csv"
-    chain = tmp_path / "class_replication_chain_second.csv"
-    table.write_text("analysis,verdict\ntwo_feature,replicated\nfour_feature,not tested: fewer than 10 main units\n", encoding="utf-8")
-    chain.write_text("probe,fact,reference,new,blocking\nPFC,probe,NP1015,NP1016,False\n", encoding="utf-8")
-    classes.require_tested(["first", "second"])
+        classes.require_same_chain(["first", "second"])
+    header = "probe,fact,reference,new,blocking\n"
+    (tmp_path / "class_chain_second_against_first.csv").write_text(header + "PFC,probe,NP1015,NP1016,False\n", encoding="utf-8")
+    classes.require_same_chain(["first", "second"])
+    classes.require_same_chain(["second"])  # a fold that leaves out the first session
     with pytest.raises(SystemExit):
-        classes.require_tested(["first", "second", "third"])
-    table.write_text("analysis,verdict\n", encoding="utf-8")  # no fit to test: the session was tested
-    chain.write_text("probe,fact,reference,new,blocking\n", encoding="utf-8")
-    classes.require_tested(["first", "second"])
-    table.write_text("analysis,verdict\ntwo_feature,replicated\nfour_feature,error: ValueError('made up')\n", encoding="utf-8")
+        classes.require_same_chain(["first", "second", "third"])
+    (tmp_path / "class_chain_third_against_second.csv").write_text(header, encoding="utf-8")
     with pytest.raises(SystemExit):
-        classes.require_tested(["first", "second"])
-    table.write_text("analysis,verdict\ntwo_feature,replicated\n", encoding="utf-8")
-    chain.write_text("probe,fact,reference,new,blocking\nPFC,HighpassFilterRecording freq_min,300,150,True\n", encoding="utf-8")
+        classes.require_same_chain(["first", "third"])  # made against another first session
+    (tmp_path / "class_chain_third_against_first.csv").write_text(header, encoding="utf-8")
+    classes.require_same_chain(["first", "second", "third"])
+    (tmp_path / "class_chain_third_against_first.csv").write_text(
+        header + "PFC,HighpassFilterRecording freq_min,300,150,True\n", encoding="utf-8"
+    )
     with pytest.raises(SystemExit):
-        classes.require_tested(["first", "second"])
+        classes.require_same_chain(["first", "third"])
+
+
+def test_nothing_is_written_under_a_frozen_name(tmp_path, monkeypatch):
+    """A name whose model is frozen in models/ is refused; any other name is not."""
+    monkeypatch.setattr(classes, "PROJECT_DIR", tmp_path)
+    classes.refuse_frozen_name("pooled_first_to_second")
+    (tmp_path / "models").mkdir()
+    (tmp_path / "models" / "class_model_first.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(SystemExit):
+        classes.refuse_frozen_name("first")
+    classes.refuse_frozen_name("pooled_first_to_second_without_second")
 
 
 def test_a_version_with_fewer_units_than_classes_is_not_fitted():
@@ -428,3 +445,183 @@ def test_width_boundary():
     boundaries = classes.width_boundaries(main["fits"][2], scaling)
     assert len(boundaries) == 1
     assert 0.30 < boundaries[0] < 0.60
+
+
+def test_a_fold_without_the_first_session_is_checked_against_it(tmp_path, monkeypatch):
+    """Training sessions that leave out the first session of the pool are each still checked
+    against that first session: without its table a session is refused, and a blocking table
+    refuses it whatever sessions it comes with. A session that is listed but marked as a
+    different chain is not in the pool and is refused, even when its table, written before it
+    was marked, holds no blocking row."""
+    made_up = {"first": {}, "second": {}, "third": {}, "fourth": {"different_chain": True}}
+    monkeypatch.setattr(sessions, "SESSIONS", made_up)
+    monkeypatch.setattr(classes, "SESSIONS", made_up)  # classes imports SESSIONS under its own name
+    monkeypatch.setattr(chain_check, "OUTPUT_DIR", tmp_path)
+    with pytest.raises(SystemExit, match="no chain table"):
+        classes.require_same_chain(["second"])
+    header = "probe,fact,reference,new,blocking\n"
+    (tmp_path / "class_chain_third_against_first.csv").write_text(header, encoding="utf-8")
+    (tmp_path / "class_chain_second_against_first.csv").write_text(
+        header + "PFC,HighpassFilterRecording freq_min,300,150,True\n", encoding="utf-8"
+    )
+    with pytest.raises(SystemExit, match="different chain"):
+        classes.require_same_chain(["second", "third"])
+    (tmp_path / "class_chain_fourth_against_first.csv").write_text(header, encoding="utf-8")
+    with pytest.raises(SystemExit, match="not in the pool"):
+        classes.require_same_chain(["first", "fourth"])
+
+
+def freeze_made_up_model(tmp_path, monkeypatch, name):
+    """Make classes.PROJECT_DIR a folder whose models/ holds a frozen model under `name`."""
+    monkeypatch.setattr(classes, "PROJECT_DIR", tmp_path)
+    (tmp_path / "models").mkdir()
+    (tmp_path / "models" / f"class_model_{name}.json").write_text("{}", encoding="utf-8")
+
+
+def test_the_class_scripts_refuse_a_frozen_name(tmp_path, monkeypatch):
+    """classes.py, intermediate_check.py, class_statements.py and class_outside.py each stop before
+    reading or writing anything when they are to write under the name of an analysis frozen in
+    models/."""
+    freeze_made_up_model(tmp_path, monkeypatch, "first")
+    with pytest.raises(SystemExit, match="is frozen in models/"):
+        classes.main(["first"], "first")
+    with pytest.raises(SystemExit, match="is frozen in models/"):
+        intermediate_check.main(["first"], "first")
+    with pytest.raises(SystemExit, match="is frozen in models/"):
+        class_statements.main(["first"], "first")
+    with pytest.raises(SystemExit, match="is frozen in models/"):
+        class_outside.main(["first"])
+
+
+def stop_here(*arguments):
+    """Stand in for the step after the guard under test."""
+    raise SystemExit("the next step was reached")
+
+
+def test_the_refusal_is_keyed_on_the_name_given(tmp_path, monkeypatch):
+    """The class scripts that take a name check that name, not the name of their sessions: a fold
+    whose training session alone has a frozen analysis goes on past the refusal."""
+    freeze_made_up_model(tmp_path, monkeypatch, "first")
+    fold = "pooled_first_to_second_without_second"
+    monkeypatch.setattr(classes, "require_same_chain", stop_here)
+    with pytest.raises(SystemExit, match="the next step was reached"):
+        classes.main(["first"], fold)
+    monkeypatch.setattr(classes, "load_model", stop_here)
+    with pytest.raises(SystemExit, match="the next step was reached"):
+        intermediate_check.main(["first"], fold)
+    monkeypatch.setattr(class_statements, "adopted_settings", stop_here)
+    with pytest.raises(SystemExit, match="the next step was reached"):
+        class_statements.main(["first"], fold)
+
+
+def model_without_fits():
+    """A model file's content that holds no fit of any analysis."""
+    fits = {}
+    for analysis in classes.ANALYSES:
+        fits[analysis] = {}
+    return {"sessions": ["first"], "scaling": {}, "fits": fits}
+
+
+def test_intermediate_check_main_reads_and_writes_under_the_name_given(tmp_path, monkeypatch):
+    """intermediate_check.main reads the model written under the name it is given and writes its
+    table under that name, never under the name of its sessions, whose outputs (a single
+    session's, or a pool's) may be in outputs/."""
+    fold = "pooled_first_to_second_without_second"
+    names_read = []
+
+    def read_model(name):
+        names_read.append(name)
+        return model_without_fits()
+
+    outputs = tmp_path / "outputs"
+    outputs.mkdir()
+    monkeypatch.setattr(classes, "PROJECT_DIR", tmp_path)
+    monkeypatch.setattr(intermediate_check, "OUTPUT_DIR", outputs)
+    monkeypatch.setattr(classes, "load_model", read_model)
+    monkeypatch.setattr(classes, "load_table", lambda sessions_listed: pd.DataFrame())
+    monkeypatch.setattr(intermediate_check, "versions", lambda table: {})
+    monkeypatch.setattr(classes, "analysed_areas", lambda sessions_listed: ["PFC"])
+    monkeypatch.setattr(classes, "fit_names", lambda sessions_listed: ["PFC", classes.ALL_AREAS])
+    intermediate_check.main(["first"], fold)
+    assert names_read == [fold]
+    written = sorted(path.name for path in outputs.iterdir())
+    assert written == [f"class_intermediate_{fold}.csv"]
+
+
+def test_class_statements_main_reads_and_writes_under_the_name_given(tmp_path, monkeypatch):
+    """class_statements.main reads the model and the intermediate-class check written under the
+    name it is given, and writes its three tables under that name, never under the name of its
+    sessions."""
+    fold = "pooled_first_to_second_without_second"
+    names_read = []
+
+    def read_model(name):
+        names_read.append(("model", name))
+        return model_without_fits()
+
+    def read_check(name):
+        names_read.append(("intermediate-class check", name))
+        return {}
+
+    outputs = tmp_path / "outputs"
+    outputs.mkdir()
+    monkeypatch.setenv("OMP_NUM_THREADS", "1")  # main sets it; the test leaves it as it was
+    monkeypatch.setattr(classes, "PROJECT_DIR", tmp_path)
+    monkeypatch.setattr(class_statements, "OUTPUT_DIR", outputs)
+    monkeypatch.setattr(class_statements, "adopted_settings", lambda: ({}, None))
+    monkeypatch.setattr(class_statements, "load_reliability", lambda sessions_listed: None)
+    monkeypatch.setattr(classes, "load_model", read_model)
+    monkeypatch.setattr(classes, "load_table", lambda sessions_listed: pd.DataFrame())
+    monkeypatch.setattr(class_statements, "versions", lambda table: {})
+    monkeypatch.setattr(class_statements, "check_readings", read_check)
+    monkeypatch.setattr(class_statements, "statement_groups", lambda *arguments: ([], {}, [], []))
+    class_statements.main(["first"], fold)
+    assert names_read == [("model", fold), ("intermediate-class check", fold)]
+    written = sorted(path.name for path in outputs.iterdir())
+    assert written == [f"class_agreement_{fold}.csv", f"class_statements_{fold}.csv", f"class_versions_{fold}.csv"]
+
+
+def test_classes_main_needs_the_chain_tables(tmp_path, monkeypatch):
+    """classes.main checks the chain of every session it is given before it fits anything, also
+    of a fold's training sessions that leave out the first session of the pool."""
+    monkeypatch.setattr(classes, "PROJECT_DIR", tmp_path)
+    monkeypatch.setattr(classes, "pool_sessions", lambda: ["first", "second", "third"])
+    monkeypatch.setattr(chain_check, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(classes, "adopted_settings", stop_here)
+    with pytest.raises(SystemExit, match="no chain table"):
+        classes.main(["first", "second"], "pooled_first_to_second")
+    (tmp_path / "class_chain_third_against_first.csv").write_text("probe,fact,reference,new,blocking\n", encoding="utf-8")
+    with pytest.raises(SystemExit, match="no chain table"):
+        classes.main(["second", "third"], "pooled_first_to_third_without_first")
+
+
+def test_classes_main_writes_under_the_name_given(tmp_path, monkeypatch):
+    """classes.main writes its fits table, unit table, summary and model under the name it is
+    given and nothing under any other name, and the model records the sessions it was fitted to,
+    not the pool, which holds one session more here, as for a fold. The figures are not drawn;
+    each figure function is given the same name."""
+    table = made_up_table(3, 20, 30)
+    monkeypatch.setattr(classes, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(classes, "PROJECT_DIR", tmp_path)
+    monkeypatch.setattr(classes, "pool_sessions", lambda: [REFERENCE_SESSION, "later"])
+    monkeypatch.setattr(classes, "adopted_settings", lambda: ({2: (0.05, 1.0)}, None))
+    monkeypatch.setattr(classes, "load_table", lambda sessions_listed: table)
+    monkeypatch.setattr(classes, "load_vectors", lambda sessions_listed, units: (np.zeros((len(units), 10)), np.arange(10)))
+    names_drawn = []
+
+    def draw(name, *arguments):
+        names_drawn.append(name)
+
+    monkeypatch.setattr(classes, "plot_map", draw)
+    monkeypatch.setattr(classes, "plot_waveform_pca", draw)
+    classes.main([REFERENCE_SESSION], "made_up_fold")
+    written = sorted(path.name for path in tmp_path.iterdir())
+    assert written == [
+        "class_fits_made_up_fold.csv", "class_model_made_up_fold.json", "class_summary_made_up_fold.csv",
+        "class_units_made_up_fold.csv",
+    ]
+    with open(tmp_path / "class_model_made_up_fold.json", encoding="utf-8") as f:
+        assert json.load(f)["sessions"] == [REFERENCE_SESSION]
+    assert len(names_drawn) > 0
+    for name in names_drawn:
+        assert name == "made_up_fold"

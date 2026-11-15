@@ -1,12 +1,17 @@
 """Tests of the parts of the replication that need no recordings: the comparison of class shares,
 the unmatched test, the held-out gain, the session classifier, the refit and the verdict, on
-made-up points and labels."""
+made-up points and labels. The chain check is tested in test_chain_check.py."""
+
+import json
 
 import numpy as np
 import pandas as pd
 import pytest
 from scipy import stats
 
+import chain_check
+import class_calibration
+import classes
 import replication
 import sessions
 from mixture import fit_mixture
@@ -14,7 +19,6 @@ from mixture import fit_mixture
 # The rule's numbers as analysis_plan.md states them, written out here rather than imported
 MIN_TRANSFER_UNITS = 10
 REPLICATED_RAND = 0.8
-RATE_TOLERANCE_HZ = 1.0
 
 
 def two_groups(seed, sizes, distance):
@@ -29,7 +33,6 @@ def test_stated_numbers():
     """The numbers the rule states."""
     assert replication.MIN_TRANSFER_UNITS == MIN_TRANSFER_UNITS
     assert replication.REPLICATED_RAND == REPLICATED_RAND
-    assert replication.RATE_TOLERANCE_HZ == RATE_TOLERANCE_HZ
     assert replication.SHARE_SHUFFLES == 9999
     assert replication.GAIN_RESAMPLES == 9999
     assert replication.LARGEST_UNITS == 5
@@ -151,108 +154,6 @@ def test_refit_and_verdict(monkeypatch):
     assert replication.verdict("two components, not shown to be separate classes", "two classes", 1.0) == "nothing to replicate"
 
 
-def test_is_blocking():
-    """Sampling rates within 1 Hz are the same chain. In the list of steps only a filtering or
-    re-referencing step that one session lacks is a different chain. The saved results, the gain,
-    the probe and the number of events are recorded only. A missing metric column, a changed
-    setting of the filter, of the reference or of the stored waveforms, and another built-in
-    filter or reference of the probe are a different chain."""
-    assert not replication.is_blocking("sampling rate (Hz)", 30000.158, 30000.216)
-    assert replication.is_blocking("sampling rate (Hz)", 30000.158, 25000.0)
-    steps = "PhaseShiftRecording > HighpassFilterRecording > CommonReferenceRecording"
-    assert not replication.is_blocking("processing steps", steps, steps + " > InterpolateMotionRecording")
-    assert replication.is_blocking("processing steps", steps, steps + " > BandpassFilterRecording")
-    assert replication.is_blocking("processing steps", steps, "PhaseShiftRecording > HighpassFilterRecording")
-    assert not replication.is_blocking("saved results", "templates, waveforms", "templates")
-    assert not replication.is_blocking("gain (uV per bit)", "2.3438", "4.6875")
-    assert not replication.is_blocking("probe", "NP1015, serial 1", "NP1015, serial 2")
-    assert not replication.is_blocking("artifact events", "640", "512")
-    assert not replication.is_blocking("metric columns", "num_spikes, snr", "num_spikes, snr, extra")
-    assert replication.is_blocking("metric columns", "num_spikes, snr", "num_spikes")
-    assert replication.is_blocking("sorting properties", "group, original_cluster_id", "group")
-    assert replication.is_blocking("HighpassFilterRecording freq_min", "300", "150")
-    assert replication.is_blocking("waveforms ms_after", "2.0", "3.0")
-    assert replication.is_blocking("kind of sorting", "NumpySorting", "PhySortingExtractor")
-    assert replication.is_blocking("probe's built-in high-pass filter", "0", "1")
-    assert replication.is_blocking("probe's reference", "0", "1")
-    assert replication.is_blocking("CommonReferenceRecording operator", "median", "average")
-
-
-def test_sorting_properties_leave_out_the_copies_of_the_metrics():
-    """Of a sorting's saved properties, those named like a column of the session's metrics table
-    are left out, the others kept in alphabetical order. Would catch the copies compared, or a
-    property of the sorting's own left out."""
-    keys = ["snr", "original_cluster_id", "group", "rp_contamination", "depth"]
-    columns = ["num_spikes", "rp_contamination", "snr"]
-    assert replication.sorting_properties(keys, columns) == ["depth", "group", "original_cluster_id"]
-    everything = ["depth", "group", "original_cluster_id", "rp_contamination", "snr"]
-    assert replication.sorting_properties(keys, []) == everything
-
-
-def test_chain_facts_compare_the_properties_that_are_not_metric_copies(tmp_path, monkeypatch):
-    """On a made-up sorted recording whose sorting carries a property of its own and a copy of a
-    metric, the fact "sorting properties" holds the first and not the second, and "metric
-    columns" holds every column of the metrics table. Would catch chain_facts comparing the
-    copies, or reading the metric columns from somewhere else."""
-    import spikeinterface as si
-
-    recording, sorting = si.generate_ground_truth_recording(
-        durations=[5.0], sampling_frequency=30000.0, num_channels=4, num_units=2, seed=1
-    )
-    sorting.set_property("group", np.array(["good", "mua"]))
-    sorting.set_property("snr", np.array([5.0, 3.0]))
-    analyzer = si.create_sorting_analyzer(sorting, recording, format="binary_folder", folder=tmp_path / "analyzer", sparse=False)
-    analyzer.compute("random_spikes", method="uniform", max_spikes_per_unit=50, seed=1)
-    analyzer.compute("waveforms", ms_before=1.0, ms_after=2.0)
-    analyzer.compute("templates", operators=["average"])
-    steps = [("HighpassFilterRecording", {"freq_min": 300.0})]
-    metrics = pd.DataFrame({"snr": [5.0, 3.0], "num_spikes": [10, 20]})
-    monkeypatch.setattr(replication, "load_analyzer", lambda session, probe: analyzer)
-    monkeypatch.setattr(replication, "load_processing_chain", lambda session, probe, given: steps)
-    monkeypatch.setattr(replication, "load_metrics", lambda session, probe: metrics)
-    facts = replication.chain_facts("made up", "probe")
-    properties = facts["sorting properties"].split(", ")
-    assert "group" in properties
-    assert "snr" not in properties
-    assert facts["metric columns"] == "num_spikes, snr"
-
-
-def test_chain_differences(monkeypatch):
-    """Only the facts that differ get a row. A fact that one session lacks is a difference, and a
-    different chain unless it is recorded only. A probe the new session lacks is recorded only; a
-    probe that only the new session has is a different chain."""
-    made_up = {
-        "reference": {"probes": {"PFC": ["PFC"], "HPC": ["CA3"]}},
-        "same": {"probes": {"PFC": ["PFC"], "HPC": ["CA3"]}},
-        "one_probe": {"probes": {"PFC": ["PFC"]}},
-        "another_probe": {"probes": {"PFC": ["PFC"], "HPC": ["CA3"], "HPC2": ["DG"]}},
-    }
-    monkeypatch.setattr(replication, "SESSIONS", made_up)
-    facts = {
-        "reference": {"sampling rate (Hz)": 30000.2, "HighpassFilterRecording freq_min": "300", "artifact events": "640"},
-        "same": {"sampling rate (Hz)": 30000.4, "HighpassFilterRecording freq_min": "300"},
-        "one_probe": {"sampling rate (Hz)": 30000.2, "HighpassFilterRecording freq_min": "150", "artifact events": "640"},
-        "another_probe": {"sampling rate (Hz)": 30000.2, "HighpassFilterRecording freq_min": "300", "artifact events": "640"},
-    }
-
-    def made_up_facts(session, probe):
-        return facts[session]
-
-    monkeypatch.setattr(replication, "chain_facts", made_up_facts)
-    rows = replication.chain_differences("same", "reference")
-    assert [(row["probe"], row["fact"], row["blocking"]) for row in rows] == [
-        ("PFC", "sampling rate (Hz)", False), ("PFC", "artifact events", False),
-        ("HPC", "sampling rate (Hz)", False), ("HPC", "artifact events", False),
-    ]
-    assert rows[1]["new"] == "missing"
-    rows = replication.chain_differences("one_probe", "reference")
-    assert [(row["probe"], row["fact"], row["blocking"]) for row in rows] == [
-        ("PFC", "HighpassFilterRecording freq_min", True), ("HPC", "probe recorded", False),
-    ]
-    rows = replication.chain_differences("another_probe", "reference")
-    assert [(row["probe"], row["fact"], row["blocking"]) for row in rows] == [("HPC2", "probe recorded", True)]
-
-
 def test_not_tested_reason():
     """An analysis is tested on a new session in an area with 10 or more main units, of which no
     more than 5% lack a feature, and whose features are reliable in that session."""
@@ -294,3 +195,52 @@ def test_earlier_sessions(monkeypatch):
         replication.earlier_sessions("first")
     with pytest.raises(SystemExit):
         replication.earlier_sessions("unknown")
+
+
+def test_load_frozen_needs_the_model_of_exactly_these_sessions(tmp_path, monkeypatch):
+    """A frozen model is read only if the sessions saved in it are exactly those asked for: a model
+    of other sessions under the same name is refused, whether it holds fewer sessions or more (as
+    when a session of a frozen pool is later marked as a different chain, and the pool without
+    it has the frozen record's name), and so is a file whose SHA-256 is not in
+    analysis_plan.md."""
+    monkeypatch.setattr(replication, "PROJECT_DIR", tmp_path)
+    monkeypatch.setattr(class_calibration, "PROJECT_DIR", tmp_path)
+    (tmp_path / "models").mkdir()
+    name = "pooled_first_to_third"
+    model_file = f"models/class_model_{name}.json"
+    statements_file = f"models/class_statements_{name}.csv"
+    (tmp_path / statements_file).write_text("analysis,fit\n", encoding="utf-8")
+    (tmp_path / model_file).write_text(json.dumps({"sessions": ["first", "third"]}), encoding="utf-8")
+    plan = class_calibration.file_hash(model_file) + "\n" + class_calibration.file_hash(statements_file) + "\n"
+    (tmp_path / "analysis_plan.md").write_text(plan, encoding="utf-8")
+    with pytest.raises(SystemExit, match="fitted to other sessions"):
+        replication.load_frozen(["first", "second", "third"])
+    (tmp_path / model_file).write_text(json.dumps({"sessions": ["first", "second", "third"]}), encoding="utf-8")
+    with pytest.raises(SystemExit, match="is not in analysis_plan.md"):
+        replication.load_frozen(["first", "second", "third"])
+    plan = class_calibration.file_hash(model_file) + "\n" + class_calibration.file_hash(statements_file) + "\n"
+    (tmp_path / "analysis_plan.md").write_text(plan, encoding="utf-8")
+    model, statements = replication.load_frozen(["first", "second", "third"])
+    assert model["sessions"] == ["first", "second", "third"]
+    assert list(statements.columns) == ["analysis", "fit"]
+    with pytest.raises(SystemExit, match="fitted to other sessions"):
+        replication.load_frozen(["first", "third"])
+
+
+def test_a_new_session_is_tested_only_in_the_pool_with_the_chain_tables(tmp_path, monkeypatch):
+    """The test of a new session stops before reading any frozen file if the new session is not in
+    the pool, or if it or an earlier session, other than the first of the pool, has no chain table
+    against that first session."""
+    monkeypatch.setattr(replication, "earlier_sessions", lambda new_session: ["first"])
+    monkeypatch.setattr(classes, "pool_sessions", lambda: ["first"])
+    with pytest.raises(SystemExit, match="not in the pool"):
+        replication.main("second")
+    monkeypatch.setattr(classes, "pool_sessions", lambda: ["first", "second"])
+    monkeypatch.setattr(chain_check, "OUTPUT_DIR", tmp_path)
+    with pytest.raises(SystemExit, match="second has no chain table"):
+        replication.main("second")
+    monkeypatch.setattr(replication, "earlier_sessions", lambda new_session: ["first", "middle"])
+    monkeypatch.setattr(classes, "pool_sessions", lambda: ["first", "middle", "second"])
+    (tmp_path / "class_chain_second_against_first.csv").write_text("probe,fact,reference,new,blocking\n", encoding="utf-8")
+    with pytest.raises(SystemExit, match="middle has no chain table"):
+        replication.main("second")

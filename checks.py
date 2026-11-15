@@ -2,9 +2,10 @@
 recounts of the tables the pipeline and the class scripts write. Each check prints PASS, FAIL or
 SKIP with what it found. Tests of the measurement code itself are in tests/.
 
-`checks.py <session>` checks one session; `checks.py <first> <last>` checks every session of a
-run and the class tables fitted to them together. A session that was tested against the round
-frozen before it has that test checked with it."""
+`checks.py <session>` checks one session and its own class tables, if any; `checks.py <first>
+<last>` checks every session of the pool, its chain tables and the class tables of the pooled
+analysis. A session that was tested against the round frozen before it has that test checked
+with it."""
 
 import hashlib
 import json
@@ -143,8 +144,10 @@ CLASSIFIER_REPEATS = 10  # repeats of its stratified 10-fold cross-validation
 # The columns of the replication table that say what a tested row's classifier and refit rest on
 REPLICATION_COUNTS = ["classifier_shuffles", "classifier_repeats", "new_drawn_one_two", "new_subsets", "refit_seed"]
 TWO_COMPONENTS = "two components, not shown to be separate classes"
+# The chain check of the pool (rule 14)
 RATE_TOLERANCE_HZ = 1.0  # two sampling rates count as the same within this
 CHAIN_RECORDED_ONLY = ["saved results", "gain (uV per bit)", "probe", "artifact events"]  # never a different chain
+# The "Peak time" re-check (analysis_plan.md, "Re-checks on the next session")
 PEAK_MOVE_MS = 0.1  # a broad unit's peak time has moved if its trough-to-peak differs by this between the halves
 # The columns of the fits table that hold nothing in a row of a version that was not fitted
 FIT_NUMBERS = [
@@ -739,7 +742,7 @@ def saved_version(model, analysis, fit, version):
     return saved.get("other_versions", {}).get(version)
 
 
-def check_class_fits(sessions):
+def check_class_fits(sessions, run_name):
     """The table of class fits, recounted. Every analysis has rows for every fit and each of the
     six versions, and the table holds no other row. Each version's units; which numbers of
     classes are eligible (3 units per free parameter, decided on the main version except in the
@@ -754,9 +757,9 @@ def check_class_fits(sessions):
     by ICL (the lowest score among the fits whose smallest class has 5 units or more); and the
     dip test of each version's trough-to-peak. Skipped if there is no table."""
     name = "class fits"
-    path = OUTPUT_DIR / f"class_fits_{dataset_name(sessions)}.csv"
+    path = OUTPUT_DIR / f"class_fits_{run_name}.csv"
     if not path.exists():
-        print(f"SKIP  {name}: no class tables for {dataset_name(sessions)}")
+        print(f"SKIP  {name}: no class tables for {run_name}")
         return True
     fits = pd.read_csv(path)
     units, features, firing, masks = load_round(sessions)
@@ -774,7 +777,7 @@ def check_class_fits(sessions):
         for fit in areas + [ALL_AREAS_FIT]:
             expected.append((analysis, fit))
     for pair in sorted(set(zip(fits.analysis, fits.fit)) - set(expected)):
-        problems.append(f"{pair[0]} {pair[1]}: not an analysis and fit of this round")
+        problems.append(f"{pair[0]} {pair[1]}: not an analysis and fit of these tables")
     for analysis, fit in expected:
         names = ANALYSIS_FEATURES[analysis]
         group = fits[(fits.analysis == analysis) & (fits.fit == fit)]
@@ -909,7 +912,7 @@ def boundaries_recount(numbers, scaling):
     return boundaries
 
 
-def check_class_units(sessions):
+def check_class_units(sessions, run_name):
     """Each main unit's class in each fit, and the class summary. The unit table and the summary
     hold exactly the fits whose main version was fitted. In each: the units are the fit's main
     units that have every feature, with the unit table's area and cluster ID; the class is the
@@ -919,15 +922,14 @@ def check_class_units(sessions):
     range of trough-to-peak, medians, areas and sessions); and the boundaries in ms of the width
     side check are found again from its saved mixture. Skipped if there is no table."""
     name = "class of each unit"
-    round_name = dataset_name(sessions)
-    path = OUTPUT_DIR / f"class_units_{round_name}.csv"
+    path = OUTPUT_DIR / f"class_units_{run_name}.csv"
     if not path.exists():
-        print(f"SKIP  {name}: no class tables for {round_name}")
+        print(f"SKIP  {name}: no class tables for {run_name}")
         return True
     class_units = pd.read_csv(path)
-    summary = pd.read_csv(OUTPUT_DIR / f"class_summary_{round_name}.csv")
-    fits = pd.read_csv(OUTPUT_DIR / f"class_fits_{round_name}.csv")
-    with open(OUTPUT_DIR / f"class_model_{round_name}.json", encoding="utf-8") as f:
+    summary = pd.read_csv(OUTPUT_DIR / f"class_summary_{run_name}.csv")
+    fits = pd.read_csv(OUTPUT_DIR / f"class_fits_{run_name}.csv")
+    with open(OUTPUT_DIR / f"class_model_{run_name}.json", encoding="utf-8") as f:
         model = json.load(f)
     units, features, firing, masks = load_round(sessions)
     areas = analysed_areas(sessions)
@@ -1079,7 +1081,7 @@ def in_width_order(probabilities, width):
     return True
 
 
-def check_class_model(sessions):
+def check_class_model(sessions, run_name):
     """The saved model reproduces the class tables. It names the round's sessions and the
     reference session, and holds exactly the fits whose main version was fitted, each with
     exactly its other fitted versions. Its scaling is the frozen first round's, or the mean and SD
@@ -1091,15 +1093,14 @@ def check_class_model(sessions):
     and of the statements in models/, if there are any, have their SHA-256 written in
     analysis_plan.md and the same content as the outputs. Skipped if there is no model file."""
     name = "class model"
-    round_name = dataset_name(sessions)
-    path = OUTPUT_DIR / f"class_model_{round_name}.json"
+    path = OUTPUT_DIR / f"class_model_{run_name}.json"
     if not path.exists():
-        print(f"SKIP  {name}: no class tables for {round_name}")
+        print(f"SKIP  {name}: no class tables for {run_name}")
         return True
     with open(path, encoding="utf-8") as f:
         model = json.load(f)
-    class_units = pd.read_csv(OUTPUT_DIR / f"class_units_{round_name}.csv")
-    fits = pd.read_csv(OUTPUT_DIR / f"class_fits_{round_name}.csv")
+    class_units = pd.read_csv(OUTPUT_DIR / f"class_units_{run_name}.csv")
+    fits = pd.read_csv(OUTPUT_DIR / f"class_fits_{run_name}.csv")
     units, features, firing, masks = load_round(sessions)
     areas = analysed_areas(sessions)
     problems = []
@@ -1211,11 +1212,11 @@ def check_class_model(sessions):
     plan_text = ""
     if (PROJECT_DIR / "analysis_plan.md").exists():
         plan_text = (PROJECT_DIR / "analysis_plan.md").read_text(encoding="utf-8")
-    frozen_model = PROJECT_DIR / "models" / f"class_model_{round_name}.json"
-    frozen_statements = PROJECT_DIR / "models" / f"class_statements_{round_name}.csv"
+    frozen_model = PROJECT_DIR / "models" / f"class_model_{run_name}.json"
+    frozen_statements = PROJECT_DIR / "models" / f"class_statements_{run_name}.csv"
     if frozen_model.exists() or frozen_statements.exists():
         frozen_note = "the frozen copies have the recorded SHA-256 and the same content"
-        current_statements = OUTPUT_DIR / f"class_statements_{round_name}.csv"
+        current_statements = OUTPUT_DIR / f"class_statements_{run_name}.csv"
         if not frozen_model.exists():
             problems.append("the statements are frozen but the model is not")
         elif text_sha256(frozen_model) not in plan_text:
@@ -1341,8 +1342,8 @@ def load_reliability_tables(sessions):
 
 
 def no_claim_reason_recount(analysis, fit, main_units, gated, reliability, calibration):
-    """Why an analysis makes no claim in an area in a round, as the statements table words it, or
-    "" if it makes one. Written from rules 13 and 11 of analysis_plan.md. The first of these that
+    """Why an analysis makes no claim in an area, as the statements table words it, or "" if it
+    makes one. Written from rules 13 and 11 of analysis_plan.md. The first of these that
     holds: no session is gated; then, feature by feature: a gated session has no reliability row
     of the feature in the area; the gated sessions' correlations between the halves, averaged
     with their units as weights and corrected to a full template (2r / (1 + r)), are below 0.8
@@ -1382,11 +1383,11 @@ def no_claim_reason_recount(analysis, fit, main_units, gated, reliability, calib
 def waited_at_an_earlier_size(written, reason, main_units, features, calibration):
     """Whether the reason a table gives is rule 11's wait as an earlier state of the calibration
     gave it, where the calibration as it is now gives `reason`. The calibration goes on after a
-    table is written, and a frozen round keeps its wait, as it keeps an empty detection rate. The
-    wait names the fit's main units and a size that was the largest calibrated one before: the
-    larger gating size or a later size of rule 11's table, smaller than the largest calibrated
-    now, with the units more than twice it. A reason from a reliability stands: no reliability
-    changes with the calibration."""
+    table is written, and a frozen analysis keeps its wait, as it keeps an empty detection rate.
+    The wait names the fit's main units and a size that was the largest calibrated one before:
+    the larger gating size or a later size of rule 11's table, smaller than the largest
+    calibrated now, with the units more than twice it. A reason from a reliability stands: no
+    reliability changes with the calibration."""
     if "reliability" in reason:
         return False
     largest = largest_calibrated(calibration, features)
@@ -1568,12 +1569,12 @@ def statement_number_problems(row, model_entry, points, width):
     return problems
 
 
-def intermediate_readings(round_name):
+def intermediate_readings(run_name):
     """What the intermediate-class check's table says of each fit: {(analysis, fit): reading},
     where a fit reads "possibly contaminated" or "unstable" if one of its checked classes does
     (the first of the two that occurs) and "" otherwise. Empty without the table: a fit with a
     third class to check then reads "pending"."""
-    path = OUTPUT_DIR / f"class_intermediate_{round_name}.csv"
+    path = OUTPUT_DIR / f"class_intermediate_{run_name}.csv"
     readings = {}
     if not path.exists():
         return readings
@@ -1589,7 +1590,7 @@ def intermediate_readings(round_name):
     return readings
 
 
-def check_class_statements(sessions):
+def check_class_statements(sessions, run_name):
     """The statements, re-derived. The table holds the three tested versions of every analysis
     with statements in every area whose main version was fitted, and no other row. A fit that the
     reliability of a gated session or the calibrated size excludes reads "no claim" with that
@@ -1607,25 +1608,24 @@ def check_class_statements(sessions):
     numbers are not recounted: that needs the simulations run again. The gain between the saved
     mixtures, written beside each test's gain, is. Skipped if there is no statements table."""
     name = "class statements"
-    round_name = dataset_name(sessions)
-    path = OUTPUT_DIR / f"class_statements_{round_name}.csv"
+    path = OUTPUT_DIR / f"class_statements_{run_name}.csv"
     if not path.exists():
-        print(f"SKIP  {name}: no statements for {round_name}")
+        print(f"SKIP  {name}: no statements for {run_name}")
         return True
     statements = pd.read_csv(path)
     absent = [column for column in STATEMENT_NUMBERS + ["extra_classes", "failed_condition"] if column not in statements.columns]
     if len(absent) > 0:
         return print_result(name, False, f"the statements table has no column {absent[0]}: write it again")
     empty_text(statements, ["failed_condition", "extra_classes"])
-    fits = pd.read_csv(OUTPUT_DIR / f"class_fits_{round_name}.csv")
-    with open(OUTPUT_DIR / f"class_model_{round_name}.json", encoding="utf-8") as f:
+    fits = pd.read_csv(OUTPUT_DIR / f"class_fits_{run_name}.csv")
+    with open(OUTPUT_DIR / f"class_model_{run_name}.json", encoding="utf-8") as f:
         model = json.load(f)
     calibration = adopted_rows()
     reliability = load_reliability_tables(sessions)
     units, features, firing, masks = load_round(sessions)
     areas = analysed_areas(sessions)
     expected = expected_fits(fits, areas, STATEMENT_ANALYSES)
-    checked = intermediate_readings(round_name)
+    checked = intermediate_readings(run_name)
     problems = []
     pending = 0
     waited = 0
@@ -2008,7 +2008,7 @@ def profile_expected(row, fit, found, tables, units, features):
     return expected, member_keys
 
 
-def check_class_outside(sessions, analyzers_by_session):
+def check_class_outside(sessions, run_name, analyzers_by_session):
     """The outside checks, recounted in all six versions from each unit's class under the saved
     mixtures. The differences table holds exactly the rows of the fits with two classes or more
     and of the variables that did not form the classes, and the comparison of the two fits'
@@ -2021,16 +2021,15 @@ def check_class_outside(sessions, analyzers_by_session):
     elsewhere. Every number of the by-class table, with the footprint recounted from the stored
     templates when the analyzers are given. Skipped if there is no table."""
     name = "outside checks"
-    round_name = dataset_name(sessions)
-    path = OUTPUT_DIR / f"class_outside_{round_name}.csv"
+    path = OUTPUT_DIR / f"class_outside_{run_name}.csv"
     if not path.exists():
-        print(f"SKIP  {name}: no outside checks for {round_name}")
+        print(f"SKIP  {name}: no outside checks for {run_name}")
         return True
     differences = pd.read_csv(path)
     empty_text(differences, ["kind", "group_1", "group_2", "test", "direction", "met"])
-    by_class = pd.read_csv(OUTPUT_DIR / f"class_outside_by_class_{round_name}.csv")
-    fits = pd.read_csv(OUTPUT_DIR / f"class_fits_{round_name}.csv")
-    with open(OUTPUT_DIR / f"class_model_{round_name}.json", encoding="utf-8") as f:
+    by_class = pd.read_csv(OUTPUT_DIR / f"class_outside_by_class_{run_name}.csv")
+    fits = pd.read_csv(OUTPUT_DIR / f"class_fits_{run_name}.csv")
+    with open(OUTPUT_DIR / f"class_model_{run_name}.json", encoding="utf-8") as f:
         model = json.load(f)
     units, features, firing, masks = load_round(sessions)
     areas = analysed_areas(sessions)
@@ -2149,7 +2148,7 @@ def check_class_outside(sessions, analyzers_by_session):
     return problems_result(name, problems, detail)
 
 
-def check_class_versions(sessions):
+def check_class_versions(sessions, run_name):
     """The comparison of versions and the agreement between analyses, recounted from each unit's
     class under the saved mixtures. Every fitted version of every analysis and area has its row,
     with the units, eligible numbers of classes and chosen number of the fits table, its class
@@ -2158,15 +2157,14 @@ def check_class_versions(sessions):
     classes, the units in both and the adjusted Rand index of their main classes. Skipped if
     there is no table."""
     name = "versions and agreement"
-    round_name = dataset_name(sessions)
-    path = OUTPUT_DIR / f"class_versions_{round_name}.csv"
+    path = OUTPUT_DIR / f"class_versions_{run_name}.csv"
     if not path.exists():
-        print(f"SKIP  {name}: no statements for {round_name}")
+        print(f"SKIP  {name}: no statements for {run_name}")
         return True
     version_table = pd.read_csv(path)
-    agreement = pd.read_csv(OUTPUT_DIR / f"class_agreement_{round_name}.csv")
-    fits = pd.read_csv(OUTPUT_DIR / f"class_fits_{round_name}.csv")
-    with open(OUTPUT_DIR / f"class_model_{round_name}.json", encoding="utf-8") as f:
+    agreement = pd.read_csv(OUTPUT_DIR / f"class_agreement_{run_name}.csv")
+    fits = pd.read_csv(OUTPUT_DIR / f"class_fits_{run_name}.csv")
+    with open(OUTPUT_DIR / f"class_model_{run_name}.json", encoding="utf-8") as f:
         model = json.load(f)
     units, features, firing, masks = load_round(sessions)
     areas = analysed_areas(sessions)
@@ -2305,7 +2303,7 @@ def intermediate_reading(row):
     return "partly checked"
 
 
-def check_class_intermediate(sessions, analyzers_by_session):
+def check_class_intermediate(sessions, run_name, analyzers_by_session):
     """The intermediate-class check's table, recounted from the unit, feature and firing tables,
     the fits table and the saved mixtures. The table holds one row for every class other than
     the narrowest and the broadest of each area's main fit of an analysis with statements whose
@@ -2321,14 +2319,13 @@ def check_class_intermediate(sessions, analyzers_by_session):
     are testable needs each recording's length; without the recordings (`analyzers_by_session`
     is None) the numbers that rest on it are left alone. Skipped if there is no table."""
     name = "intermediate-class check"
-    round_name = dataset_name(sessions)
-    path = OUTPUT_DIR / f"class_intermediate_{round_name}.csv"
+    path = OUTPUT_DIR / f"class_intermediate_{run_name}.csv"
     if not path.exists():
-        print(f"SKIP  {name}: no table for {round_name}")
+        print(f"SKIP  {name}: no table for {run_name}")
         return True
     written_table = pd.read_csv(path)
-    fits = pd.read_csv(OUTPUT_DIR / f"class_fits_{round_name}.csv")
-    with open(OUTPUT_DIR / f"class_model_{round_name}.json", encoding="utf-8") as f:
+    fits = pd.read_csv(OUTPUT_DIR / f"class_fits_{run_name}.csv")
+    with open(OUTPUT_DIR / f"class_model_{run_name}.json", encoding="utf-8") as f:
         model = json.load(f)
     units, features, firing, masks = load_round(sessions)
     problems = []
@@ -2455,7 +2452,7 @@ def check_class_intermediate(sessions, analyzers_by_session):
                     problems.append(f"{label} class {k}: reading")
     if len(written_table) != rows_expected:
         problems.append("the table does not hold exactly the classes to check")
-    return problems_result(name, problems, f"{rows_expected} classes of the round's claimed fits recounted")
+    return problems_result(name, problems, f"{rows_expected} classes of the claimed fits recounted")
 
 
 def earlier_sessions_of(session):
@@ -2685,14 +2682,15 @@ def filter_and_reference_steps(steps):
 
 
 def chain_row_blocks(fact, reference, new):
-    """Whether one row of a chain table is a difference that makes the new session a different
-    chain (rule 14), from the row's own fact and its two values as texts ("missing" where a
-    session lacks the fact). A probe that only the new session has cannot be compared; one that
-    it lacks is recorded only, as are the saved results, the gain, the probe and the number of
-    artifact events. Sampling rates count as the same within 1 Hz. In the list of steps only the
-    filtering and re-referencing steps count. Of the sorting properties and the metric columns
-    only something the reference session has and the new one lacks counts. Any other fact that
-    differs, or that one session lacks, counts."""
+    """Whether one row of a chain table is a difference that makes the later session a different
+    chain (rule 14), from the row's own fact and its two values as texts: `reference` is the
+    first session's, `new` the later session's ("missing" where a session lacks the fact). A
+    probe that only the later session has cannot be compared; one that it lacks is recorded only,
+    as are the saved results, the gain, the probe and the number of artifact events. Sampling
+    rates count as the same within 1 Hz. In the list of steps only the filtering and
+    re-referencing steps count. Of the sorting properties and the metric columns only something
+    the first session has and the later one lacks counts. Any other fact that differs, or that
+    one session lacks, counts."""
     reference = str(reference)
     new = str(new)
     if fact == "probe recorded":
@@ -2793,15 +2791,17 @@ def tested_row_problems(row, saved, analysis, earlier_points, new_points, calibr
 
 
 def chain_table_problems(chain_path):
-    """What is wrong in a session's chain table: it is missing; a mark is neither True nor False,
-    or is not the one that rule 14 gives the row's fact and values (chain_row_blocks); or a row
-    makes the session a different chain, which is then neither a replication nor pooled. The
-    facts themselves come from the recording files and are not recounted."""
+    """What is wrong in a later session's chain table: it is missing; a mark is neither True nor
+    False, or is not the one that rule 14 gives the row's fact and values (chain_row_blocks); or a
+    row makes the session a different chain, which is then neither tested nor pooled. The table
+    is read as texts: chain_check compared every value but the sampling rate as a text (300 and
+    300.0 differ), and chain_row_blocks reads the rate back as a number. The facts themselves
+    come from the recording files and are not recounted."""
     if not chain_path.exists():
         return ["no chain table"]
     problems = []
     different = False
-    for row in pd.read_csv(chain_path).itertuples():
+    for row in pd.read_csv(chain_path, dtype=str, keep_default_na=False).itertuples():
         blocks = chain_row_blocks(row.fact, row.reference, row.new)
         if mark(row.blocking) != blocks:
             problems.append(f"chain table, {row.probe} {row.fact}: the blocking mark")
@@ -2812,31 +2812,46 @@ def chain_table_problems(chain_path):
     return problems
 
 
-def check_replication(session, required):
+def check_chain_tables(sessions):
+    """The chain table of every later session of the pool against the first session of the pool
+    (chain_check.py; rule 14): it exists, every mark is the one rule 14 gives the row's fact and
+    values, and no row makes the later session a different chain (chain_table_problems).
+    Skipped for a single session, which has nothing to be compared with."""
+    name = "chain tables"
+    if len(sessions) == 1:
+        print(f"SKIP  {name}: one session")
+        return True
+    first = sessions[0]
+    problems = []
+    for session in sessions[1:]:
+        path = OUTPUT_DIR / f"class_chain_{session}_against_{first}.csv"
+        for problem in chain_table_problems(path):
+            problems.append(f"{session}: {problem}")
+    return problems_result(name, problems, f"{len(sessions) - 1} later sessions compared with {first}")
+
+
+def check_replication(session):
     """The test of one new session against the round frozen before it, recounted from the frozen
-    model and statements and the unit tables. The chain table's marks follow from its rows and
-    none makes the session a different chain. The frozen model and statements have their SHA-256
-    in analysis_plan.md. The replication table has one row per analysis and area that the frozen
+    model and statements and the unit tables (its chain table is checked by check_chain_tables
+    when checks.py is given the pool). The frozen model and statements have their SHA-256 in
+    analysis_plan.md. The replication table has one row per analysis and area that the frozen
     model holds, with the frozen round, its classes and its main readings. An area with fewer
     than 10 main units, or with more than 5% of them lacking a feature, is not tested, and one
     whose features are not reliable in the new session makes no claim; such a row holds nothing
     else. In a tested row: the class counts, the p of the shares, the unmatched units and their
     p, the held-out gains, the counts behind the classifier and the refit, the new session's own
     number of classes and Rand index, the verdict and the detection rates (tested_row_problems).
-    A session without a replication table is skipped, unless `required` says that it is pooled
-    in a round after its first session and so must have been tested."""
+    A session without a replication table is skipped."""
     name = f"replication of {session}"
     path = OUTPUT_DIR / f"class_replication_{session}.csv"
     if not path.exists():
-        if required:
-            return print_result(name, False, "no replication table, although the session is pooled in this round")
         print(f"SKIP  {name}: no replication table")
         return True
     table = pd.read_csv(path)
     absent = [column for column in REPLICATION_COUNTS if column not in table.columns]
     if len(absent) > 0:
         return print_result(name, False, f"the replication table has no column {absent[0]}: write it again")
-    problems = chain_table_problems(OUTPUT_DIR / f"class_replication_chain_{session}.csv")
+    problems = []
     earlier = earlier_sessions_of(session)
     round_name = dataset_name(earlier)
     model_path = PROJECT_DIR / "models" / f"class_model_{round_name}.json"
@@ -3107,15 +3122,17 @@ def main(sessions):
         results.append(check_firing(session, analyzers))
         results.append(check_report(session))
         results.append(check_reliability(session, analyzers))
-    results.append(check_class_fits(sessions))
-    results.append(check_class_units(sessions))
-    results.append(check_class_model(sessions))
-    results.append(check_class_statements(sessions))
-    results.append(check_class_versions(sessions))
-    results.append(check_class_outside(sessions, analyzers_by_session))
-    results.append(check_class_intermediate(sessions, analyzers_by_session))
+    run_name = dataset_name(sessions)
+    results.append(check_chain_tables(sessions))
+    results.append(check_class_fits(sessions, run_name))
+    results.append(check_class_units(sessions, run_name))
+    results.append(check_class_model(sessions, run_name))
+    results.append(check_class_statements(sessions, run_name))
+    results.append(check_class_versions(sessions, run_name))
+    results.append(check_class_outside(sessions, run_name, analyzers_by_session))
+    results.append(check_class_intermediate(sessions, run_name, analyzers_by_session))
     for session in sessions:
-        results.append(check_replication(session, session != sessions[0]))  # a later session of a round was tested
+        results.append(check_replication(session))
     results.append(check_calibration())
     failed = results.count(False)
     print(f"{len(results) - failed} of {len(results)} checks passed or were skipped")

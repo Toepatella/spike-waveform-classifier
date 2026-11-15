@@ -3,8 +3,9 @@ spikes averages to a blended waveform, which can sit between narrow and broad. T
 on the fit that a claim of more than two classes would be about: an area's main fit with the
 smaller of the numbers of classes chosen by BIC and by ICL, when that is three or more. Of each
 class of that fit other than the narrowest and the broadest it asks whether such units could have
-made the class. The classes are those saved in the round's model file. One row per class goes to
-outputs/class_intermediate_<name>.csv, where class_statements.py reads the readings."""
+made the class. The classes are those saved in the model file of the pooled analysis or fold. One
+row per class goes to outputs/class_intermediate_<name>.csv, where class_statements.py reads the
+readings."""
 
 import itertools
 import math
@@ -22,7 +23,7 @@ from good_cells import MAX_CONTAMINATION, contamination_from_pairs, contaminatio
 from load_data import OUTPUT_DIR, load_analyzer
 from mixture import N_INIT, choose_class_count, class_sizes, hard_labels, icl, lowest_score
 from report import LIKELY_CONTAMINATED, versions
-from sessions import dataset_name, sessions_from_command_line
+from sessions import dataset_name, pool_from_command_line
 
 REFIT_VERSION = "main without likely contaminated"  # the version of the fits that is step 1's refit
 RANDOM_REFITS = 200  # step 2: refits that leave out randomly drawn testable units instead
@@ -370,10 +371,11 @@ def check_fit(analysis, fit, fitted, files, scaling):
     return rows
 
 
-def main(sessions):
-    """Run the check on every analysis with statements in every area's fit of the round, and write
+def main(sessions, name):
+    """Run the check on every analysis with statements in every area's fit of the model file
+    written under `name` for these sessions (the pool, or a fold's training sessions), and write
     the table. Fits whose claimed number of classes is under three get no row."""
-    name = dataset_name(sessions)
+    classes.refuse_frozen_name(name)
     model = classes.load_model(name)
     table = classes.load_table(sessions)
     masks = versions(table)
@@ -406,4 +408,5 @@ def main(sessions):
 
 
 if __name__ == "__main__":
-    main(sessions_from_command_line())
+    sessions = pool_from_command_line()
+    main(sessions, dataset_name(sessions))

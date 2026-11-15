@@ -18,9 +18,9 @@ steps before it, and also runs on its own with the same argument:
 `uv run pytest` runs the tests of the measurement and class code in `tests/` on synthetic
 waveforms, spike trains and units; they need no recordings and take a few minutes.
 `uv run checks.py <session>` checks a session's outputs against reference copies and independent
-recounts, printing PASS, FAIL or SKIP for each check; with the first and the last session of a
-run it checks each session of the run, the class tables fitted to them together, and each
-session's test against the round before it. Rules fixed
+recounts, printing PASS, FAIL or SKIP for each check; with the first and the last session of the
+pool it checks each session of the pool, its chain tables, the class tables of the pooled
+analysis, and each session's test on the analysis frozen before it was opened. Rules fixed
 before later analyses are in `analysis_plan.md`.
 
 `outputs/` is not tracked by git, and the scripts recreate everything in it. `reference/` (also
@@ -164,35 +164,43 @@ over units with a trough-to-peak).
 
 ## Classes by spike shape
 
-These scripts ask whether the main units of an area form classes by spike shape. Their rules were
-fixed in `analysis_plan.md` ("Objective 1: classes") before any class was fitted. `main.py` does
-not run them. Each takes one session, or the first and the last of a run of sessions listed in
-`sessions.py`, and fits the units of those sessions together. Output names carry the session, or
-`<first>_to_<last>`.
+These scripts ask whether the main units of an area form classes by spike shape. Their rules are
+in `analysis_plan.md` ("Objective 1: classes"). They were fixed before any class was fitted, and
+on 2026-11-14, after two rounds had been seen, the rounds were replaced by one pooled analysis
+(the dated note there). `main.py` does not run them.
+
+The *pool* is every session listed in `sessions.py` that is not marked as a different chain, in
+the order listed. `chain_check.py`, the class scripts (`classes.py`, `intermediate_check.py`,
+`class_statements.py`, `class_outside.py`) and `freeze.py` take the whole pool, named on the
+command line by its first and its last session (`<first> <last>`; a pool of one session by that
+session). The class scripts name their outputs after the session for one session, or
+`pooled_<first>_to_<last>` for several, and stop rather than write under the name of an analysis
+frozen in `models/`. `chain_check.py` names its tables by both sessions it compares.
 
 1. `uv run reliability.py <session>`: how repeatable each feature is, per area.
 2. `uv run class_calibration.py all <features> <processes>`, then `uv run class_calibration.py summary`: the rules applied to simulated units.
-3. `uv run classes.py <sessions>`: the fits, each unit's class, the model file and the figures.
-4. `uv run intermediate_check.py <sessions>`: whether a class between the narrowest and the broadest could come from units that picked up another neuron's spikes. It has rows only where a fit has three or more classes by BIC and by ICL.
-5. `uv run class_statements.py <sessions>`: what each fit shows, as two readings.
-6. `uv run class_outside.py <sessions>`: how the classes differ in things that did not form them.
-7. `uv run replication.py <new session>`: a new session against the model frozen before it.
+3. `uv run chain_check.py <first> <last>`: every later session's processing chain against the first session's ("The pool and its chain check" below).
+4. `uv run classes.py <first> <last>`: the fits, each unit's class, the model file and the figures.
+5. `uv run intermediate_check.py <first> <last>`: whether a class between the narrowest and the broadest could come from units that picked up another neuron's spikes. It has rows only where a fit has three or more classes by BIC and by ICL.
+6. `uv run class_statements.py <first> <last>`: what each fit shows, as two readings.
+7. `uv run class_outside.py <first> <last>`: how the classes differ in things that did not form them.
+8. `uv run replication.py <new session>`: a new session against the model frozen before it.
 
-Step 3 makes the fits that give the units their classes and saves them in the model file; steps
-4, 5 and 6 read every version's classes from that file. The rule code behind a statement (step 5)
+Step 4 makes the fits that give the units their classes and saves them in the model file; steps
+5, 6 and 7 read every version's classes from that file. The rule code behind a statement (step 6)
 fits the model file's mixtures again from the same seeds, and a reading whose fits choose another
 number of classes than the model file fails. Each test by simulation also makes fits of its own,
-with 5 starts, of the units and of every simulated data set alike. Step 7 fits the new session
-alone. Steps 2, 5 and 7 run
-several processes at once and can take hours. The fits are small, so each process uses one thread;
-the number of threads changes the time and not the numbers. If step 5 or 7 cannot replace a table
-(it is open in another program, say), the table is written beside it as `<name>.unsaved.csv` and
-the run ends with an error; `freeze.py` then refuses the round until that file is renamed or
-removed. It also refuses a round whose model file was written after its statements table: step 5
-is then run again. An interrupt of step 5 or 7 lets the readings that have started finish and
-writes no table.
+with 5 starts, of the units and of every simulated data set alike. Step 8 fits the new session
+alone. Steps 2, 6 and 8 run several processes at once and can take hours. The fits are small,
+so each process uses one thread; the number of threads changes the time and not the numbers.
+If step 6 or 8 cannot replace a table (it is open in another program, say), the table is
+written beside it with `.unsaved.csv` in place of `.csv` and the run ends with an error; if that
+is the statements table, `freeze.py` refuses the analysis until the file is renamed or removed.
+`freeze.py` also refuses an analysis whose model file was written after its statements table:
+step 6 is then run again. An interrupt of step 6 or 8 lets the readings that have started
+finish and writes no table.
 
-The intermediate-class check (step 4; its rule is in `analysis_plan.md` under "Intermediate-class
+The intermediate-class check (step 5; its rule is in `analysis_plan.md` under "Intermediate-class
 check") is made on the fit that a claim of more than two classes would be about: the main fit
 with the smaller of the numbers of classes by BIC and by ICL, when that is three or more.
 `outputs/class_intermediate_<name>.csv` has one row for each class of that fit other than the
@@ -250,8 +258,8 @@ check pending`. `checks.py` recounts the table except the random fits and the bl
   other analyses go on. No class is fitted, the side check included, before some number of
   features has an adopted setting.
 - `classes.py` prints the fits that did not converge within 1,000 iterations, if any; the fits
-  table has the mark (`converged`). `checks.py` fails a round that holds one: the rules say that
-  such a round is not frozen until a dated note in `analysis_plan.md` settles it.
+  table has the mark (`converged`). `checks.py` fails an analysis that holds one: the rules say
+  that such an analysis is not frozen until a dated note in `analysis_plan.md` settles it.
 - A fit is the best of 20 starts, and each start ends when a step gains less than 1e-5 per unit
   in log-likelihood. That is not always the highest fit that other seeds reach, and a start can
   end on a slow stretch below its maximum; both happen with three or more classes (rule 4 of
@@ -301,7 +309,7 @@ Each analysis, area and version (main, strict, SNR-only) gets two readings.
   classes the reading is about are eligible in both versions (two classes for reading 1, three
   for reading 2).
 - Both readings are `no claim`, with the reason in `failed_condition`, where a feature of the
-  analysis has a reliability below 0.8 in that area over the round's sessions together, where no
+  analysis has a reliability below 0.8 in that area over the sessions fitted together, where no
   session has 10 or more main units in the area, or where the fit has more than twice the units
   of the largest size at which the calibration has run. The sessions are asked together: the
   correlations between the halves of the sessions with 10 or more main units in the area are
@@ -370,9 +378,12 @@ with its own code and its own copies of the rules' numbers:
 - a new session's test: the class counts, the p of the shares, the unmatched units and their p,
   the held-out gains, the new session's own number of classes and its Rand index (fitted again
   from the seed in the table), the verdict, and that the test rests on 999 data sets, 200 subsets,
-  1,999 shuffles and 10 repeats; in the chain table, each row's blocking mark from its own fact
-  and values; and for a session pooled in a round, that it was tested;
-- a frozen round: the SHA-256 of both frozen files, and that they equal the files in `outputs/`;
+  1,999 shuffles and 10 repeats;
+- the chain tables: that every later session of the pool has its table against the first
+  session, that each row's blocking mark follows from its own fact and values, and that no row
+  blocks;
+- a frozen analysis: the SHA-256 of both frozen files, and that they equal the files in
+  `outputs/`;
 - each session's reliability table, from the stored spikes (the features of each half are
   measured by `features.py`).
 
@@ -417,29 +428,53 @@ chain table come from the recording files and are not recounted.
   footprint. It is read on the PFC probe only (the other probe's columns are 103 µm apart), and it
   changes no unit's inclusion or class.
 
+### The pool and its chain check
+
+`chain_check.py` compares the processing record of every later session of the pool with that of
+the first session of the pool (rule 14), and writes
+`outputs/class_chain_<later session>_against_<first session>.csv`: one row per probe and fact
+that differs, with `reference` (the first session's value), `new` (the later session's) and
+`blocking`. A table without rows says that nothing differs.
+
+- A blocking difference stops the run, after every table is written, and names each session it
+  makes a different chain: a sampling rate more than 1 Hz away, a filtering or re-referencing
+  step that only one session has or that comes in another order, a setting of the high-pass step
+  or of the reference step, the probe's own built-in filter or reference, the cap on spikes drawn
+  per unit for the stored waveforms and templates and the method of drawing them, the window
+  they were cut over, the kind of sorting, or a sorting property or metric column that the first
+  session has and the later one lacks (one that only the later session has does not block).
+- Of the properties saved with a sorting, those named like a column of the session's metrics
+  table are left out of the comparison. They hold metric values saved with the sorting at its
+  curation, which may carry more or fewer of them; the analysis reads the metrics from the
+  table, whose own columns are compared.
+- A setting that only one of the two sessions' files record also counts as a difference, and
+  blocks unless it is one of those listed only.
+- Listed only, never blocking: the saved results, the gain, the probe, the number of artifact
+  events, and a step that neither filters nor re-references. Of the settings of the steps other
+  than the high-pass and the reference, only the number of artifact events is read. A probe that
+  the later session lacks is listed only too; one that only the later session has cannot be
+  compared, and blocks.
+- The sorter and the state of curation are judged from the recording lab's statements, which
+  are recorded in `sessions.py` (rule 14). The stored sorting keeps part of its own history
+  (which of Phy's cluster labels were left out, the removal of duplicate spikes); that history
+  is not compared.
+
+A session stopped in this way gets `"different_chain": True` in its entry in `sessions.py`; it
+is then left out of the pool. `classes.py` stops before fitting anything if a session it is
+given, other than the first session of the pool, has no table or one with a blocking row.
+`replication.py` stops before it tests a new session that is not in the pool, or when the new
+session or an earlier one, other than the first, has no table or one with a blocking row. The
+table's name holds both sessions, so a table made against another first session is not read.
+
 ### A new session
 
-A session is opened only after the round before it is frozen: `uv run freeze.py <sessions>`
-copies `class_model_<name>.json` and `class_statements_<name>.csv` to `models/` (tracked by git;
-they hold no recordings) and prints the SHA-256 of each, which is written in `analysis_plan.md`.
-`replication.py` then tests the new session before it is fitted together with the earlier ones;
-`classes.py` fits a run of several sessions only when every session after its first has been
-tested: it has its replication table, no fit of it reads `error` there, and its chain table
-holds no blocking difference.
+A session is opened only after the pooled analysis of the sessions before it is frozen:
+`uv run freeze.py <first> <last>` copies `class_model_<name>.json` and
+`class_statements_<name>.csv` to `models/` (tracked by git; they hold no recordings) and prints
+the SHA-256 of each, which is written in `analysis_plan.md`. A pool's name holds only its first
+and its last session, so `freeze.py` refuses a model saved with other sessions than the pool.
+`replication.py` then tests the new session on those frozen files.
 
-- `class_replication_chain_<session>.csv`: every recorded difference in processing from the
-  reference session. A blocking difference (sampling rate, a filtering or re-referencing step,
-  its settings or the order of those steps, the probe's own built-in filter or reference, how the
-  waveforms were cut, what the sorted files hold) stops the run. Of the properties saved with a
-  sorting, those named like a column of the session's metrics table are left out of the
-  comparison: they hold metric values saved with the sorting at its curation, which may carry more
-  or fewer of them, and the analysis reads the metrics from the table, whose own columns are
-  compared. A setting that only one of the
-  two sessions' files record also counts as a difference. The gain, the probe and the number of
-  artifact events are listed and never block; nor does a probe that the new session lacks. A
-  probe that only the new session has cannot be compared, and blocks. A session stopped in this
-  way gets `"different_chain": True` in its entry in `sessions.py`; it is then left out of every
-  run of sessions, and the sessions after it are tested against the rounds without it.
 - `class_replication_<session>.csv`, per analysis and area: the frozen classes' shares among the
   new units and among the earlier ones; the new units that are unmatched; the gain in log-density
   per new unit of the frozen two-class mixture over the one-class one, and of the three-class over

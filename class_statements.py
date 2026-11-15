@@ -1,10 +1,10 @@
 """Objective 1's statements on recorded units. Every analysis that classes.py has fitted is read,
 in each area's fit and in the main, strict and SNR-only versions, by the rules of class_rules.py
 under the setting the calibration adopted for its number of features. All six versions are
-compared with main, and the analyses with each other. The classes are those saved in the round's
-model file; the rule code behind a reading fits the same mixtures again from the same seeds, and a
-reading whose fits choose another number of classes than the model fails. The rules are in
-analysis_plan.md under "Objective 1: classes"."""
+compared with main, and the analyses with each other. The classes are those saved in the model
+file of the pooled analysis or of a fold; the rule code behind a reading fits the same mixtures
+again from the same seeds, and a reading whose fits choose another number of classes than the
+model fails. The rules are in analysis_plan.md under "Objective 1: classes"."""
 
 import os
 from concurrent.futures import ProcessPoolExecutor
@@ -19,7 +19,7 @@ from class_rules import BLOCKING_CHECK_READINGS, decide, statement
 from load_data import OUTPUT_DIR
 from mixture import dip_test, hard_labels
 from report import versions
-from sessions import dataset_name, sessions_from_command_line
+from sessions import dataset_name, pool_from_command_line
 
 TEST_REPEATS = 999  # simulated data sets per test
 SUBSETS = 200  # stability subsets
@@ -102,7 +102,8 @@ def pooled_reliability(reliability, sessions, fit, feature):
 
 
 def no_claim_reason(analysis, fit, units, gated, reliability, adopted):
-    """Why an analysis makes no claim in an area in this round, or "" if it can make one.
+    """Why an analysis makes no claim in an area in this pooled analysis or fold, or "" if it can
+    make one.
 
     Two gates of analysis_plan.md. Rule 13: every feature of the analysis has a reliability of
     RELIABLE_FROM or more in that area over the sessions listed in `gated` together
@@ -179,7 +180,7 @@ def check_readings(name):
     """What the intermediate-class check says of each fit it was run on, from its table:
     {(analysis, fit): (the number of classes it checked, its reading)}. A fit's reading is
     "possibly contaminated" or "unstable" if one of its checked classes reads so (the first of
-    the two that occurs), and "" otherwise. Empty if the check has not been run on the round."""
+    the two that occurs), and "" otherwise. Empty if the check has not been run under that name."""
     path = OUTPUT_DIR / f"class_intermediate_{name}.csv"
     readings = {}
     if not path.exists():
@@ -306,7 +307,7 @@ def agreement_rows(fit, main_fits):
 
 
 def statement_groups(sessions, table, masks, model, settings, adopted, reliability, checked):
-    """Lay out the statements of every analysis that the round's model holds, in every area,
+    """Lay out the statements of every analysis that the model holds, in every area,
     without reading any yet. Nothing is fitted here: the classes are read from `model`.
 
     Returns (groups, to_read, version rows, agreement rows). `groups` holds, for each analysis and
@@ -382,14 +383,15 @@ def write_table(rows, columns, path):
     return path
 
 
-def main(sessions):
-    """Write the statements of every analysis that classes.py has fitted (main, strict and
-    SNR-only versions of each area's fit), the comparison of all six versions with main, and the
-    agreement between analyses. The versions are read PROCESSES at a time, each in a process of
-    its own on one thread. A version whose reading fails is written as "error" with the reason.
-    The run ends with an error, after the tables are written, if a reading failed or a table had
-    to be written under another name."""
-    name = dataset_name(sessions)
+def main(sessions, name):
+    """Write, under `name`, the statements of every analysis that classes.py has fitted for these
+    sessions (the pool, or a fold's training sessions; main, strict and SNR-only versions of each
+    area's fit), the comparison of all six versions with main, and the agreement between
+    analyses. The versions are read PROCESSES at a time, each in a process of its own on one
+    thread. A version whose reading fails is written as "error" with the reason. The run ends
+    with an error, after the tables are written, if a reading failed or a table had to be
+    written under another name."""
+    classes.refuse_frozen_name(name)
     settings, adopted = adopted_settings()
     reliability = load_reliability(sessions)
     model = classes.load_model(name)
@@ -401,11 +403,11 @@ def main(sessions):
     statement_rows = []
     errors = 0
     os.environ["OMP_NUM_THREADS"] = "1"  # read by the processes started below
-    pool = ProcessPoolExecutor(max_workers=PROCESSES)
+    workers = ProcessPoolExecutor(max_workers=PROCESSES)
     try:
         readings = {}
         for key, (fitted_version, level, valley_limit, of_fit) in to_read.items():
-            readings[key] = pool.submit(read_version, fitted_version, level, valley_limit, of_fit)
+            readings[key] = workers.submit(read_version, fitted_version, level, valley_limit, of_fit)
         for rows in groups:
             for row in rows:
                 key = (row["analysis"], row["fit"], row["version"])
@@ -421,7 +423,7 @@ def main(sessions):
             mark_fragile(rows)
             statement_rows = statement_rows + rows
     finally:
-        pool.shutdown(cancel_futures=True)  # after an interrupt: drops the readings that no process has taken yet
+        workers.shutdown(cancel_futures=True)  # after an interrupt: drops the readings that no process has taken yet
     tables = [
         (statement_rows, STATEMENT_COLUMNS, OUTPUT_DIR / f"class_statements_{name}.csv"),
         (all_version_rows, VERSION_COLUMNS, OUTPUT_DIR / f"class_versions_{name}.csv"),
@@ -439,4 +441,5 @@ def main(sessions):
 
 
 if __name__ == "__main__":
-    main(sessions_from_command_line())
+    sessions = pool_from_command_line()
+    main(sessions, dataset_name(sessions))

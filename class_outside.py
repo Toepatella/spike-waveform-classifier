@@ -1,7 +1,7 @@
 """Objective 1's outside checks (analysis_plan.md, Objective 1, rule 12): how the classes of each
 fit differ in things that did not form them. Firing rate and LvR between the classes and inside
 each class, the features an analysis did not use, and each class's recording quality, depth and
-footprint. The classes are those saved in the round's model file; nothing is fitted here, and no
+footprint. The classes are those saved in the model file of the pool; nothing is fitted here, and no
 check changes a unit's inclusion or its class."""
 
 import matplotlib.pyplot as plt
@@ -13,7 +13,7 @@ import classes
 from load_data import OUTPUT_DIR, load_analyzer
 from mixture import hard_labels, responsibilities
 from report import versions
-from sessions import dataset_name, sessions_from_command_line
+from sessions import dataset_name, pool_from_command_line
 
 BOOTSTRAP_RESAMPLES = 2000  # resamples behind the 95% interval of each AUC
 MET_LEVEL = 0.05  # a stated direction is met at a Holm-adjusted one-sided p at or below this
@@ -335,7 +335,7 @@ def profile_rows(base, fit, units, labels, uncertain):
 
 
 def outside_tables(table, masks, model, areas, fits_listed):
-    """The outside checks of every analysis with statements that the round's model holds, in every
+    """The outside checks of every analysis with statements that the model holds, in every
     area's fit and every version. Nothing is fitted here: the classes are those saved in `model`.
     `table` needs the footprint_decay_um column.
 
@@ -413,6 +413,7 @@ def main(sessions):
     """Write the differences between classes, each class's profile and the figure of LvR against
     rate, for every analysis with statements that classes.py has fitted."""
     name = dataset_name(sessions)
+    classes.refuse_frozen_name(name)
     model = classes.load_model(name)
     table = classes.load_table(sessions)
     table["footprint_decay_um"] = footprint_column(table)
@@ -432,4 +433,4 @@ def main(sessions):
 
 
 if __name__ == "__main__":
-    main(sessions_from_command_line())
+    main(pool_from_command_line())
