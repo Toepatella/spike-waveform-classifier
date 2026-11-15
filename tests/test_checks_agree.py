@@ -1,6 +1,7 @@
 """The independent recounts in checks.py against the code they check, on made-up inputs. Each
 pair was written separately from the same rule, so where the two disagree one of them is wrong."""
 
+import io
 import json
 from types import SimpleNamespace
 
@@ -12,6 +13,7 @@ from scipy import stats
 import chain_check
 import checks
 import class_calibration
+import freeze
 import class_outside
 import class_rules
 import class_statements
@@ -20,7 +22,8 @@ import intermediate_check
 import mixture
 import replication
 from report import versions
-from tests.test_classes import BROAD, NARROW, made_up_table
+from tests import test_replication
+from tests.test_classes import BROAD, NARROW, InProcessWorkers, made_up_table
 
 
 def test_readings_agree_with_the_rule_code():
@@ -426,10 +429,13 @@ def test_the_model_check_fails_a_scaling_that_no_unit_gives(tmp_path, monkeypatc
 
 
 def test_the_model_check_compares_the_frozen_copies(tmp_path, monkeypatch):
-    """checks.check_class_model passes a model and statements frozen in models/ under the name
-    checked, with both SHA-256 in analysis_plan.md and the content of the outputs. It fails with
-    either SHA-256 left out of analysis_plan.md, with the frozen model or the statements of the
-    outputs changed, without the statements of the outputs, and with either frozen copy alone."""
+    """checks.check_class_model passes an analysis of two made-up sessions frozen whole in models/
+    under the name checked (its model, its statements and the two tables of its folds), with
+    every SHA-256 in analysis_plan.md and the content of the outputs. It fails with the SHA-256 of
+    the model, the statements or either table of the folds left out of analysis_plan.md, with the
+    frozen model or the statements or a table of the folds of the outputs changed, without the
+    statements or a table of the folds of the outputs, with any frozen file missing, and with
+    only the tables of the folds frozen."""
     sessions = made_up_round(tmp_path, monkeypatch)
     for module in [classes, checks]:
         monkeypatch.setattr(module, "PROJECT_DIR", tmp_path)
@@ -443,14 +449,28 @@ def test_the_model_check_compares_the_frozen_copies(tmp_path, monkeypatch):
     frozen_statements.write_bytes(statements.read_bytes())
     model_line = checks.text_sha256(frozen_model)
     statements_line = checks.text_sha256(frozen_statements)
+    table_lines = {}
+    for file_name in ["class_replication_made_up_pool.csv", "class_replication_summary_made_up_pool.csv"]:
+        (tmp_path / file_name).write_text(f"analysis,fit\n{file_name},PFC\n", encoding="utf-8")
+        (tmp_path / "models" / file_name).write_bytes((tmp_path / file_name).read_bytes())
+        table_lines[file_name] = checks.text_sha256(tmp_path / "models" / file_name)
     plan = tmp_path / "analysis_plan.md"
-    plan.write_text(f"{model_line}\n{statements_line}\n", encoding="utf-8")
+
+    def write_plan(lines):
+        """analysis_plan.md with these lines."""
+        plan.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    every_line = [model_line, statements_line] + list(table_lines.values())
+    write_plan(every_line)
     assert checks.check_class_model(sessions, "made_up_pool")
-    plan.write_text(f"{statements_line}\n", encoding="utf-8")
-    assert not checks.check_class_model(sessions, "made_up_pool")
-    plan.write_text(f"{model_line}\n", encoding="utf-8")
-    assert not checks.check_class_model(sessions, "made_up_pool")
-    plan.write_text(f"{model_line}\n{statements_line}\n", encoding="utf-8")
+    for left_out in every_line:
+        kept = []
+        for line in every_line:
+            if line != left_out:
+                kept.append(line)
+        write_plan(kept)
+        assert not checks.check_class_model(sessions, "made_up_pool"), left_out
+    write_plan(every_line)
     statements.write_text("analysis,fit\nwidth,all_areas\n", encoding="utf-8")
     assert not checks.check_class_model(sessions, "made_up_pool")
     statements.unlink()
@@ -460,15 +480,41 @@ def test_the_model_check_compares_the_frozen_copies(tmp_path, monkeypatch):
         changed = json.load(f)
     changed["sessions"] = ["first"]
     write_model(tmp_path / "models", "made_up_pool", changed)
-    plan.write_text(f"{checks.text_sha256(frozen_model)}\n{statements_line}\n", encoding="utf-8")
+    write_plan([checks.text_sha256(frozen_model)] + every_line[1:])
     assert not checks.check_class_model(sessions, "made_up_pool")
     frozen_model.write_bytes((tmp_path / "class_model_made_up_pool.json").read_bytes())
-    plan.write_text(f"{model_line}\n{statements_line}\n", encoding="utf-8")
+    write_plan(every_line)
+    assert checks.check_class_model(sessions, "made_up_pool")
+    for file_name in table_lines:
+        frozen_table = tmp_path / "models" / file_name
+        written = (tmp_path / file_name).read_bytes()
+        frozen_table.unlink()
+        assert not checks.check_class_model(sessions, "made_up_pool"), file_name  # not frozen with the rest
+        frozen_table.write_bytes(written)
+        (tmp_path / file_name).write_text("analysis,fit\nwritten,again\n", encoding="utf-8")
+        assert not checks.check_class_model(sessions, "made_up_pool"), file_name  # the table of the outputs changed
+        (tmp_path / file_name).unlink()
+        assert not checks.check_class_model(sessions, "made_up_pool"), file_name  # the table of the outputs missing
+        (tmp_path / file_name).write_bytes(written)
+    assert checks.check_class_model(sessions, "made_up_pool")
     frozen_statements.unlink()
     assert not checks.check_class_model(sessions, "made_up_pool")
     frozen_statements.write_bytes(statements.read_bytes())
     frozen_model.unlink()
     assert not checks.check_class_model(sessions, "made_up_pool")
+    frozen_statements.unlink()
+    assert not checks.check_class_model(sessions, "made_up_pool")  # only the tables of its folds frozen
+
+
+def test_the_frozen_files_agree():
+    """The checks' list of a frozen analysis's files is the list freeze.py copies: the model and
+    the statements of one session, and from two sessions on also the two tables of the folds."""
+    for listed in [["second"], ["second", "first"], ["second", "first", "third"]]:
+        assert checks.frozen_files(listed) == freeze.frozen_file_names(listed), listed
+    assert checks.frozen_files(["second", "first"]) == [
+        "class_model_pooled_second_to_first.json", "class_statements_pooled_second_to_first.csv",
+        "class_replication_pooled_second_to_first.csv", "class_replication_summary_pooled_second_to_first.csv",
+    ]
 
 
 def test_the_refitted_folds_agree_with_the_folds_replication_makes(tmp_path, monkeypatch):
@@ -477,9 +523,10 @@ def test_the_refitted_folds_agree_with_the_folds_replication_makes(tmp_path, mon
     analyses frozen for the first session alone and for the second alone (the training session of
     a session that is not always the newest), and none for one session. The folds of the pool of
     two listed out of alphabetical order are also written out."""
-    for module in [checks, replication, class_calibration]:
+    for module in [checks, replication, class_calibration, classes]:
         monkeypatch.setattr(module, "PROJECT_DIR", tmp_path)
     monkeypatch.setattr(classes, "require_same_chain", lambda sessions_listed: None)
+    test_replication.stand_in_for_the_held_out_test(monkeypatch, ["first", "second", "third"])
     (tmp_path / "models").mkdir()
     (tmp_path / "analysis_plan.md").write_text("", encoding="utf-8")
     assert checks.refitted_folds(["first"]) == []
@@ -503,23 +550,47 @@ def test_the_refitted_folds_agree_with_the_folds_replication_makes(tmp_path, mon
 
 def test_the_prospective_fold_check(tmp_path, monkeypatch):
     """check_prospective_fold skips one session and a pool whose other sessions have no frozen
-    analysis; it passes the frozen files with the SHA-256 of their text in analysis_plan.md and a
-    model of exactly the pool's other sessions; it fails either file missing or with its SHA-256
-    not in analysis_plan.md, the statements alone in models/, either file named alone in
-    analysis_plan.md with neither in models/, and a model of other sessions. The newest session
-    is the pool's last, whatever its name: a pool listed out of alphabetical order is skipped or
-    failed by what is frozen for its own other sessions."""
+    analysis; it passes the frozen files (of two sessions: the model, the statements and the two
+    tables of the folds) with the SHA-256 of their text in analysis_plan.md and a model of exactly
+    the pool's other sessions; it fails any of them missing or changed after the freeze, the
+    tables of the folds alone in models/ or named alone in analysis_plan.md, the statements alone
+    in models/, either the model or the statements named alone with neither in models/, and a
+    model of other sessions. The newest session is the pool's last, whatever its name: a pool
+    listed out of alphabetical order is skipped or failed by what is frozen for its own other
+    sessions."""
     monkeypatch.setattr(checks, "PROJECT_DIR", tmp_path)
     (tmp_path / "models").mkdir()
     model_path = tmp_path / "models" / "class_model_pooled_first_to_second.json"
     statements_path = tmp_path / "models" / "class_statements_pooled_first_to_second.csv"
+    tables = [
+        tmp_path / "models" / "class_replication_pooled_first_to_second.csv",
+        tmp_path / "models" / "class_replication_summary_pooled_first_to_second.csv",
+    ]
     plan_path = tmp_path / "analysis_plan.md"
+
+    def write_plan(paths):
+        """analysis_plan.md with the SHA-256 of the text of each file."""
+        lines = ""
+        for frozen_path in paths:
+            lines = lines + checks.text_sha256(frozen_path) + "\n"
+        plan_path.write_text(lines, encoding="utf-8")
+
     plan_path.write_text("", encoding="utf-8")
     assert checks.check_prospective_fold(["first"])
     assert checks.check_prospective_fold(["first", "second", "third"])  # nothing frozen
     model_path.write_text(json.dumps({"sessions": ["first", "second"]}), encoding="utf-8")
     statements_path.write_text("analysis,fit\n", encoding="utf-8")
-    plan_path.write_text(checks.text_sha256(model_path) + "\n" + checks.text_sha256(statements_path) + "\n", encoding="utf-8")
+    tables[0].write_text("analysis,fit,held_out_session\n", encoding="utf-8")
+    tables[1].write_text("analysis,fit,two_classes\n", encoding="utf-8")
+    write_plan([model_path, statements_path] + tables)
+    assert checks.check_prospective_fold(["first", "second", "third"])
+    for table in tables:
+        kept = table.read_bytes()
+        table.unlink()
+        assert not checks.check_prospective_fold(["first", "second", "third"]), table.name  # a table of the folds missing
+        table.write_bytes(kept + b"changed,after,the freeze\n")
+        assert not checks.check_prospective_fold(["first", "second", "third"]), table.name  # changed after the freeze
+        table.write_bytes(kept)
     assert checks.check_prospective_fold(["first", "second", "third"])
     model_path.unlink()
     assert not checks.check_prospective_fold(["first", "second", "third"])  # the model missing
@@ -532,10 +603,16 @@ def test_the_prospective_fold_check(tmp_path, monkeypatch):
     assert not checks.check_prospective_fold(["first", "second", "third"])
     statements_path.write_text("analysis,fit\n", encoding="utf-8")
     model_path.write_text(json.dumps({"sessions": ["second", "first"]}), encoding="utf-8")
-    plan_path.write_text(checks.text_sha256(model_path) + "\n" + checks.text_sha256(statements_path) + "\n", encoding="utf-8")
+    write_plan([model_path, statements_path] + tables)
     assert not checks.check_prospective_fold(["first", "second", "third"])
     model_path.unlink()
     statements_path.unlink()
+    assert not checks.check_prospective_fold(["first", "second", "third"])  # the tables of its folds alone, in models/
+    for table in tables:
+        table.unlink()
+    for table in tables:
+        plan_path.write_text(f"`models/{table.name}`\n", encoding="utf-8")
+        assert not checks.check_prospective_fold(["first", "second", "third"]), table.name  # a table of its folds alone, named only
     plan_path.write_text("`models/class_model_pooled_first_to_second.json`\n", encoding="utf-8")
     assert not checks.check_prospective_fold(["first", "second", "third"])  # its model alone, named in analysis_plan.md only
     plan_path.write_text("`models/class_statements_pooled_first_to_second.csv`\n", encoding="utf-8")
@@ -912,9 +989,10 @@ def test_intermediate_recounts_agree():
 
 
 def test_replication_recounts_agree():
-    """The checks' own formulas for the test of a new session against those of replication.py:
-    Fisher's exact test, the chi-square statistic, the unmatched test, the text of the class
-    counts and the verdict."""
+    """The checks' own formulas for the test of a held-out session against those of
+    replication.py: Fisher's exact test, the chi-square statistic, the unmatched test, the text of
+    the class counts and a fold's verdict, the latter on rows as the code holds them and as they
+    read back from the table (a refit that was not run leaves its cells empty)."""
     rng = np.random.default_rng(13)
     for trial in range(300):
         table = rng.integers(0, 25, size=(2, 2))
@@ -937,11 +1015,22 @@ def test_replication_recounts_agree():
     labels = rng.integers(1, 4, 80)
     by_code = replication.shares_text(replication.class_counts(labels, 3))
     assert checks.class_counts_text(labels, 3) == by_code
-    for frozen_reading in ["two classes", "no classes shown", "no claim", "two components, not shown to be separate classes"]:
-        for new_reading in ["two classes", "no classes shown", "two components, not shown to be separate classes"]:
+    two_components = "two components, not shown to be separate classes"
+    for training_reading in ["two classes", "no classes shown", "no claim", two_components]:
+        for held_out_reading in [None, "two classes", "no classes shown", two_components]:
             for rand_index in [0.5, 0.79, 0.8, 1.0]:
-                by_code = replication.verdict(frozen_reading, new_reading, rand_index)
-                assert checks.replication_verdict(frozen_reading, new_reading, rand_index) == by_code
+                for training_rand_index in [np.nan, 0.79, 0.8, 1.0]:
+                    row = {"training_reading_1": training_reading, "training_rand_index_two": training_rand_index}
+                    written = {
+                        "training_reading_1": training_reading, "training_rand_index_two": training_rand_index,
+                        "held_out_reading_1": "", "rand_index": np.nan,
+                    }
+                    if held_out_reading is not None:
+                        row["held_out_reading_1"] = held_out_reading
+                        row["rand_index"] = rand_index
+                        written["held_out_reading_1"] = held_out_reading
+                        written["rand_index"] = rand_index
+                    assert checks.fold_verdict_recount(written) == replication.fold_verdict(row)
 
 
 def test_share_p_recount_agrees(monkeypatch):
@@ -1130,41 +1219,719 @@ def test_waited_at_an_earlier_size():
 
 
 def test_refit_recount_agrees(monkeypatch):
-    """A new session's own number of classes by BIC and its Rand index against the frozen
-    two-class mixture, recounted by the checks from the seed, equal those of replication.refit;
-    a row with stability subsets where none were drawn, or none where some were, is found."""
+    """A held-out session's own numbers of classes by BIC and by ICL, whether three classes are
+    eligible, its two-class valley and its Rand index against the training two-class mixture,
+    recounted by the checks from the seed, equal those of replication.refit, on held-out units of
+    the training mixture's two groups, of one group between them, of two groups far apart (whose
+    two-class stability is drawn and which read "two classes") and of three groups (whose second
+    test rejects); a row whose numbers of classes, Rand index, valley or either reading differ,
+    whose two-class share or overlap is below what its reading needs, with stability subsets
+    where none were drawn, none where some were or another number, with a two-class share without
+    them, or with a second test where the rules run none or without one where they run it, is
+    found. A "two classes" row whose share and overlap are exactly 0.8 and 0.75 is accepted (the
+    definition of *stable* says "at least"). Made-up rows of three classes show the subsets of the
+    claimed classes' stability, drawn alone, and each second reading the row decides, among them
+    claimed classes with a valley between every pair that are not stable, read as "a third
+    component, not shown to be a class"."""
     monkeypatch.setattr(replication, "TEST_REPEATS", 19)  # quick readings: the fits are the same
     monkeypatch.setattr(replication, "SUBSETS", 10)
+    monkeypatch.setattr(checks, "TEST_DATA_SETS", 19)
+    monkeypatch.setattr(checks, "STABILITY_SUBSETS", 10)
     rng = np.random.default_rng(16)
-    earlier = np.vstack([rng.normal(0.0, 1.0, (40, 2)), rng.normal([5.0, 0.0], 1.0, (60, 2))])
-    frozen_two = mixture.fit_mixture(earlier, 2, 20, 0)
+    training = np.vstack([rng.normal(0.0, 1.0, (40, 2)), rng.normal([5.0, 0.0], 1.0, (60, 2))])
+    training_two = mixture.fit_mixture(training, 2, 20, 0)
     seen = []
-    for new in [
+    for held_out in [
         np.vstack([rng.normal(0.0, 1.0, (25, 2)), rng.normal([5.0, 0.0], 1.0, (35, 2))]),  # the same two groups
         rng.normal(2.5, 1.0, (60, 2)),  # one group between them
+        np.vstack([rng.normal(0.0, 1.0, (30, 2)), rng.normal([9.0, 0.0], 1.0, (30, 2))]),  # two groups far apart
+        np.vstack([
+            rng.normal(0.0, 1.0, (30, 2)), rng.normal([9.0, 0.0], 1.0, (30, 2)), rng.normal([0.0, 9.0], 1.0, (30, 2)),
+        ]),  # three groups
     ]:
-        counts = mixture.eligible_class_counts(len(new), 2)
-        by_code = replication.refit(new, counts, 4321, 0.05, 1.0, frozen_two)
-        recount = checks.refit_recount(new, 2, by_code["refit_seed"], classes.plain(frozen_two))
-        assert recount["bic_classes"] == by_code["new_bic_classes"]
+        counts = mixture.eligible_class_counts(len(held_out), 2)
+        by_code = replication.refit(held_out, counts, 4321, 0.05, 1.0, training_two)
+        recount = checks.refit_recount(held_out, 2, by_code["refit_seed"], classes.plain(training_two))
+        assert recount["bic_classes"] == by_code["held_out_bic_classes"]
+        assert recount["icl_classes"] == by_code["held_out_icl_classes"]
+        assert recount["three_eligible"] == (3 in counts)
         assert abs(recount["rand_index"] - by_code["rand_index"]) <= 1e-9
-        seen.append(by_code["new_bic_classes"])
+        assert abs(recount["two_valley"] - by_code["held_out_two_valley"]) <= 1e-8
+        seen.append((by_code["held_out_bic_classes"], by_code["held_out_reading_1"], by_code["held_out_reading_2"]))
         row = dict(by_code)
-        row["frozen_reading_1"] = "two classes"
-        row["verdict"] = replication.verdict("two classes", by_code["new_reading_1"], by_code["rand_index"])
-        monkeypatch.setattr(checks, "TEST_DATA_SETS", 19)
-        monkeypatch.setattr(checks, "STABILITY_SUBSETS", 10)
-        assert checks.refit_problems(row, recount, 0.05, 1.0) == []
-        changed = dict(row)
-        changed["rand_index"] = row["rand_index"] - 0.3
-        assert "rand_index" in checks.refit_problems(changed, recount, 0.05, 1.0)
-        changed = dict(row)
-        changed["new_reading_1"] = "two classes" if row["new_reading_1"] == "no classes shown" else "no classes shown"
-        assert len(checks.refit_problems(changed, recount, 0.05, 1.0)) > 0
-        changed = dict(row)
-        changed["new_subsets"] = 10 if pd.isna(row["new_subsets"]) else np.nan  # subsets where none were drawn, or none where some were
-        assert len(checks.refit_problems(changed, recount, 0.05, 1.0)) > 0
-    assert seen == [2, 1]
+        assert checks.held_out_refit_problems(row, recount, 0.05, 1.0) == []
+        if row["held_out_reading_1"] == "two classes":  # its share and overlap moved onto the thresholds
+            at_thresholds = dict(row)
+            at_thresholds["held_out_two_share"] = 0.8  # 160 of 200 subsets
+            at_thresholds["held_out_two_overlap"] = 0.75
+            assert checks.held_out_refit_problems(at_thresholds, recount, 0.05, 1.0) == []
+        changes = [
+            ("held_out_bic_classes", row["held_out_bic_classes"] + 1),
+            ("held_out_icl_classes", row["held_out_icl_classes"] + 1),
+            ("rand_index", row["rand_index"] - 0.3),
+            ("held_out_two_valley", row["held_out_two_valley"] + 0.1),
+            ("held_out_gain_one_two", np.nan),
+        ]
+        if row["held_out_reading_1"] == "no classes shown":
+            changes.append(("held_out_reading_1", "two classes"))
+        else:
+            changes.append(("held_out_reading_1", "no classes shown"))
+        if row["held_out_reading_1"] == "two classes":
+            changes.append(("held_out_reading_1", checks.TWO_COMPONENTS))
+            changes.append(("held_out_two_share", 0.5))  # too few subsets choose two classes for "two classes"
+            changes.append(("held_out_two_overlap", 0.5))
+        if row["held_out_reading_2"] != "not run":
+            if row["held_out_reading_2"] == "not testable":
+                changes.append(("held_out_reading_2", "no third component shown"))
+            else:
+                changes.append(("held_out_reading_2", "not testable"))
+        if not pd.isna(row["held_out_subsets"]):
+            changes.append(("held_out_subsets", 7))
+        if pd.isna(row["held_out_subsets"]):
+            changes.append(("held_out_subsets", 10))  # subsets where none were drawn
+            changes.append(("held_out_two_share", 0.9))  # a share without them
+            changes.append(("held_out_p_two_three", 0.5))  # a second test where none is run
+        else:
+            changes.append(("held_out_subsets", np.nan))  # none where some were
+            changes.append(("held_out_p_two_three", np.nan))  # no second test where one is run
+        for column, value in changes:
+            changed = dict(row)
+            changed[column] = value
+            assert len(checks.held_out_refit_problems(changed, recount, 0.05, 1.0)) > 0, column
+    assert seen == [  # the numbers of classes by BIC and the two readings of each of the four
+        (2, "no classes shown", "not run"), (1, "no classes shown", "not run"), (2, "two classes", "no third component shown"),
+        (3, "two classes", "more than two classes (candidate), intermediate-class check pending"),
+    ]
+    three = "more than two classes (candidate), intermediate-class check pending"
+    for p_one_two, icl_classes, claimed_valley, p_two_three, subsets, readings, wrong_readings in [
+        # only the stability of the claimed classes drawn
+        (0.05, 3, 0.2, 0.05, 10, (checks.TWO_COMPONENTS, three), ["no third component shown", "not testable"]),
+        # the stability of the claimed classes drawn and not met
+        (0.05, 3, 0.2, 0.05, 10, (checks.TWO_COMPONENTS, checks.THIRD_COMPONENT), ["no third component shown", "not testable"]),
+        (0.05, 3, 1.0, 0.05, np.nan, (checks.TWO_COMPONENTS, checks.THIRD_COMPONENT), [three]),  # no valley there
+        (0.05, 2, np.nan, 0.05, np.nan, (checks.TWO_COMPONENTS, checks.THIRD_COMPONENT), [three]),  # ICL chooses two
+        (0.05, 3, 0.2, 0.5, np.nan, (checks.TWO_COMPONENTS, "no third component shown"), [checks.THIRD_COMPONENT]),
+        (0.5, 3, 0.2, np.nan, np.nan, ("no classes shown", "not run"), ["not testable"]),  # the first test does not reject
+    ]:
+        made_up = {
+            "held_out_bic_classes": 3, "held_out_icl_classes": icl_classes, "rand_index": 1.0, "held_out_two_valley": 1.0,
+            "held_out_p_one_two": p_one_two, "held_out_drawn_one_two": 19, "held_out_gain_one_two": 5.0,
+            "held_out_p_two_three": p_two_three, "held_out_subsets": subsets, "held_out_two_share": np.nan,
+            "held_out_two_overlap": np.nan, "held_out_reading_1": readings[0], "held_out_reading_2": readings[1],
+        }
+        recount = {
+            "bic_classes": 3, "icl_classes": icl_classes, "three_eligible": True, "rand_index": 1.0, "two_valley": 1.0,
+            "claimed_valley": claimed_valley,
+        }
+        assert checks.held_out_refit_problems(made_up, recount, 0.05, 1.0) == [], readings
+        changes = []
+        for reading in wrong_readings:
+            changes.append(("held_out_reading_2", reading))
+        if pd.isna(subsets):
+            changes.append(("held_out_subsets", 10))
+        else:
+            changes.append(("held_out_subsets", np.nan))
+            changes.append(("held_out_subsets", 7))
+        for column, value in changes:
+            changed = dict(made_up)
+            changed[column] = value
+            assert len(checks.held_out_refit_problems(changed, recount, 0.05, 1.0)) > 0, (readings, column, value)
+
+
+def test_the_refit_readings_follow_a_stricter_setting():
+    """held_out_refit_problems reads a held-out session under its training statements' setting,
+    whichever of rule 11's settings that is. On made-up rows whose p of the test of 1 against 2
+    (0.03), two-class valley (0.85), p of the test of 2 against 3 (0.03) or valley of the claimed
+    classes (0.85) lies between the loosest setting's level or limit and a stricter one, it
+    passes the readings that class_rules.statement gives under each setting of checks.SETTINGS,
+    and fails, under each setting where they differ, the readings that statement gives under the
+    loosest. Would catch a valley limit or a level of the readings taken from the loosest
+    setting."""
+    data_sets = checks.TEST_DATA_SETS + 1
+    cases = [
+        # BIC, ICL, three classes eligible, p of 1 against 2, two-class valley, p of 2 against 3, valley of the claimed classes
+        (2, 2, False, 30 / data_sets, 0.5, np.nan, np.nan),
+        (2, 2, False, 10 / data_sets, 0.85, np.nan, np.nan),
+        (3, 1, True, 10 / data_sets, 0.5, 30 / data_sets, np.nan),
+        (3, 3, True, 10 / data_sets, 0.5, 10 / data_sets, 0.85),
+    ]
+    for bic, icl, three_eligible, p_one_two, two_valley, p_two_three, claimed_valley in cases:
+        many_stability = np.nan
+        check_reading = ""
+        if not np.isnan(claimed_valley):
+            many_stability = 0.9
+            check_reading = "pending"  # replication.refit runs no intermediate-class check
+        numbers = {
+            "two_eligible": True, "three_eligible": three_eligible, "bic_classes": bic, "icl_classes": icl,
+            "p_one_two": p_one_two, "two_valley": two_valley, "two_share": 0.9, "two_overlap": 0.9,
+            "p_two_three": p_two_three, "many_valley": claimed_valley, "many_share": many_stability,
+            "many_overlap": many_stability,
+        }
+        row = {
+            "held_out_bic_classes": bic, "held_out_icl_classes": icl, "rand_index": 1.0,
+            "held_out_two_valley": two_valley, "held_out_p_one_two": p_one_two,
+            "held_out_drawn_one_two": checks.TEST_DATA_SETS, "held_out_gain_one_two": 5.0,
+            "held_out_p_two_three": p_two_three, "held_out_subsets": checks.STABILITY_SUBSETS,
+            "held_out_two_share": 0.9, "held_out_two_overlap": 0.9,
+        }
+        recount = {
+            "bic_classes": bic, "icl_classes": icl, "three_eligible": three_eligible, "rand_index": 1.0,
+            "two_valley": two_valley, "claimed_valley": claimed_valley,
+        }
+        first_level, first_limit = checks.SETTINGS[0]
+        loosest = class_rules.statement(numbers, first_level, first_limit, check_reading)
+        differ = 0
+        for level, valley_limit in checks.SETTINGS:
+            readings = class_rules.statement(numbers, level, valley_limit, check_reading)
+            right = dict(row)
+            right["held_out_reading_1"] = readings["reading_1"]
+            right["held_out_reading_2"] = readings["reading_2"]
+            assert checks.held_out_refit_problems(right, recount, level, valley_limit) == [], (bic, icl, level, valley_limit)
+            if readings["reading_1"] != loosest["reading_1"] or readings["reading_2"] != loosest["reading_2"]:
+                differ += 1
+                wrong = dict(row)
+                wrong["held_out_reading_1"] = loosest["reading_1"]
+                wrong["held_out_reading_2"] = loosest["reading_2"]
+                assert len(checks.held_out_refit_problems(wrong, recount, level, valley_limit)) > 0, (bic, icl, level, valley_limit)
+        assert differ > 0, (bic, icl)  # some stricter setting reads the row otherwise
+
+
+def test_refit_recount_claimed_valley_agrees(monkeypatch):
+    """The largest valley ratio of the claimed fit that the checks recount for a held-out session
+    alone (the fit of the smaller of BIC's and ICL's numbers of classes) equals the rule code's, on
+    held-out units of two far groups and a skewed group drawn twice: BIC chooses four classes and
+    ICL five, then five and four. Each four-class fit has a pair of classes without a valley that is
+    not its first two classes, and in each five-class fit every pair has a valley. A row whose
+    reading 2 is then the candidate pending the intermediate-class check is found. Would catch the
+    larger of the two numbers taken, either number alone, the valley of the first pair, or the
+    lowest valley ratio over the pairs in place of the largest."""
+    monkeypatch.setattr(checks, "TEST_DATA_SETS", 19)
+    monkeypatch.setattr(checks, "STABILITY_SUBSETS", 10)
+    for seed, bic_classes, icl_classes in [(55, 4, 5), (57, 5, 4)]:
+        rng = np.random.default_rng(seed)
+        held_out = np.vstack([
+            rng.normal([0.0, 0.0], 1.0, (30, 2)), rng.normal([14.0, 0.0], 1.0, (30, 2)),
+            np.column_stack([rng.lognormal(0.0, 0.8, 80), rng.normal(14.0, 1.0, 80)]),
+        ])
+        counts = mixture.eligible_class_counts(len(held_out), 2)
+        chosen, scores, fits = mixture.choose_class_count(held_out, counts, mixture.N_INIT, 4321)  # as decide fits them
+        assert (chosen, mixture.lowest_score(scores, "icl")) == (bic_classes, icl_classes)
+        assert class_rules.largest_valley_ratio(fits[4]) == 1.0  # a pair of the claimed classes has no valley...
+        assert mixture.ridgeline_valley(fits[4], 0, 1) < 1.0  # ...and it is not the first two
+        assert class_rules.largest_valley_ratio(fits[5]) < 1.0  # every pair of the five classes has one
+        recount = checks.refit_recount(held_out, 2, 4321, classes.plain(fits[2]))
+        assert abs(recount["claimed_valley"] - class_rules.largest_valley_ratio(fits[4])) <= 1e-8
+        row = {
+            "held_out_bic_classes": bic_classes, "held_out_icl_classes": icl_classes, "rand_index": recount["rand_index"],
+            "held_out_two_valley": recount["two_valley"], "held_out_p_one_two": 0.05, "held_out_drawn_one_two": 19,
+            "held_out_gain_one_two": 5.0, "held_out_p_two_three": 0.05, "held_out_subsets": 10,
+            "held_out_two_share": 1.0, "held_out_two_overlap": 1.0, "held_out_reading_1": "two classes",
+            "held_out_reading_2": checks.THIRD_COMPONENT,
+        }
+        assert checks.held_out_refit_problems(row, recount, 0.05, 1.0) == []
+        row["held_out_reading_2"] = checks.PENDING  # rule 10 reads a third component: a pair has no valley
+        assert len(checks.held_out_refit_problems(row, recount, 0.05, 1.0)) > 0, seed
+
+
+def test_the_checks_word_the_readings_as_the_rule_code():
+    """The texts of the readings that checks.py compares are those class_rules.statement writes: two
+    components not shown to be separate classes, a third component not shown to be a class, the
+    candidate pending the intermediate-class check, and the candidate. Would catch a misspelling of
+    any of them, with which the fold check fails correct rows that read it."""
+    numbers = {
+        "two_eligible": True, "three_eligible": True, "bic_classes": 3, "icl_classes": 2, "p_one_two": 0.001,
+        "two_valley": 1.0, "two_share": np.nan, "two_overlap": np.nan, "p_two_three": 0.001, "many_valley": np.nan,
+        "many_share": np.nan, "many_overlap": np.nan,
+    }
+    readings = class_rules.statement(numbers, 0.05, 1.0, "")
+    assert (readings["reading_1"], readings["reading_2"]) == (checks.TWO_COMPONENTS, checks.THIRD_COMPONENT)
+    numbers.update({"icl_classes": 3, "many_valley": 0.2, "many_share": 1.0, "many_overlap": 1.0})
+    assert class_rules.statement(numbers, 0.05, 1.0, "pending")["reading_2"] == checks.PENDING
+    assert class_rules.statement(numbers, 0.05, 1.0, "")["reading_2"] == checks.CANDIDATE
+
+
+def test_the_fits_not_converged_agree(tmp_path, monkeypatch):
+    """replication.unconverged_fits and the checks' unconverged_recount find the same fits marked as
+    not converged, in any version, under every name given, and no fit that was not fitted."""
+    for module in [replication, checks]:
+        monkeypatch.setattr(module, "OUTPUT_DIR", tmp_path)
+    tables = {
+        "pool": [
+            ("two_feature", "PFC", "main", "fitted", True), ("two_feature", "CA3", "strict check", "fitted", False),
+            ("four_feature", "CA3", "main", "not yet estimable", None),
+        ],
+        "pool_without_red": [
+            ("two_feature", "PFC", "SNR-only check", "fitted", False), ("two_feature", "DG", "main", "fitted", True),
+        ],
+    }
+    for name, fit_rows in tables.items():
+        pd.DataFrame(fit_rows, columns=["analysis", "fit", "version", "status", "converged"]).to_csv(
+            tmp_path / f"class_fits_{name}.csv", index=False
+        )
+    expected = {("pool", "two_feature", "CA3"), ("pool_without_red", "two_feature", "PFC")}
+    assert replication.unconverged_fits(["pool", "pool_without_red"]) == expected
+    assert checks.unconverged_recount(["pool", "pool_without_red"]) == expected
+
+
+def test_the_summary_check_recounts_the_summary_replication_writes(tmp_path, monkeypatch):
+    """summary_problems finds nothing wrong in the summary that replication.summary_rows writes for
+    made-up folds of a pool of three sessions listed out of alphabetical order: in PFC every fold
+    testable and one not replicating; in CA3 a pooled candidate while the prospective fold,
+    testable for three, has a frozen reading 2 that is not one (so "not yet held out"); without
+    and with a fit marked as not converged in a refitted fold (CA3's two-class verdict waits) or in
+    the pooled analysis (CA3's verdict on more than two waits too). It finds a summary changed in
+    its count of replicated folds, and each summary written with a fit not converged when given
+    none."""
+    monkeypatch.setattr(checks, "OUTPUT_DIR", tmp_path)
+    candidate = "more than two classes (candidate)"
+    rows = []
+    for fit in ["PFC", "CA3"]:
+        for session, training, prospective, verdict in [
+            ("red", "pool_without_red", False, "replicated"),
+            ("green", "pool_without_green", False, "not replicated: the refit's reading 1 is not two classes"),
+            ("blue", "pooled_red_to_green", True, "replicated"),
+        ]:
+            rows.append({
+                "analysis": "two_feature", "fit": fit, "held_out_session": session, "training_analysis": training,
+                "prospective": prospective, "verdict": verdict, "testable_two": fit == "PFC", "testable_three": True,
+                "gain_three_over_two_p": 0.01, "training_rand_index_three": 0.9, "detect_two_at_3_sd": 0.05,
+                "detect_two_at_4_sd": 0.28, "detect_two_at_5_sd": np.nan,
+            })
+    columns = list(rows[0])
+    table = pd.read_csv(io.StringIO(pd.DataFrame(rows, columns=columns).to_csv(index=False)))
+    checks.empty_text(table, ["verdict"])
+    pooled = pd.DataFrame({
+        "analysis": "two_feature", "fit": ["PFC", "CA3"], "version": "main", "reading_1": "two classes",
+        "reading_2": ["no third component shown", candidate],
+    })
+    frozen = pd.DataFrame({
+        "analysis": "two_feature", "fit": ["PFC", "CA3"], "version": "main", "reading_1": "two classes",
+        "reading_2": "no third component shown",
+    })
+    path = tmp_path / "class_replication_summary_pool.csv"
+    for unconverged, more_than_two in [
+        (set(), "not yet held out"),
+        ({("pool_without_red", "two_feature", "CA3")}, "not yet held out"),
+        ({("pool", "two_feature", "CA3")}, "waiting: a fit did not converge (rule 4)"),
+    ]:
+        summary = replication.summary_rows(rows, "pool", pooled, frozen, unconverged)
+        counts = (summary[0]["testable_folds"], summary[0]["replicated_folds"], summary[0]["two_classes"])
+        assert counts == (3, 2, "not replicated")
+        assert summary[1]["more_than_two"] == more_than_two
+        rates = "red: 3 SD 0.05, 4 SD 0.28; green: 3 SD 0.05, 4 SD 0.28; blue: 3 SD 0.05, 4 SD 0.28"
+        assert summary[0]["fold_detection"] == rates  # the empty rate at 5 SD left out
+        pd.DataFrame(summary, columns=replication.SUMMARY_COLUMNS).to_csv(path, index=False)
+        assert checks.summary_problems(table, "pool", pooled, frozen, unconverged) == []
+        if len(unconverged) > 0:
+            assert len(checks.summary_problems(table, "pool", pooled, frozen, set())) > 0
+    assert "summary two_feature CA3: more_than_two" in checks.summary_problems(table, "pool", pooled, frozen, set())
+    changed = pd.read_csv(path)
+    changed.loc[0, "replicated_folds"] = 3
+    changed.to_csv(path, index=False)
+    assert len(checks.summary_problems(table, "pool", pooled, frozen, unconverged)) > 0
+
+
+def test_the_verdicts_of_the_folds_agree():
+    """The checks' verdicts on two classes and on more than two, recounted from fold rows read back
+    from a table, equal those of replication.py on the same rows as it holds them, over made-up
+    folds of every kind of row (not tested, tested and testable or not, replicated or not, the
+    prospective fold or not, ended in an error), pooled and frozen readings of every kind, and
+    fits marked as not converged in the pooled analysis, a refitted fold, the prospective fold's
+    frozen analysis or none."""
+    candidate = "more than two classes (candidate)"
+    pending = "more than two classes (candidate), intermediate-class check pending"
+    rng = np.random.default_rng(23)
+    verdicts = [
+        "replicated", "not replicated: the refit's reading 1 is not two classes",
+        "refit not run: two classes are not eligible in the held-out session alone",
+        "not testable: the training analysis makes no claim there", "error: ValueError('a made-up failure')",
+    ]
+    for trial in range(400):
+        rows = []
+        for place, session in enumerate(["red", "green", "blue"]):
+            prospective = bool(place == 2 and rng.random() < 0.7)
+            training_analysis = f"pool_without_{session}"
+            if prospective:
+                training_analysis = "pooled_red_to_green"
+            row = {
+                "analysis": "two_feature", "fit": "CA3", "held_out_session": session,
+                "training_analysis": training_analysis, "prospective": prospective,
+            }
+            if rng.random() < 0.2:
+                row["verdict"] = "not tested: fewer than 10 main units"
+            else:
+                row["verdict"] = verdicts[int(rng.integers(len(verdicts)))]
+                row["testable_two"] = bool(rng.random() < 0.6)
+                row["testable_three"] = bool(rng.random() < 0.6)
+                row["gain_three_over_two_p"] = float(rng.choice([0.01, 0.05, 0.2]))
+                row["training_rand_index_three"] = float(rng.choice([0.5, 0.8, 0.95]))
+            rows.append(row)
+        unconverged = set()
+        for name in ["pool", "pool_without_red", "pool_without_blue", "pooled_red_to_green"]:
+            if rng.random() < 0.15:
+                unconverged.add((name, "two_feature", "CA3"))
+        columns = [
+            "analysis", "fit", "held_out_session", "training_analysis", "prospective", "verdict", "testable_two",
+            "testable_three", "gain_three_over_two_p", "training_rand_index_three",
+        ]
+        table = pd.read_csv(io.StringIO(pd.DataFrame(rows, columns=columns).to_csv(index=False)))
+        checks.empty_text(table, ["verdict"])
+        pooled_1 = str(rng.choice(["two classes", "no classes shown", ""]))
+        pooled_2 = str(rng.choice(["no third component shown", "not run", candidate, pending, ""]))
+        frozen_2 = str(rng.choice(["no third component shown", candidate, pending, ""]))
+        by_code = replication.two_class_verdict(rows, pooled_1, "pool", unconverged)
+        assert checks.two_class_verdict_recount(table, pooled_1, "pool", unconverged) == by_code, trial
+        by_code = replication.third_class_verdict(rows, pooled_2, frozen_2, "pool", unconverged)
+        assert checks.third_class_verdict_recount(table, pooled_2, frozen_2, "pool", unconverged) == by_code, trial
+
+
+def test_the_fold_check_recounts_the_tables_replication_writes(tmp_path, monkeypatch):
+    """check_leave_out passes the rows and the summary that replication.main writes for two made-up
+    sessions received out of alphabetical order (test_replication.write_red_and_blue): the newest
+    held out on the analysis frozen for the other, the other on a refitted fold whose tables are
+    in outputs/, with every kind of row the sessions give, and the figure of the folds. The
+    agreement of the training and the pooled labels is taken on each fold's training units. It
+    fails the tables with one cell changed: a tested row's verdict, its agreement of the training
+    and the pooled labels, its number of classes by ICL, its refit's reading 2, its seed made not
+    a whole number, an end of a gain's interval at the gain itself (the width of the brackets at
+    the pipeline's 9,999 resamples is tested in test_gain_recount_agrees), its classifier's mark,
+    counts, accuracy and p, its unmatched units, share and p, its class counts and shares p, its
+    gains, a detection rate where the calibration has none, a row's mark of the prospective fold,
+    its mark of a fold testable for three, a number in a row that holds only its reason; the
+    summary's verdict, its frozen reading and its detection rates. It fails the refit's reading 1
+    changed with the verdict and the summary following it, a fold's mark of a testable fold for
+    two classes changed with the summary following it, a row left out, a row moved out of its
+    place, two rows of the second fold swapped, a row of a session not in the pool with the
+    summary counting it, a refitted fold without one of its tables, of the eight that FOLD_TABLES
+    names, and outputs/ without the pooled analysis's model, statements or fits table or without
+    the summary of the folds."""
+    outputs = tmp_path / "outputs"
+    outputs.mkdir()
+    (tmp_path / "models").mkdir()
+    for module in [classes, class_statements, replication, checks]:
+        monkeypatch.setattr(module, "OUTPUT_DIR", outputs)
+    for module in [replication, checks, class_calibration, classes]:
+        monkeypatch.setattr(module, "PROJECT_DIR", tmp_path)
+    for module in [classes, checks]:
+        monkeypatch.setattr(module, "SESSIONS", test_replication.RED_AND_BLUE)
+    test_replication.quick_held_out_tests(monkeypatch)
+    for name, value in [
+        ("TEST_DATA_SETS", 19), ("STABILITY_SUBSETS", 10), ("CLASSIFIER_SHUFFLES", 39), ("CLASSIFIER_REPEATS", 1),
+        ("GAIN_RESAMPLES", 999), ("REPLICATION_SHUFFLES", 99),
+        ("OWN_RESAMPLES", 2000),  # fewer of the checks' own resamples widen their brackets; no change below is near an edge
+    ]:
+        monkeypatch.setattr(checks, name, value)
+    test_replication.write_red_and_blue(outputs)
+    table = classes.load_table(["red", "blue"])
+    frozen = test_replication.made_up_two_feature_model(table, ["red"], 1)
+    with open(tmp_path / "models" / "class_model_red.json", "w", encoding="utf-8") as f:
+        json.dump(frozen, f)
+    frozen_statements = test_replication.made_up_statements(frozen, "two classes", "no third component shown")
+    frozen_statements.to_csv(tmp_path / "models" / "class_statements_red.csv", index=False)
+    plan = class_calibration.file_hash("models/class_model_red.json") + "\n"
+    plan = plan + class_calibration.file_hash("models/class_statements_red.csv") + "\n"
+    (tmp_path / "analysis_plan.md").write_text(plan, encoding="utf-8")
+    fold = "pooled_red_to_blue_without_red"
+    for name, sessions_fitted, seed in [(fold, ["blue"], 2), ("pooled_red_to_blue", ["red", "blue"], 3)]:
+        model = test_replication.made_up_two_feature_model(table, sessions_fitted, seed)
+        with open(outputs / f"class_model_{name}.json", "w", encoding="utf-8") as f:
+            json.dump(model, f)
+        test_replication.made_up_statements(model, "two classes", "no third component shown").to_csv(
+            outputs / f"class_statements_{name}.csv", index=False
+        )
+        fits = pd.DataFrame({"analysis": ["two_feature"], "fit": ["PFC"], "version": ["main"], "status": ["fitted"], "converged": [True]})
+        fits.to_csv(outputs / f"class_fits_{name}.csv", index=False)
+    for pattern in ["class_units_{}.csv", "class_summary_{}.csv", "class_intermediate_{}.csv", "class_versions_{}.csv", "class_agreement_{}.csv"]:
+        (outputs / pattern.format(fold)).write_text("analysis,fit\n", encoding="utf-8")
+    adopted = test_replication.made_up_adopted()
+    monkeypatch.setattr(replication, "adopted_settings", lambda: ({2: (0.05, 1.0)}, adopted))
+    monkeypatch.setattr(checks, "adopted_rows", lambda: adopted)
+    monkeypatch.setattr(classes, "require_same_chain", lambda sessions_listed: None)
+    monkeypatch.setattr(replication, "run_fold", lambda training, name: None)  # its tables are written above
+    monkeypatch.setattr(replication, "ProcessPoolExecutor", InProcessWorkers)
+    agreements = []
+    agreement_recount = checks.training_agreement_recount
+
+    def agreement_kept(model, pooled_model, analysis, fit, features_of_units, classes_count):
+        """The checks' training agreement, keeping the sessions and the number of the units it is
+        taken on, beside the training model's sessions and its fit's units."""
+        taken_on = (sorted(set(features_of_units.session)), len(features_of_units))
+        agreements.append((taken_on, (model["sessions"], model["fits"][analysis][fit]["units"])))
+        return agreement_recount(model, pooled_model, analysis, fit, features_of_units, classes_count)
+
+    monkeypatch.setattr(checks, "training_agreement_recount", agreement_kept)
+    replication.main(["red", "blue"])
+    assert (outputs / "class_replication_pooled_red_to_blue.png").exists()
+    assert checks.check_leave_out(["red", "blue"])
+    assert len(agreements) == 6  # two classes and three in each of the three tested rows
+    for taken_on, training in agreements:
+        assert taken_on == training
+    rows_path = outputs / "class_replication_pooled_red_to_blue.csv"
+    summary_path = outputs / "class_replication_summary_pooled_red_to_blue.csv"
+    rows = pd.read_csv(rows_path)
+    summary = pd.read_csv(summary_path)
+    assert len(rows) == 2 * 3 * 4  # held-out sessions, analyses with statements, areas of the pool
+    by_fit = {}
+    for row in rows.itertuples():
+        by_fit[(row.held_out_session, row.analysis, row.fit)] = row
+    assert by_fit[("blue", "two_feature", "PFC")].training_analysis == "red"
+    assert by_fit[("red", "two_feature", "PFC")].training_analysis == fold
+    assert by_fit[("blue", "two_feature", "CA3")].verdict == "refit not run: two classes are not eligible in the held-out session alone"
+    assert by_fit[("blue", "two_feature", "DG")].verdict == "not tested: fewer than 10 main units"
+    assert by_fit[("red", "two_feature", "OFC")].verdict == "not tested: the area is not analysed in the training sessions"
+    assert by_fit[("red", "two_feature", "CA3")].verdict == "not tested: the training analysis has no fit there"
+    blue_pfc = rows.index[(rows.held_out_session == "blue") & (rows.analysis == "two_feature") & (rows.fit == "PFC")][0]
+    red_pfc = rows.index[(rows.held_out_session == "red") & (rows.analysis == "two_feature") & (rows.fit == "PFC")][0]
+    blue_ofc = rows.index[(rows.held_out_session == "blue") & (rows.analysis == "two_feature") & (rows.fit == "OFC")][0]
+    blue_ca3 = rows.index[(rows.held_out_session == "blue") & (rows.analysis == "two_feature") & (rows.fit == "CA3")][0]
+
+    def check_fails(path, changed):
+        """Whether check_leave_out fails with the table at path replaced by `changed`; the file is
+        put back as it was."""
+        original = path.read_bytes()
+        changed.to_csv(path, index=False)
+        passed = checks.check_leave_out(["red", "blue"])
+        path.write_bytes(original)
+        return not passed
+
+    assert (rows.loc[blue_pfc, "verdict"], rows.loc[red_pfc, "verdict"]) == ("replicated", "replicated")
+    assert rows.loc[red_pfc, "held_out_reading_2"] == "not testable"  # 50 units: three classes not eligible
+    for place, column, value in [
+        (blue_pfc, "verdict", "not replicated: the refit's reading 1 is not two classes"),
+        (blue_pfc, "training_rand_index_two", rows.loc[blue_pfc, "training_rand_index_two"] - 0.1),
+        (red_pfc, "held_out_icl_classes", rows.loc[red_pfc, "held_out_icl_classes"] + 1),
+        (red_pfc, "held_out_reading_2", "no third component shown"),
+        (red_pfc, "refit_seed", rows.loc[red_pfc, "refit_seed"] + 0.5),
+        (red_pfc, "gain_two_over_one_low", rows.loc[red_pfc, "gain_two_over_one_gain"]),  # an interval end at the gain
+        (blue_pfc, "sessions_differ", True),
+        (blue_pfc, "classifier_shuffles", 40),
+        (blue_pfc, "classifier_repeats", 2),
+        (blue_pfc, "classifier_accuracy", 1.5),
+        (blue_pfc, "classifier_p", 0.9125),  # off the grid of 1/40
+        (red_pfc, "unmatched_p", 0.5),
+        (red_pfc, "unmatched_units", rows.loc[red_pfc, "unmatched_units"] + 1),
+        (red_pfc, "unmatched_share", rows.loc[red_pfc, "unmatched_share"] + 0.02),
+        (red_pfc, "training_units_classes", rows.loc[blue_pfc, "training_units_classes"]),
+        (red_pfc, "held_out_classes", rows.loc[blue_pfc, "held_out_classes"]),
+        (blue_pfc, "class_shares_p", 0.5),
+        (blue_pfc, "gain_two_over_one_gain", rows.loc[blue_pfc, "gain_two_over_one_gain"] + 0.1),
+        (blue_pfc, "gain_three_over_two_gain", 0.1),  # a gain where the training model has no three-class mixture
+        (blue_pfc, "detect_two_at_3_sd", 0.5),  # a rate where the calibration has none
+        (red_pfc, "prospective", True),
+        (blue_pfc, "testable_three", True),  # three classes not eligible in red's 50 units; no reading a candidate
+        (blue_ofc, "held_out_units", 15),
+    ]:
+        changed = rows.copy()
+        changed[column] = changed[column].astype(object)
+        changed.loc[place, column] = value
+        assert check_fails(rows_path, changed), column
+    assert check_fails(rows_path, rows.drop(index=blue_ca3))
+    assert check_fails(rows_path, pd.concat([rows.drop(index=blue_pfc), rows.loc[[blue_pfc]]]))  # a row moved to the end
+    order = list(rows.index)
+    order[blue_pfc], order[blue_ofc] = order[blue_ofc], order[blue_pfc]
+    assert check_fails(rows_path, rows.loc[order])  # two rows of the second fold swapped
+    pfc = summary.index[(summary.analysis == "two_feature") & (summary.fit == "PFC")][0]
+
+    def both_fail(changed_rows, changed_summary):
+        """Whether check_leave_out fails with both tables replaced; both are put back as they were."""
+        rows_written = rows_path.read_bytes()
+        summary_written = summary_path.read_bytes()
+        changed_rows.to_csv(rows_path, index=False)
+        changed_summary.to_csv(summary_path, index=False)
+        passed = checks.check_leave_out(["red", "blue"])
+        rows_path.write_bytes(rows_written)
+        summary_path.write_bytes(summary_written)
+        return not passed
+
+    written = (summary.loc[pfc, "two_classes"], summary.loc[pfc, "two_classes_folds"])
+    assert written == ("replicated", "2 of 2 testable folds (of 2)")
+    failed = "not replicated: the refit's reading 1 is not two classes"
+    flipped = rows.copy()  # blue's refit read as two components, with its verdict and the summary following it
+    for column in ["held_out_reading_1", "verdict"]:
+        flipped[column] = flipped[column].astype(object)
+    flipped.loc[blue_pfc, "held_out_reading_1"] = checks.TWO_COMPONENTS
+    flipped.loc[blue_pfc, "verdict"] = failed
+    following = summary.copy()
+    for column in ["two_classes", "two_classes_folds", "fold_verdicts"]:
+        following[column] = following[column].astype(object)
+    following.loc[pfc, "two_classes"] = "not replicated"
+    following.loc[pfc, "replicated_folds"] = 1
+    following.loc[pfc, "two_classes_folds"] = "1 of 2 testable folds (of 2)"
+    following.loc[pfc, "fold_verdicts"] = summary.loc[pfc, "fold_verdicts"].replace("blue: replicated", f"blue: {failed}")
+    assert both_fail(flipped, following)
+    unmarked = rows.copy()  # red's fold not marked testable for two classes, with the summary following it
+    unmarked["testable_two"] = unmarked["testable_two"].astype(object)
+    unmarked.loc[red_pfc, "testable_two"] = False
+    counted_once = summary.copy()
+    counted_once["two_classes_folds"] = counted_once["two_classes_folds"].astype(object)
+    counted_once.loc[pfc, "testable_folds"] = 1
+    counted_once.loc[pfc, "replicated_folds"] = 1
+    counted_once.loc[pfc, "two_classes_folds"] = "1 of 1 testable folds (of 2)"
+    assert both_fail(unmarked, counted_once)
+    blue_dg = rows.index[(rows.held_out_session == "blue") & (rows.analysis == "two_feature") & (rows.fit == "DG")][0]
+    green = rows.loc[[blue_dg]].copy()  # a fold of a session not in the pool, counted in the summary as well
+    green["held_out_session"] = "green"
+    green["prospective"] = False
+    dg = summary.index[(summary.analysis == "two_feature") & (summary.fit == "DG")][0]
+    counted = summary.copy()
+    for column in ["two_classes_folds", "fold_verdicts"]:
+        counted[column] = counted[column].astype(object)
+    counted.loc[dg, "folds"] = 3
+    counted.loc[dg, "two_classes_folds"] = "0 of 0 testable folds (of 3)"
+    counted.loc[dg, "fold_verdicts"] = counted.loc[dg, "fold_verdicts"] + "; green: " + green.verdict.iloc[0]
+    assert both_fail(pd.concat([rows, green], ignore_index=True), counted)
+    assert checks.FOLD_TABLES == [
+        "class_fits_{}.csv", "class_units_{}.csv", "class_summary_{}.csv", "class_model_{}.json", "class_intermediate_{}.csv",
+        "class_statements_{}.csv", "class_versions_{}.csv", "class_agreement_{}.csv",
+    ]  # a refitted fold's eight tables, which check_leave_out needs in outputs/
+    for column, value in [
+        ("two_classes", "not tested by leaving sessions out"), ("prospective_reading_1", "no classes shown"),
+        ("fold_detection", "red: 0.71; blue: 0.71"),
+    ]:
+        changed = summary.copy()
+        changed[column] = changed[column].astype(object)
+        changed.loc[pfc, column] = value
+        assert check_fails(summary_path, changed), column
+    versions_path = outputs / f"class_versions_{fold}.csv"
+    versions_path.unlink()
+    assert not checks.check_leave_out(["red", "blue"])
+    versions_path.write_text("analysis,fit\n", encoding="utf-8")
+    assert checks.check_leave_out(["red", "blue"])
+    for file_name in [
+        "class_model_pooled_red_to_blue.json", "class_statements_pooled_red_to_blue.csv",
+        "class_fits_pooled_red_to_blue.csv", "class_replication_summary_pooled_red_to_blue.csv",
+    ]:  # the pooled analysis's model, statements and fits table, and the summary of the folds
+        file_path = outputs / file_name
+        kept = file_path.read_bytes()
+        file_path.unlink()
+        assert not checks.check_leave_out(["red", "blue"]), file_name  # a FAIL, not an exception
+        file_path.write_bytes(kept)
+    assert checks.check_leave_out(["red", "blue"])
+
+
+def test_the_fold_check_recounts_claims_settings_gates_and_fits_not_converged(tmp_path, monkeypatch):
+    """check_leave_out passes the tables that replication.main writes for the two made-up sessions
+    of test_replication.write_red_and_blue when the folds read otherwise than in the test above:
+    the frozen analysis of red makes no claim, and one of blue's 40 PFC units lacks a feature; the
+    refitted fold reads "no classes shown" in PFC under a stricter setting (level 0.04, valley
+    limit 0.999), with three classes eligible and a fit marked as not converged there, and has a
+    fit in CA3; 3 of blue's 12 CA3 units lack a feature; red's peak decay is unreliable in CA3;
+    and the calibration plans 45 units, nearer blue's 39 measured PFC units than red's 50. The
+    rows and the summary follow each of these: the marks of a testable fold, the refit's reading
+    under the training setting (and the check reads each tested row under its training
+    analysis's setting), the reasons of the rows not tested, the held-out units that lack a
+    feature, the summary's counts and its wait, and the detection rate at the held-out session's
+    size."""
+    outputs = tmp_path / "outputs"
+    outputs.mkdir()
+    (tmp_path / "models").mkdir()
+    for module in [classes, class_statements, replication, checks]:
+        monkeypatch.setattr(module, "OUTPUT_DIR", outputs)
+    for module in [replication, checks, class_calibration, classes]:
+        monkeypatch.setattr(module, "PROJECT_DIR", tmp_path)
+    for module in [classes, checks]:
+        monkeypatch.setattr(module, "SESSIONS", test_replication.RED_AND_BLUE)
+    test_replication.quick_held_out_tests(monkeypatch)
+    for name, value in [
+        ("TEST_DATA_SETS", 19), ("STABILITY_SUBSETS", 10), ("CLASSIFIER_SHUFFLES", 39), ("CLASSIFIER_REPEATS", 1),
+        ("GAIN_RESAMPLES", 999), ("REPLICATION_SHUFFLES", 99), ("OWN_RESAMPLES", 2000),
+    ]:
+        monkeypatch.setattr(checks, name, value)
+    sizes = {2: [45, 51, 100], 4: [100, 217], 9: [350, 500]}
+    for module in [checks, class_calibration]:
+        monkeypatch.setattr(module, "GATING_SIZES", sizes)
+    test_replication.write_red_and_blue(outputs)
+    features_table = pd.read_csv(outputs / "features_blue.csv")
+    for place in [0, 40, 41, 42]:  # blue's first PFC unit and its first three CA3 units
+        features_table.loc[place, "peak_decay_ms"] = np.nan
+    features_table.to_csv(outputs / "features_blue.csv", index=False)
+    reliability = pd.read_csv(outputs / "feature_reliability_red.csv")
+    unreliable = (reliability.area == "CA3") & (reliability.feature == "peak_decay_ms")
+    reliability.loc[unreliable, "halves_correlation"] = 0.3
+    reliability.loc[unreliable, "reliability"] = 2 * 0.3 / 1.3
+    reliability.to_csv(outputs / "feature_reliability_red.csv", index=False)
+    table = classes.load_table(["red", "blue"])
+    frozen = test_replication.made_up_two_feature_model(table, ["red"], 1)
+    with open(tmp_path / "models" / "class_model_red.json", "w", encoding="utf-8") as f:
+        json.dump(frozen, f)
+    test_replication.made_up_statements(frozen, "no claim", "no claim").to_csv(
+        tmp_path / "models" / "class_statements_red.csv", index=False
+    )
+    plan = class_calibration.file_hash("models/class_model_red.json") + "\n"
+    plan = plan + class_calibration.file_hash("models/class_statements_red.csv") + "\n"
+    (tmp_path / "analysis_plan.md").write_text(plan, encoding="utf-8")
+    fold = "pooled_red_to_blue_without_red"
+    fold_model = test_replication.made_up_two_feature_model(table, ["blue"], 2)
+    saved = fold_model["fits"]["two_feature"]["PFC"]
+    blue_units = table[table.session == "blue"].reset_index(drop=True)
+    units, points, lacking = replication.fit_points(blue_units, "two_feature", "PFC", fold_model["scaling"])
+    three = classes.number_by_width(mixture.fit_mixture(points, 3, 5, 4), points, units.trough_to_peak_ms.to_numpy())
+    saved["numbers"]["3"] = classes.plain(three)
+    saved["eligible"] = [1, 2, 3]
+    fold_model["fits"]["two_feature"]["CA3"] = json.loads(json.dumps(saved))  # a fit where red's units make no claim
+    with open(outputs / f"class_model_{fold}.json", "w", encoding="utf-8") as f:
+        json.dump(fold_model, f)
+    fold_statements = test_replication.made_up_statements(fold_model, "no classes shown", "not run")
+    fold_statements["level"] = 0.04
+    fold_statements["valley_limit"] = 0.999
+    fold_statements.to_csv(outputs / f"class_statements_{fold}.csv", index=False)
+    fits = pd.DataFrame({
+        "analysis": "two_feature", "fit": "PFC", "version": ["main", "strict check"], "status": "fitted",
+        "converged": [True, False],
+    })
+    fits.to_csv(outputs / f"class_fits_{fold}.csv", index=False)
+    for pattern in ["class_units_{}.csv", "class_summary_{}.csv", "class_intermediate_{}.csv", "class_versions_{}.csv", "class_agreement_{}.csv"]:
+        (outputs / pattern.format(fold)).write_text("analysis,fit\n", encoding="utf-8")
+    pooled = test_replication.made_up_two_feature_model(table, ["red", "blue"], 3)
+    with open(outputs / "class_model_pooled_red_to_blue.json", "w", encoding="utf-8") as f:
+        json.dump(pooled, f)
+    test_replication.made_up_statements(pooled, "two classes", "no third component shown").to_csv(
+        outputs / "class_statements_pooled_red_to_blue.csv", index=False
+    )
+    pooled_fits = pd.DataFrame({
+        "analysis": ["two_feature"], "fit": ["PFC"], "version": ["main"], "status": ["fitted"], "converged": [True],
+    })
+    pooled_fits.to_csv(outputs / "class_fits_pooled_red_to_blue.csv", index=False)
+    adopted = test_replication.made_up_adopted()
+    at_45 = adopted[adopted.units == 51].copy()
+    at_45["units"] = 45
+    at_45.loc[at_45.truth == "two_classes", "two_classes"] = 60
+    adopted = pd.concat([at_45, adopted], ignore_index=True)
+    monkeypatch.setattr(replication, "adopted_settings", lambda: ({2: (0.05, 1.0)}, adopted))
+    monkeypatch.setattr(checks, "adopted_rows", lambda: adopted)
+    monkeypatch.setattr(classes, "require_same_chain", lambda sessions_listed: None)
+    monkeypatch.setattr(replication, "run_fold", lambda training, name: None)  # its tables are written above
+    monkeypatch.setattr(replication, "ProcessPoolExecutor", InProcessWorkers)
+    monkeypatch.setattr(replication, "plot_panels", lambda pool_name, panels: None)
+    replication.main(["red", "blue"])
+    rows = pd.read_csv(outputs / "class_replication_pooled_red_to_blue.csv")
+    by_fit = {}
+    for row in rows.itertuples():
+        by_fit[(row.held_out_session, row.analysis, row.fit)] = row
+    red_pfc = by_fit[("red", "two_feature", "PFC")]
+    blue_pfc = by_fit[("blue", "two_feature", "PFC")]
+    assert red_pfc.held_out_reading_1 == "no classes shown"  # under the fold's level of 0.04
+    assert red_pfc.verdict == "not replicated: the training reading 1 is not two classes"
+    assert (checks.mark(red_pfc.testable_two), checks.mark(red_pfc.testable_three)) == (True, True)
+    assert (checks.mark(blue_pfc.testable_two), checks.mark(blue_pfc.testable_three)) == (False, False)
+    assert (blue_pfc.held_out_units, blue_pfc.held_out_no_features, blue_pfc.detect_two_at_4_sd) == (39, 1, 0.2)
+    assert red_pfc.detect_two_at_4_sd == 84 / 300  # 50 units, nearest 51
+    assert by_fit[("blue", "two_feature", "CA3")].verdict == "not tested: 3 of 12 main units lack a feature"
+    assert by_fit[("red", "two_feature", "CA3")].verdict == "no claim: reliability of peak_decay_ms is 0.46 in red"
+    summary = pd.read_csv(outputs / "class_replication_summary_pooled_red_to_blue.csv")
+    pfc = summary[(summary.analysis == "two_feature") & (summary.fit == "PFC")].iloc[0]
+    assert (pfc.testable_folds, pfc.replicated_folds, pfc.two_classes) == (1, 0, "waiting: a fit did not converge (rule 4)")
+    settings = []
+    row_problems = checks.held_out_row_problems
+
+    def row_problems_kept(row, saved_fit, analysis, training_points, held_out_points, calibration, level, valley_limit):
+        """The checks' recount of a tested row, keeping the setting it reads the row under."""
+        settings.append((row["held_out_session"], row["fit"], level, valley_limit))
+        return row_problems(row, saved_fit, analysis, training_points, held_out_points, calibration, level, valley_limit)
+
+    monkeypatch.setattr(checks, "held_out_row_problems", row_problems_kept)
+    assert checks.check_leave_out(["red", "blue"])
+    assert sorted(settings) == [("blue", "PFC", 0.05, 1.0), ("red", "PFC", 0.04, 0.999)]
 
 
 def test_every_later_chain_table_is_checked(tmp_path, monkeypatch):
@@ -1202,9 +1969,10 @@ MAIN_CHECKS = [
     "check_regression", "check_earlier_tables", "check_lower_bound", "check_features_table", "check_firing",
     "check_report", "check_reliability", "check_chain_tables", "check_class_fits",
     "check_class_units", "check_class_model", "check_class_statements", "check_class_versions",
-    "check_class_outside", "check_class_intermediate", "check_prospective_fold", "check_replication",
+    "check_class_outside", "check_class_intermediate", "check_prospective_fold", "check_leave_out",
     "check_calibration",
 ]
+FOLDS_LINE = "The prospective fold, the folds of the pool and the calibration:"  # printed before their checks
 PER_SESSION_CHECKS = MAIN_CHECKS[:7]  # the checks of each session's own tables, in the order checks.main runs them
 CLASS_CHECKS = [
     "check_class_fits", "check_class_units", "check_class_model", "check_class_statements", "check_class_versions",
@@ -1239,10 +2007,11 @@ def test_checks_main_checks_the_chain_the_pooled_tables_and_the_folds(tmp_path, 
     """checks.main gives the chain check the sessions it is given; each class check those sessions
     with the pool's name, and each but the outside checks every refitted fold's training sessions
     with the fold's name, in the pool's order; the two class checks that recount from the
-    recordings every session's recordings; the check of the prospective fold the pool; and the
-    test of a new session each session in turn. Every line it prints is compared: a line naming
-    the pooled analysis, and each fold with its training sessions, comes right before its class
-    checks, and no other line is printed but the checks' and the count. An analysis frozen for the
+    recordings every session's recordings; and the checks of the prospective fold and of the
+    folds the pool. Every line it prints is compared: a line naming the pooled analysis, and each
+    fold with its training sessions, comes right before its class checks, one more comes before
+    the checks of the prospective fold, of the folds and of the calibration, and no other line
+    is printed but the checks' and the count. An analysis frozen for the
     pool's other sessions leaves the newest session without a refitted fold. A pool of three
     sessions listed out of alphabetical order, whose folds have two training sessions each, is
     checked the same way, the recordings aside: would catch a check, or a fold's line, given
@@ -1257,8 +2026,8 @@ def test_checks_main_checks_the_chain_the_pooled_tables_and_the_folds(tmp_path, 
         PER_SESSION_CHECKS * 2 + ["check_chain_tables", "Class tables of pooled_first_to_second:"] + CLASS_CHECKS
         + ["Class tables of pooled_first_to_second_without_first, fitted to second:"] + fold_checks
         + ["Class tables of pooled_first_to_second_without_second, fitted to first:"] + fold_checks
-        + ["check_prospective_fold", "check_replication", "check_replication", "check_calibration"]
-        + ["38 of 38 checks passed or were skipped"]
+        + [FOLDS_LINE, "check_prospective_fold", "check_leave_out", "check_calibration"]
+        + ["37 of 37 checks passed or were skipped"]
     )
     assert calls["check_chain_tables"] == [(["first", "second"],)]
     recordings = {"first": {"probe": "analyzer of first"}, "second": {"probe": "analyzer of second"}}
@@ -1278,7 +2047,7 @@ def test_checks_main_checks_the_chain_the_pooled_tables_and_the_folds(tmp_path, 
                 expected.append((fitted, name))
         assert calls[check_name] == expected, check_name
     assert calls["check_prospective_fold"] == [(["first", "second"],)]
-    assert calls["check_replication"] == [("first",), ("second",)]
+    assert calls["check_leave_out"] == [(["first", "second"],)]
     (tmp_path / "models").mkdir()
     (tmp_path / "models" / "class_model_first.json").write_text("{}", encoding="utf-8")
     calls = recorded_calls(monkeypatch, ["first", "second"])
@@ -1290,8 +2059,8 @@ def test_checks_main_checks_the_chain_the_pooled_tables_and_the_folds(tmp_path, 
         + ["Class tables of pooled_second_to_third_without_second, fitted to first, third:"] + fold_checks
         + ["Class tables of pooled_second_to_third_without_first, fitted to second, third:"] + fold_checks
         + ["Class tables of pooled_second_to_third_without_third, fitted to second, first:"] + fold_checks
-        + ["check_prospective_fold", "check_replication", "check_replication", "check_replication"]
-        + ["check_calibration", "52 of 52 checks passed or were skipped"]
+        + [FOLDS_LINE, "check_prospective_fold", "check_leave_out", "check_calibration"]
+        + ["50 of 50 checks passed or were skipped"]
     )
     pool = ["second", "first", "third"]  # a list of its own: a pool sorted in place would differ from it
     analyses = [
@@ -1309,7 +2078,7 @@ def test_checks_main_checks_the_chain_the_pooled_tables_and_the_folds(tmp_path, 
         else:
             assert given == analyses, check_name
     assert calls["check_prospective_fold"] == [(pool,)]
-    assert calls["check_replication"] == [("second",), ("first",), ("third",)]
+    assert calls["check_leave_out"] == [(pool,)]
 
 
 def test_checks_main_on_one_session_checks_its_own_class_tables(monkeypatch, capsys):
@@ -1323,7 +2092,8 @@ def test_checks_main_on_one_session_checks_its_own_class_tables(monkeypatch, cap
     calls = recorded_calls(monkeypatch, ["first"])
     assert capsys.readouterr().out.splitlines() == (
         PER_SESSION_CHECKS + ["check_chain_tables", "Class tables of first:"] + CLASS_CHECKS
-        + ["SKIP  refitted folds: one session", "check_prospective_fold", "check_replication", "check_calibration"]
+        + ["SKIP  refitted folds: one session", FOLDS_LINE, "check_prospective_fold", "check_leave_out"]
+        + ["check_calibration"]
         + ["19 of 19 checks passed or were skipped"]
     )
     assert calls["check_chain_tables"] == [(["first"],)]
@@ -1334,4 +2104,4 @@ def test_checks_main_on_one_session_checks_its_own_class_tables(monkeypatch, cap
         if check_name in ["check_class_outside", "check_class_intermediate"]:
             expected = (["first"], "first", recordings)
         assert calls[check_name] == [expected], check_name
-    assert calls["check_replication"] == [("first",)]
+    assert calls["check_leave_out"] == [(["first"],)]

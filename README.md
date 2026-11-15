@@ -20,9 +20,8 @@ waveforms, spike trains and units; they need no recordings and take a few minute
 `uv run checks.py <session>` checks a session's outputs against reference copies and independent
 recounts, printing PASS, FAIL or SKIP for each check; with the first and the last session of the
 pool it checks each session of the pool, its chain tables, the class tables of the pooled
-analysis and of each refitted fold, the analysis frozen for the prospective fold, and each
-session's test on the analysis frozen before it was opened. Rules fixed before later analyses
-are in `analysis_plan.md`.
+analysis and of each refitted fold, the analysis frozen for the prospective fold, and the rows
+of the folds with their summary. Rules fixed before later analyses are in `analysis_plan.md`.
 
 `outputs/` is not tracked by git, and the scripts recreate everything in it. `reference/` (also
 not tracked) holds copies that `checks.py` compares the current tables against: in `0cb6002/` the
@@ -170,14 +169,14 @@ in `analysis_plan.md` ("Objective 1: classes"). They were fixed before any class
 on 2026-11-14, after two rounds had been seen, the rounds were replaced by one pooled analysis
 (the dated note there). `main.py` does not run them.
 
-The *pool* is every session listed in `sessions.py` that is not marked as a different chain, in
-the order listed. `chain_check.py`, the class scripts (`classes.py`, `intermediate_check.py`,
+The *pool* is every session listed in `sessions.py` that is not marked as a different chain, in the
+order listed. `chain_check.py`, the class scripts (`classes.py`, `intermediate_check.py`,
 `class_statements.py`, `class_outside.py`), `freeze.py` and `replication.py` take the whole pool,
-named on the command line by its first and its last session (`<first> <last>`; a pool of one
-session by that session, which `replication.py` refuses). The class scripts name their outputs
-after the session for one session, or `pooled_<first>_to_<last>` for several, and stop rather
-than write under the name of an analysis frozen in `models/`. `chain_check.py` names its tables
-by both sessions it compares.
+named on the command line by its first and its last session (`<first> <last>`; a pool of one session
+by that session, which `replication.py` refuses). The class scripts name their outputs after the
+session for one session, or `pooled_<first>_to_<last>` for several; they and `replication.py` stop
+rather than write under the name of an analysis frozen in `models/`. `chain_check.py` names its
+tables by both sessions it compares.
 
 1. `uv run reliability.py <session>`: how repeatable each feature is, per area.
 2. `uv run class_calibration.py all <features> <processes>`, then `uv run class_calibration.py summary`: the rules applied to simulated units.
@@ -186,27 +185,29 @@ by both sessions it compares.
 5. `uv run intermediate_check.py <first> <last>`: whether a class between the narrowest and the broadest could come from units that picked up another neuron's spikes. It has rows only where a fit has three or more classes by BIC and by ICL.
 6. `uv run class_statements.py <first> <last>`: what each fit shows, as two readings.
 7. `uv run class_outside.py <first> <last>`: how the classes differ in things that did not form them.
-8. `uv run replication.py <first> <last>`: each session of the pool held out in turn ("A new session" below).
+8. `uv run replication.py <first> <last>`: each session of the pool held out in turn ("Freezing and the folds" below).
 
-Step 4 makes the fits that give the units their classes and saves them in the model file; steps
-5, 6 and 7 read every version's classes from that file. The rule code behind a statement (step 6)
-fits the model file's mixtures again from the same seeds, and a reading whose fits choose another
-number of classes than the model file fails. Each test by simulation also makes fits of its own,
-with 5 starts, of the units and of every simulated data set alike. Step 8 makes the refitted
-folds with the code of steps 4 to 6. Steps 2, 6 and 8 run several processes at once and can take
-hours. The fits are small, so the steps above that fit (2, 4, 5, 6 and 8) and `checks.py` each
-use one thread, in their own process and in each process they start: that is faster, and a fit
-gives the same numbers in every process. If step 6 cannot replace a table (it is open in
-another program, say), the table is written beside it with `.unsaved.csv` in place of `.csv` and
-the run ends with an error; if that is the statements table, `freeze.py` refuses the analysis
-until the file is renamed or removed. `freeze.py` also refuses an analysis whose model file was
-written after its statements table: step 6 is then run again. An interrupt of step 6 lets the
-readings that have started finish and writes no table. Step 8 runs the code of steps 4, 5 and 6
-one fold after another, and each writes its tables as it does when run alone: a table of steps 4
-and 5 that cannot be replaced ends the run with an error and is not written under another name,
-and a fold's table of step 6 goes to `.unsaved.csv` and ends the run before the next fold. An
-interrupt of step 8 keeps the tables of the folds made before it and those that steps 4 and 5
-had written for the fold being made; that fold's tables of step 6 are not written.
+Step 4 makes the fits that give the units their classes and saves them in the model file; steps 5, 6
+and 7 read every version's classes from that file. The rule code behind a statement (step 6) fits
+the model file's mixtures again from the same seeds, and a reading whose fits choose another number
+of classes than the model file fails. Each test by simulation also makes fits of its own, with 5
+starts, of the units and of every simulated data set alike. Step 8 makes the refitted folds with the
+code of steps 4 to 6, then tests each held-out session on its fold. Steps 2, 6 and 8 run several
+processes at once and can take hours. The fits are small, so the steps above that fit (2, 4, 5, 6
+and 8) and `checks.py` each use one thread, in their own process and in each process they start:
+that is faster, and a fit gives the same numbers in every process. If step 6 cannot replace a table
+(it is open in another program, say), the table is written beside it with `.unsaved.csv` in place of
+`.csv` and the run ends with an error; if that is the statements table, `freeze.py` refuses the
+analysis until the file is renamed or removed. `freeze.py` also refuses an analysis whose model file
+was written after its statements table: step 6 is then run again. An interrupt of step 6 lets the
+readings that have started finish and writes no table. Step 8 runs the code of steps 4, 5 and 6 one
+fold after another, and each writes its tables as it does when run alone: a table of steps 4 and 5
+that cannot be replaced ends the run with an error and is not written under another name, and a
+fold's table of step 6 goes to `.unsaved.csv` and ends the run before the next fold. An interrupt of
+step 8 keeps the tables of the folds made before it and those that steps 4 and 5 had written for the
+fold being made; that fold's tables of step 6 are not written. Step 8's own two tables are written
+once every fold has been tested; one that cannot be replaced goes to `.unsaved.csv` and ends the run
+with an error, and `freeze.py` refuses the analysis until it is renamed or removed.
 
 The intermediate-class check (step 5; its rule is in `analysis_plan.md` under "Intermediate-class
 check") is made on the fit that a claim of more than two classes would be about: the main fit
@@ -322,7 +323,7 @@ Each analysis, area and version (main, strict, SNR-only) gets two readings.
   of the largest size at which the calibration has run. The sessions are asked together: the
   correlations between the halves of the sessions with 10 or more main units in the area are
   averaged, weighted by the units measured in both halves, and then corrected to a full
-  template. (A new session's own test uses that session's value alone.) The unit table and the
+  template. (A held-out session's own test uses that session's value alone.) The unit table and the
   outside checks of such a fit are still written; they describe the classes BIC chose and
   support no statement. A version whose reading could not be computed reads `error`, and the run
   ends with an error.
@@ -386,34 +387,44 @@ with its own code and its own copies of the rules' numbers:
 - the calibration: every cell's counts, false calls and interval under the adopted setting (a
   cell that is still running and has gained repeats since the summary was written is counted,
   not recounted: nothing reads an unfinished cell);
-- a new session's test: the class counts, the p of the shares, the unmatched units and their p,
-  the held-out gains, the new session's own number of classes and its Rand index (fitted again
-  from the seed in the table), the verdict, and that the test rests on 999 data sets, 200 subsets,
-  1,999 shuffles and 10 repeats;
+- the folds of a pool: one row per held-out session, analysis with statements and area, in that
+  order, each naming the training analysis that rule 14 gives its fold (a refitted fold with
+  all eight of its tables in `outputs/`); a row not tested reads its reason and holds nothing
+  else; a tested row's training classes and readings, its class counts, the p of the shares,
+  the unmatched units and their p, the held-out gains, the agreement of the training and the
+  pooled labels (each model in its own constants), the marks of a testable fold, the held-out
+  session's own numbers of classes by BIC and by ICL, its valleys and its Rand index (fitted
+  again from the seed in the table, which must be a whole number), its two readings, its
+  verdict, and that it rests on 999 data sets, 200 subsets, 1,999 shuffles and 10 repeats; a row
+  that ended in an error fails; and the summary, both verdicts included, from the rows;
 - the chain tables: that every later session of the pool has its table against the first
   session, that each row's blocking mark follows from its own fact and values, and that no row
   blocks;
-- a frozen analysis: the SHA-256 of both frozen files, and that they equal the files in
-  `outputs/`;
+- a frozen analysis: that it is frozen whole (its model and statements, and from two sessions on
+  the two tables of its folds), the SHA-256 of each file in `analysis_plan.md`, and that the
+  files equal those in `outputs/`;
 - for a pool, the class tables of each refitted fold, as those of the pooled analysis (the outside
-  checks apart), and the analysis frozen for the prospective fold: both its files in `models/`, the
-  SHA-256 of each in `analysis_plan.md`, and a model of exactly the pool's other sessions;
+  checks apart), and the analysis frozen for the prospective fold: each of its files in
+  `models/`, the SHA-256 of each in `analysis_plan.md`, and a model of exactly the pool's other
+  sessions;
 - each session's reliability table, from the stored spikes (the features of each half are
   measured by `features.py`).
 
-It cannot recount what needs the simulations or the classifier run again: the p-values and
-stability numbers of the statements (it checks that they are there, lie on the grid of 999 data
-sets or 200 subsets, and give the readings), the p and the stability behind a new session's own
-readings (it checks that the first reading is one that the session's fits and p allow), and the
-classifier's accuracy and p. The tests' own gains are not recounted either, nor are the random
-fits and the blends of the intermediate-class check. An
-interval from resampling (of an AUC, of a held-out gain) and a p from shuffles are compared with
-the check's own resamples, within the range in which two such estimates differ: an interval of a
-level between about 89% and 98.5% passes as 95% for an AUC, between about 92% and 98% for a gain.
-An empty detection rate is accepted: its calibration cell was unfinished when the table was
-written. Likewise a `no claim` that names a smaller calibrated size than today's is accepted if
-the fit had more than twice that many units: the calibration has gone on since. The facts of the
-chain table come from the recording files and are not recounted.
+It cannot recount what needs the simulations or the classifier run again: the p-values and stability
+numbers of the statements (it checks that they are there, lie on the grid of 999 data sets or 200
+subsets, and give the readings), the p, the gain and the stability numbers behind a held-out
+session's own readings (it checks that both readings are those that the session's p, its recounted
+classes and valleys and its written share and overlap give, the second short of the stability of
+three or more classes, which the row does not hold, and that the second test and the stability were
+run where the rules run them), and the classifier's accuracy and p. The tests' own gains are not
+recounted either, nor are the random fits and the blends of the intermediate-class check. An
+interval from resampling (of an AUC, of a held-out gain) and a p from shuffles are compared with the
+check's own resamples, within the range in which two such estimates differ: an interval of a level
+between about 89% and 98.5% passes as 95% for an AUC, between about 92% and 98% for a gain. An empty
+detection rate is accepted: its calibration cell was unfinished when the table was written. Likewise
+a `no claim` that names a smaller calibrated size than today's is accepted if the fit had more than
+twice that many units: the calibration has gone on since. The facts of the chain table come from the
+recording files and are not recounted.
 
 ### Outside checks
 
@@ -480,25 +491,83 @@ given, other than the first session of the pool, has no table or one with a bloc
 table or one with a blocking row. The table's name holds both sessions, so a table made against
 another first session is not read.
 
-### A new session
+### Freezing and the folds
 
 A session is opened only after the pooled analysis of the sessions before it is frozen:
 `uv run freeze.py <first> <last>` copies `class_model_<name>.json` and
-`class_statements_<name>.csv` to `models/` (tracked by git; they hold no recordings) and prints
-the SHA-256 of each, which is written in `analysis_plan.md`. A pool's name holds only its first
-and its last session, so `freeze.py` refuses a model saved with other sessions than the pool.
+`class_statements_<name>.csv`, and from two sessions on `class_replication_<name>.csv` and
+`class_replication_summary_<name>.csv`, to `models/` (tracked by git; they hold no recordings)
+and prints the SHA-256 of each, which is written in `analysis_plan.md`. A pool's name holds
+only its first and its last session, so `freeze.py` refuses a model saved with other sessions
+than the pool. It also refuses an analysis whose statements hold a reading that failed or a
+reading 2 whose intermediate-class check is pending, whose folds hold a row that ended in an
+error, one of whose tables is missing or went to `.unsaved.csv`, or whose statements were
+written after a table of its folds (`replication.py` is then run again).
 
 `replication.py` makes one fold per session of a pool of two or more sessions (rule 14):
 
 - The newest session, the last of the pool, is held out on the analysis frozen for exactly the
-  other sessions (the *prospective fold*), read from `models/`. Where `models/` holds neither of
-  that analysis's files and `analysis_plan.md` names neither, the run says `no prospective fold`
-  and the newest session gets a refitted fold like the others. Where one of them is there or
-  named, the run stops before any fold if a file is missing, its SHA-256 is not in
-  `analysis_plan.md`, or the model is of other sessions.
+  other sessions (the *prospective fold*), read from `models/`. Where `models/` holds none of
+  that analysis's files (from two sessions on, the two tables of its folds among them) and
+  `analysis_plan.md` names none, the run says `no prospective fold` and the newest session gets a
+  refitted fold like the others. Where one of them is there or named, the run stops before any
+  fold if a file is missing, its SHA-256 is not in `analysis_plan.md`, or the model is not of
+  those sessions in their order.
 - Every other session is held out on a *refitted fold*: steps 4, 5 and 6 run on the other
   sessions, by the same code and with the same seeds as a run of those sessions alone, and write
   their tables under `<the pool's name>_without_<session>`.
+
+In each fold the held-out session is tested on the fold's training analysis: its units and the
+training units are scaled with the training model's constants, and each seed is
+`REPLICATION_SEED` plus the seed of the training sessions' fit, with 100 and the number of
+classes added for the gains, 200 for the classifier and 1000 for the refit. The run stops before
+any fold if the pool's own analysis is frozen in `models/`, or if the pooled analysis's model or
+statements are not in `outputs/`, its model is not of the pool's sessions in their order, or a
+reading of its statements failed. `outputs/class_replication_<pool>.csv` has one row per held-out
+session, analysis with statements and analysed area of the pool:
+
+- A row is not tested, and holds only its reason, where the area is not analysed in the training
+  sessions, the training analysis has no fit there, or the held-out session has fewer than 10
+  main units there, more than 5% of them without a feature, or no claim (rules 13 and 11).
+- Every other row holds the training analysis's classes and main readings; the training model's
+  classes of the training and the held-out units, with the p of their shares; the unmatched units
+  and their p (the threshold depends on the seeded shuffle that splits the training units into its
+  10 folds, so the p moves with that shuffle); the held-out gains of two classes over one and of
+  three over two; the classifier that tells the held-out units from the training units
+  (`sessions_differ` at a p of 0.05 or less); the agreement of the training model's and the pooled
+  analysis's labels of the training units with two and with three classes, each model's labels taken
+  in its own constants; the marks of a testable fold for two classes and for three; and the
+  detection rates at the calibrated size nearest the held-out session's.
+- Where two classes are eligible in the held-out session alone, the row also holds the session
+  fitted on its own: its readings under the training statements' setting, its numbers of
+  classes by BIC and by ICL, the numbers behind its readings, the seed of its fits, and the
+  Rand index of its two classes against the training two-class mixture.
+- Its verdict says whether the fold replicates the pooled two classes: `replicated`, `not
+  replicated` with the first of rule 14's four conditions that failed, `refit not run`, or why
+  it is not a testable fold.
+
+`outputs/class_replication_summary_<pool>.csv` has one row per analysis and area: the pooled
+analysis's readings beside the prospective fold's frozen readings; the folds, the testable
+folds and the replicated folds, written `m of k testable folds (of n)`; the verdict on the
+pooled two classes (`replicated` when a fold is testable and every testable fold replicates
+them, `not replicated` once one does not, `not tested by leaving sessions out` when none is
+testable, `nothing to replicate` for another pooled reading); the verdict on more than two
+classes (`replicated in this animal` only on the prospective fold); each fold's verdict; and
+each tested fold's rates of calling two classes 3, 4 and 5 SD apart at the calibrated size
+nearest its own. Where the pooled reading 1 is `two classes`, a row that ended in an error
+leaves the two-class verdict waiting; where no row did, so does a fit of the same analysis and
+area marked as not converged, in any version, in the fits table of the pooled analysis or of a
+refitted fold, whether that fold is tested there or not, unless a testable fold that rests on no
+such fit (neither its training analysis's nor the pooled analysis's) has failed: the verdict is
+then `not replicated`. The verdict on more than two waits while the pooled or the prospective
+fold's frozen reading 2 has the intermediate-class check pending; where one of them is a
+candidate and neither is pending, a row that ended in an error, or such a fit of the pooled
+analysis, leaves it waiting too. The verdicts are printed with each fold's verdict, units,
+detection rates and unmatched units with their p, and with the sentence that the unmatched p
+moves with the shuffle behind its threshold and rule 14's sentences on what the folds share, on
+one animal and, for a pool of two, on the pooled readings not being tested out of sample.
+`outputs/class_replication_<pool>.png` draws, one panel per tested row, the held-out units over
+the training classes.
 
 ## Manual review
 

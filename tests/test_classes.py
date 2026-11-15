@@ -744,17 +744,21 @@ def test_a_fit_without_units_of_a_session_counts_it_as_zero(tmp_path, monkeypatc
 
 
 class FinishedTask:
-    """A stand-in for the future that ProcessPoolExecutor.submit returns, of a task already run."""
+    """A stand-in for the future that ProcessPoolExecutor.submit returns, of a task already run:
+    its value, or the exception it raised."""
 
-    def __init__(self, value):
+    def __init__(self, value, failure):
         self.value = value
+        self.failure = failure
 
     def exception(self):
-        """No task raised."""
-        return None
+        """The exception the task raised, or None."""
+        return self.failure
 
     def result(self):
-        """The task's value."""
+        """The task's value; its exception, raised again, if it raised one."""
+        if self.failure is not None:
+            raise self.failure
         return self.value
 
 
@@ -765,8 +769,11 @@ class InProcessWorkers:
         """Takes the number of processes asked for; none is started."""
 
     def submit(self, function, *arguments):
-        """Run the task now."""
-        return FinishedTask(function(*arguments))
+        """Run the task now, keeping an exception it raises for the caller, as a future does."""
+        try:
+            return FinishedTask(function(*arguments), None)
+        except Exception as failure:
+            return FinishedTask(None, failure)
 
     def shutdown(self, cancel_futures):
         """Nothing is left to stop."""
@@ -849,12 +856,12 @@ def test_every_fitting_script_of_objective_1_uses_one_thread():
 
 
 def test_every_script_that_starts_processes_gives_them_one_thread():
-    """class_calibration.py and class_statements.py, the scripts of Objective 1 that start
-    processes, set OMP_NUM_THREADS to 1 in the function that starts them, before they start: a
-    process reads the variable when it starts, and threadpool_limits(1) reaches only its own
-    process. Would catch the line left out of one of them, set to another number, or moved below
-    the start of the processes."""
-    for script in ["class_calibration.py", "class_statements.py"]:
+    """class_calibration.py, class_statements.py and replication.py, the scripts of Objective 1
+    that start processes, set OMP_NUM_THREADS to 1 in the function that starts them, before they
+    start: a process reads the variable when it starts, and threadpool_limits(1) reaches only its
+    own process. Would catch the line left out of one of them, set to another number, or moved
+    below the start of the processes."""
+    for script in ["class_calibration.py", "class_statements.py", "replication.py"]:
         text = (PROJECT_DIR / script).read_text(encoding="utf-8")
         function = text.split("ProcessPoolExecutor(max_workers=")[0].split("\ndef ")[-1]
         assert '\n    os.environ["OMP_NUM_THREADS"] = "1"' in function, script

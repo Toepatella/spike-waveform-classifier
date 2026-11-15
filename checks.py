@@ -4,8 +4,8 @@ SKIP with what it found. Tests of the measurement code itself are in tests/.
 
 `checks.py <session>` checks one session and its own class tables, if any; `checks.py <first>
 <last>` checks every session of the pool, its chain tables, the class tables of the pooled
-analysis and of each refitted fold, and the frozen analysis of the prospective fold. A session
-that was tested against the round frozen before it has that test checked with it."""
+analysis and of each refitted fold, the frozen analysis of the prospective fold, and the rows
+of every fold with their summary."""
 
 import hashlib
 import json
@@ -133,18 +133,29 @@ FOOTPRINT_TOLERANCE_UM = 0.001  # a class's median footprint decay length is com
 P_RELATIVE_TOLERANCE = 1e-6  # p-values are compared to six significant digits
 P_COLUMNS = ["p", "p_one_sided", "p_holm", "rate_hz_trend_p", "lvr_trend_p"]
 OWN_RESAMPLES = 20000  # this file's own resamples behind the brackets of an AUC's or a gain's interval
-# The test of a new session against the round frozen before it (rule 14)
-REPLICATION_MIN_UNITS = 10  # an area of the new session is tested with at least this many main units
-REPLICATED_RAND = 0.8  # replicated: the new session's own two classes agree with the frozen ones this well
+# The folds of a pool (rule 14)
+REPLICATION_MIN_UNITS = 10  # an area of the held-out session is tested with at least this many main units
+REPLICATED_RAND = 0.8  # the least adjusted Rand index of a replication: the refit's, and the training and pooled labels'
 DIFFER_LEVEL = 0.05  # sessions differ: the classifier's p is at or below this
+THIRD_CLASS_LEVEL = 0.05  # a third class held out: the gain of three classes over two has a p at or below this
 REPLICATION_SHUFFLES = 9999  # shuffles behind the p of class shares with more than two classes
-GAIN_RESAMPLES = 9999  # resamples of the new units behind a held-out gain's interval and p
+GAIN_RESAMPLES = 9999  # resamples of the held-out units behind a held-out gain's interval and p
 LARGEST_GAINS = 5  # the share of the summed gain from this many units with the largest gains
 CLASSIFIER_SHUFFLES = 1999  # shuffles of the session labels behind the classifier's p
 CLASSIFIER_REPEATS = 10  # repeats of its stratified 10-fold cross-validation
-# The columns of the replication table that say what a tested row's classifier and refit rest on
-REPLICATION_COUNTS = ["classifier_shuffles", "classifier_repeats", "new_drawn_one_two", "new_subsets", "refit_seed"]
+# The columns of the fold table that say what a tested row's classifier and refit rest on
+REPLICATION_COUNTS = ["classifier_shuffles", "classifier_repeats", "held_out_drawn_one_two", "held_out_subsets", "refit_seed"]
 TWO_COMPONENTS = "two components, not shown to be separate classes"
+THIRD_COMPONENT = "a third component, not shown to be a class"
+CANDIDATE = "more than two classes (candidate)"  # reading 2 of a third class (rule 10)
+PENDING = "more than two classes (candidate), intermediate-class check pending"
+# The tables of a refitted fold, written by classes.py, intermediate_check.py and class_statements.py
+FOLD_TABLES = [
+    "class_fits_{}.csv", "class_units_{}.csv", "class_summary_{}.csv", "class_model_{}.json", "class_intermediate_{}.csv",
+    "class_statements_{}.csv", "class_versions_{}.csv", "class_agreement_{}.csv",
+]
+# The cells of a row of the fold table that say which fold and which fit it is
+FOLD_IDENTITY = ["analysis", "fit", "held_out_session", "training_analysis", "prospective"]
 # The chain check of the pool (rule 14)
 RATE_TOLERANCE_HZ = 1.0  # two sampling rates count as the same within this
 CHAIN_RECORDED_ONLY = ["saved results", "gain (uV per bit)", "probe", "artifact events"]  # never a different chain
@@ -1097,9 +1108,10 @@ def check_class_model(sessions, run_name):
     and smallest class of its row in the fits table, and has its classes in order of
     trough-to-peak. The main version's chosen mixture gives each unit's probabilities, class,
     distances and unmatched mark; the unmatched threshold is found again by fitting the ten
-    folds, with its rank and in-sample value. Frozen copies of the model and of the statements in
-    models/, if there are any, have their SHA-256 written in analysis_plan.md and the same
-    content as the outputs. Skipped if there is no model file."""
+    folds, with its rank and in-sample value. Frozen copies in models/, if there are any, are the
+    whole frozen analysis (the model, the statements and, from two sessions on, the two tables of
+    its folds: rule 14), have their SHA-256 written in analysis_plan.md and the same content as
+    the outputs. Skipped if there is no model file."""
     name = "class model"
     path = OUTPUT_DIR / f"class_model_{run_name}.json"
     if not path.exists():
@@ -1222,11 +1234,18 @@ def check_class_model(sessions, run_name):
         plan_text = (PROJECT_DIR / "analysis_plan.md").read_text(encoding="utf-8")
     frozen_model = PROJECT_DIR / "models" / f"class_model_{run_name}.json"
     frozen_statements = PROJECT_DIR / "models" / f"class_statements_{run_name}.csv"
-    if frozen_model.exists() or frozen_statements.exists():
+    fold_tables = []  # from two sessions on, the two tables of the folds are frozen with the model
+    if len(sessions) > 1:
+        fold_tables = [f"class_replication_{run_name}.csv", f"class_replication_summary_{run_name}.csv"]
+    frozen = frozen_model.exists() or frozen_statements.exists()
+    for file_name in fold_tables:
+        if (PROJECT_DIR / "models" / file_name).exists():
+            frozen = True
+    if frozen:
         frozen_note = "the frozen copies have the recorded SHA-256 and the same content"
         current_statements = OUTPUT_DIR / f"class_statements_{run_name}.csv"
         if not frozen_model.exists():
-            problems.append("the statements are frozen but the model is not")
+            problems.append("the model is not frozen with the rest of its analysis")
         elif text_sha256(frozen_model) not in plan_text:
             problems.append("the frozen model's SHA-256 is not in analysis_plan.md")
         else:
@@ -1234,11 +1253,19 @@ def check_class_model(sessions, run_name):
                 if json.load(f) != model:
                     problems.append("the frozen model differs from the current model")
         if not frozen_statements.exists():
-            problems.append("the model is frozen but the statements are not")
+            problems.append("the statements are not frozen with the rest of their analysis")
         elif text_sha256(frozen_statements) not in plan_text:
             problems.append("the frozen statements' SHA-256 is not in analysis_plan.md")
         elif not current_statements.exists() or text_sha256(frozen_statements) != text_sha256(current_statements):
             problems.append("the frozen statements differ from the current statements")
+        for file_name in fold_tables:
+            frozen_table = PROJECT_DIR / "models" / file_name
+            if not frozen_table.exists():
+                problems.append(f"models/{file_name} is not frozen with the rest of its analysis")
+            elif text_sha256(frozen_table) not in plan_text:
+                problems.append(f"the SHA-256 of models/{file_name} is not in analysis_plan.md")
+            elif not (OUTPUT_DIR / file_name).exists() or text_sha256(frozen_table) != text_sha256(OUTPUT_DIR / file_name):
+                problems.append(f"models/{file_name} differs from outputs/{file_name}")
     detail = f"{mixtures} mixtures of {checked} fits reproduced from the saved model; {frozen_note}"
     return problems_result(name, problems, detail)
 
@@ -2463,19 +2490,8 @@ def check_class_intermediate(sessions, run_name, analyzers_by_session):
     return problems_result(name, problems, f"{rows_expected} classes of the claimed fits recounted")
 
 
-def earlier_sessions_of(session):
-    """The sessions listed before one in sessions.py, without those marked as a different chain:
-    the round that a new session is tested against."""
-    known = list(SESSIONS)
-    earlier = []
-    for name in known[: known.index(session)]:
-        if not SESSIONS[name].get("different_chain", False):
-            earlier.append(name)
-    return earlier
-
-
 def class_counts_text(labels, classes):
-    """The units of each class as the replication table words them, with their shares: "class 1:
+    """The units of each class as the fold table words them, with their shares: "class 1:
     21 (0.41); class 2: 30 (0.59)". Labels count from 1."""
     parts = []
     for k in range(1, classes + 1):
@@ -2509,50 +2525,53 @@ def chi_square(table):
 def shuffled_p_tolerance(written, recounted):
     """How far apart two p-values may lie when each comes from REPLICATION_SHUFFLES shuffles of
     its own: 5 SD of their difference, taken at the larger of the two, plus five counts. Two such
-    estimates of one p differ by more less than about once in a million."""
+    estimates of one p differ by more than this less than about once in a million."""
     if pd.isna(written) or pd.isna(recounted):
         return 0.0
     p = max(written, recounted)
     return 5 * np.sqrt(2 * p * (1 - p) / REPLICATION_SHUFFLES) + 5 / REPLICATION_SHUFFLES
 
 
-def shares_p_recount(earlier_labels, new_labels, classes):
-    """The p of the class shares differing between the earlier and the new units (rule 14):
+def shares_p_recount(training_labels, held_out_labels, classes):
+    """The p of the class shares differing between the training and the held-out units (rule 14):
     Fisher's exact test for two classes; for more, the share of this file's own shuffles of which
-    units are new whose chi-square statistic is at least the observed one (compared within
+    units are held out whose chi-square statistic is at least the observed one (compared within
     shuffled_p_tolerance). NaN for one class."""
     if classes < 2:
         return np.nan
     counts = []
-    for labels in [earlier_labels, new_labels]:
+    for labels in [training_labels, held_out_labels]:
         counts.append([int((labels == k).sum()) for k in range(1, classes + 1)])
     if classes == 2:
         return fisher_two_sided(counts)
     observed = chi_square(counts)
-    pooled = np.concatenate([earlier_labels, new_labels])
+    pooled = np.concatenate([training_labels, held_out_labels])
     rng = np.random.default_rng(20261110)
     reached = 0
     for shuffle in range(REPLICATION_SHUFFLES):
         shuffled = rng.permutation(pooled)
         shuffled_counts = []
-        for labels in [shuffled[: len(earlier_labels)], shuffled[len(earlier_labels):]]:
+        for labels in [shuffled[: len(training_labels)], shuffled[len(training_labels):]]:
             shuffled_counts.append([int((labels == k).sum()) for k in range(1, classes + 1)])
         if chi_square(shuffled_counts) >= observed - 1e-12:
             reached += 1
     return (1 + reached) / (1 + REPLICATION_SHUFFLES)
 
 
-def unmatched_p_recount(unmatched, new_units, model_units, rank):
-    """The chance of at least `unmatched` of `new_units` units lying beyond a threshold that is
-    the rank-th smallest of `model_units` distances, if the new units are like the model's own:
-    the share of like units beyond such a threshold follows a beta distribution with parameters
-    model_units - rank + 1 and rank, so their number is beta-binomial. Summed term by term."""
+def unmatched_p_recount(unmatched, held_out_units, model_units, rank):
+    """The chance of at least `unmatched` of `held_out_units` units lying beyond a threshold that
+    is the rank-th smallest of `model_units` distances, if the held-out units are like the model's
+    own: the share of like units beyond such a threshold follows a beta distribution with
+    parameters model_units - rank + 1 and rank, so their number is beta-binomial. Summed term by
+    term."""
     a = model_units - rank + 1
     b = rank
     total = 0.0
-    for count in range(int(unmatched), int(new_units) + 1):
-        log_ways = special.gammaln(new_units + 1) - special.gammaln(count + 1) - special.gammaln(new_units - count + 1)
-        total += np.exp(log_ways + special.betaln(count + a, new_units - count + b) - special.betaln(a, b))
+    for count in range(int(unmatched), int(held_out_units) + 1):
+        log_ways = (
+            special.gammaln(held_out_units + 1) - special.gammaln(count + 1) - special.gammaln(held_out_units - count + 1)
+        )
+        total += np.exp(log_ways + special.betaln(count + a, held_out_units - count + b) - special.betaln(a, b))
     return float(total)
 
 
@@ -2571,9 +2590,9 @@ def percentile_bracket(level, resamples):
 
 
 def gain_recount(smaller, larger, points):
-    """The held-out gain of one saved mixture over a smaller one on new units (rule 14): the mean
-    over the units of the difference in log-density; the share of the summed gain from the five
-    units with the largest gains (NaN if the sum is not positive); and, from this file's own
+    """The held-out gain of one saved mixture over a smaller one on held-out units (rule 14): the
+    mean over the units of the difference in log-density; the share of the summed gain from the
+    five units with the largest gains (NaN if the sum is not positive); and, from this file's own
     resamples of the units, the brackets in which the two ends of a 95% interval from
     GAIN_RESAMPLES resamples lie (percentile_bracket) and the one-sided p with the tolerance that
     two such estimates differ by less than about once in a million. Returns a dict."""
@@ -2606,78 +2625,165 @@ def is_empty(value):
     return bool(pd.isna(value))
 
 
-def replication_verdict(frozen_reading, new_reading, rand_index):
-    """Whether the frozen two classes are seen again in a new session fitted alone (rule 14)."""
-    if frozen_reading != "two classes":
-        return "nothing to replicate"
-    if new_reading == "two classes" and rand_index >= REPLICATED_RAND:
-        return "replicated"
-    return "not replicated"
-
-
-def refit_recount(points, features, seed, frozen_two):
-    """What a new session's own fits give without the simulations (rule 14): the number of
-    classes by BIC among the eligible ones, the adjusted Rand index of its own two-class labels
-    against the frozen two-class mixture's labels of the same units, and the valley ratio of its
-    two classes. The fit of K classes starts from the seed + K, as the rule code documents; the
-    fits and the scores are this file's own. Returns a dict."""
-    best = None  # (classes, BIC) of the lowest BIC among the fits whose smallest class has 5 units
-    two = None
-    for classes in eligible_counts(len(points), features):
+def refit_recount(points, features, seed, training_two):
+    """What a held-out session's own fits give without the simulations (rule 14): the numbers of
+    classes by BIC and by ICL among the eligible ones (each the lowest score among the fits whose
+    smallest class has 5 units), whether three classes are eligible, the adjusted Rand index of
+    its own two-class labels against the training two-class mixture's labels of the same units,
+    the valley ratio of its two classes, and the largest valley ratio of the fit of the smaller of
+    the two choices where that is three classes or more (NaN otherwise). The fit of K classes
+    starts from the seed + K, as the rule code documents; the fits and the scores are this file's
+    own. Returns a dict."""
+    best_bic = None  # (classes, score) of the lowest BIC among the fits whose smallest class has 5 units
+    best_icl = None  # the same for ICL
+    fits = {}
+    counts = eligible_counts(len(points), features)
+    for classes in counts:
         numbers = fit_by_rule_4(points, classes, seed + classes)
+        fits[classes] = numbers
         probabilities, distances, log_density = mixture_probabilities(points, numbers)
         labels = probabilities.argmax(axis=1)
         smallest = min(int((labels == k).sum()) for k in range(classes))
         bic = -2 * float(log_density.sum()) + free_parameters(classes, features) * np.log(len(points))
-        if smallest >= MIN_CLASS_UNITS and (best is None or bic < best[1]):
-            best = (classes, bic)
-        if classes == 2:
-            two = numbers
+        icl = bic - 2 * float(np.log(probabilities.max(axis=1)).sum())
+        if smallest >= MIN_CLASS_UNITS:
+            if best_bic is None or bic < best_bic[1]:
+                best_bic = (classes, bic)
+            if best_icl is None or icl < best_icl[1]:
+                best_icl = (classes, icl)
     bic_classes = 1
-    if best is not None:
-        bic_classes = best[0]
+    icl_classes = 1
+    if best_bic is not None:
+        bic_classes = best_bic[0]
+        icl_classes = best_icl[0]
+    two = fits[2]
+    claimed = min(bic_classes, icl_classes)  # the classes a third-class claim is about (rule 10)
+    claimed_valley = np.nan
+    if claimed >= 3:
+        claimed_valley = largest_valley(fits[claimed])
     own_labels = mixture_probabilities(points, two)[0].argmax(axis=1)
-    frozen_labels = mixture_probabilities(points, frozen_two)[0].argmax(axis=1)
+    training_labels = mixture_probabilities(points, training_two)[0].argmax(axis=1)
     return {
-        "bic_classes": bic_classes, "rand_index": float(adjusted_rand_score(frozen_labels, own_labels)),
-        "two_valley": valley_between(two, 0, 1),
+        "bic_classes": bic_classes, "icl_classes": icl_classes, "three_eligible": 3 in counts,
+        "rand_index": float(adjusted_rand_score(training_labels, own_labels)), "two_valley": valley_between(two, 0, 1),
+        "claimed_valley": claimed_valley,
     }
 
 
-def refit_problems(row, recount, level, valley_limit):
-    """What is wrong in the cells of a tested row that come from the new session fitted alone:
-    its number of classes by BIC and its Rand index (recounted from the fits); that its test drew
-    999 data sets, on their grid, and its stability 200 subsets where the rules draw one (the first
-    test rejecting at the loosest setting's level, with a valley below its limit) and none where
-    they do not (with fewer than three classes by BIC); that its first reading is the
-    one rule 10 gives as far as it can be told without the simulations (no classes shown unless
-    BIC chooses two or more and the test rejects at the frozen round's level; then two classes
-    only with a valley); and the verdict that follows."""
+def held_out_refit_problems(row, recount, level, valley_limit):
+    """What is wrong in the cells of a tested row that come from the held-out session fitted
+    alone: its numbers of classes by BIC and by ICL, its Rand index and its two-class valley
+    (recounted from the fits); that its first test drew 999 data sets, with its p on their grid
+    and its gain there; that its second test was run exactly where the rules run it (BIC
+    choosing two or more classes and the first test rejecting at the loosest setting's level,
+    with three classes eligible), with its p on the grid; that its stability rests on 200
+    subsets wherever the rules draw either stability (that of two classes: BIC choosing two or
+    more and the first test rejecting at the loosest setting's level, with a two-class valley
+    below the loosest setting's valley limit; that of the claimed classes: the first and the
+    second test rejecting there, BIC and ICL choosing three or more, and a valley between every
+    pair of the claimed fit's classes, its largest valley ratio below that limit) and on none
+    anywhere else; that the share and the overlap of the two-class stability are
+    there exactly where those subsets were drawn; and that its two readings are those rule 10
+    gives under the training statements' `level` and `valley_limit`, from its p, its recounted
+    numbers of classes and valleys, and its own share and overlap. Where, under that setting,
+    the first and the second test reject, BIC and ICL choose three or more and every pair of the
+    claimed fit's classes has a valley, reading 2 is either a third component not shown to be a
+    class or the candidate pending the intermediate-class check: the stability of the claimed
+    classes is not in the row."""
     wrong = []
-    if row["new_bic_classes"] != recount["bic_classes"]:
-        wrong.append("new_bic_classes")
+    if row["held_out_bic_classes"] != recount["bic_classes"]:
+        wrong.append("held_out_bic_classes")
+    if row["held_out_icl_classes"] != recount["icl_classes"]:
+        wrong.append("held_out_icl_classes")
     if not same_number(row["rand_index"], recount["rand_index"], CLASS_TOLERANCE):
         wrong.append("rand_index")
-    for text in simulation_test_problems(row["new_p_one_two"], row["new_drawn_one_two"]):
-        wrong.append(f"the new session's test of 1 against 2: {text}")
+    if not same_number(row["held_out_two_valley"], recount["two_valley"], CLASS_TOLERANCE):
+        wrong.append("held_out_two_valley")
+    for text in simulation_test_problems(row["held_out_p_one_two"], row["held_out_drawn_one_two"]):
+        wrong.append(f"the held-out session's test of 1 against 2: {text}")
+    if pd.isna(row["held_out_gain_one_two"]):
+        wrong.append("held_out_gain_one_two")
     first_level, first_limit = SETTINGS[0]
-    drawn = bool(recount["bic_classes"] >= 2 and row["new_p_one_two"] <= first_level and recount["two_valley"] < first_limit)
-    if drawn and not row["new_subsets"] == STABILITY_SUBSETS:
-        wrong.append(f"the new session's readings: not {STABILITY_SUBSETS} stability subsets")
-    if not drawn and recount["bic_classes"] < 3 and not is_empty(row["new_subsets"]):
-        wrong.append("the new session's readings: a number of stability subsets where none was drawn")
-    first_rejects = bool(recount["bic_classes"] >= 2 and row["new_p_one_two"] <= level)
+    rejects_loosest = bool(recount["bic_classes"] >= 2 and row["held_out_p_one_two"] <= first_level)
+    second = row["held_out_p_two_three"]
+    if pd.isna(second) == (rejects_loosest and recount["three_eligible"]):
+        wrong.append("the held-out session's test of 2 against 3: run where the rules do not run it, or not run where they do")
+    elif not pd.isna(second) and (not on_grid(second, TEST_DATA_SETS + 1) or second <= 0):
+        wrong.append("the held-out session's test of 2 against 3: p is not a count over the data sets drawn plus one")
+    drawn = bool(rejects_loosest and recount["two_valley"] < first_limit)  # the two-class stability
+    claimed = min(recount["bic_classes"], recount["icl_classes"])
+    many_drawn = bool(  # the stability of the claimed classes
+        rejects_loosest and claimed >= 3 and second <= first_level and recount["claimed_valley"] < first_limit
+    )
+    if (drawn or many_drawn) and not row["held_out_subsets"] == STABILITY_SUBSETS:
+        wrong.append(f"the held-out session's readings: not {STABILITY_SUBSETS} stability subsets")
+    if not (drawn or many_drawn) and not is_empty(row["held_out_subsets"]):
+        wrong.append("the held-out session's readings: a number of stability subsets where none was drawn")
+    share_there = not pd.isna(row["held_out_two_share"])
+    overlap_there = not pd.isna(row["held_out_two_overlap"])
+    if share_there != drawn or overlap_there != drawn:
+        wrong.append("the held-out session's two-class share and overlap do not go with the subsets drawn")
+    first_rejects = bool(recount["bic_classes"] >= 2 and row["held_out_p_one_two"] <= level)
+    stable = bool(row["held_out_two_share"] >= STABLE_SHARE and row["held_out_two_overlap"] >= STABLE_OVERLAP)
     if not first_rejects:
-        allowed = ["no classes shown"]
-    elif recount["two_valley"] < valley_limit:
-        allowed = ["two classes", TWO_COMPONENTS]  # which of the two depends on the stability
+        reading_1 = "no classes shown"
+    elif recount["two_valley"] < valley_limit and stable:
+        reading_1 = "two classes"
     else:
-        allowed = [TWO_COMPONENTS]
-    if row["new_reading_1"] not in allowed or (row["new_reading_2"] == "not run") == first_rejects:
-        wrong.append("the new session's readings do not follow from its fits and its p")
-    if row["verdict"] != replication_verdict(row["frozen_reading_1"], row["new_reading_1"], row["rand_index"]):
-        wrong.append("verdict")
+        reading_1 = TWO_COMPONENTS
+    if not first_rejects:
+        readings_2 = ["not run"]
+    elif not recount["three_eligible"]:
+        readings_2 = ["not testable"]
+    elif not (recount["bic_classes"] >= 3 and second <= level):
+        readings_2 = ["no third component shown"]
+    elif recount["icl_classes"] < 3 or not recount["claimed_valley"] < valley_limit:
+        readings_2 = [THIRD_COMPONENT]
+    else:
+        readings_2 = [THIRD_COMPONENT, PENDING]  # which of the two depends on a stability the row does not hold
+    if row["held_out_reading_1"] != reading_1 or row["held_out_reading_2"] not in readings_2:
+        wrong.append("the held-out session's readings do not follow from its fits, its p and its stability")
     return wrong
+
+
+def fold_verdict_recount(row):
+    """A tested row's verdict on the pooled two classes (rule 14), from the row's own cells: not
+    testable where the training reading 1 is "no claim", "refit not run" where the row holds no
+    refit, and otherwise "not replicated" with the first of rule 14's four conditions that fails,
+    or "replicated"."""
+    reading = row["training_reading_1"]
+    if reading == "no claim":
+        return "not testable: the training analysis makes no claim there"
+    if is_empty(row["held_out_reading_1"]):
+        return "refit not run: two classes are not eligible in the held-out session alone"
+    if reading != "two classes":
+        return "not replicated: the training reading 1 is not two classes"
+    if row["held_out_reading_1"] != "two classes":
+        return "not replicated: the refit's reading 1 is not two classes"
+    if not row["rand_index"] >= REPLICATED_RAND:
+        return "not replicated: the refit's adjusted Rand index is under 0.8"
+    if not row["training_rand_index_two"] >= REPLICATED_RAND:
+        return "not replicated: the training and the pooled two-class labels agree under 0.8"
+    return "replicated"
+
+
+def training_agreement_recount(model, pooled_model, analysis, fit, features_of_units, classes_count):
+    """The adjusted Rand index between the training model's and the pooled analysis's
+    classes_count-class labels of the training units of one fit (rule 14), each model's labels
+    taken from the units scaled with its own constants; NaN where either model has no mixture of
+    that many classes there. `features_of_units` holds the training units' features."""
+    if fit not in pooled_model["fits"][analysis]:
+        return np.nan
+    own = model["fits"][analysis][fit]["numbers"].get(str(classes_count))
+    pooled = pooled_model["fits"][analysis][fit]["numbers"].get(str(classes_count))
+    if own is None or pooled is None:
+        return np.nan
+    names = ANALYSIS_FEATURES[analysis]
+    own_points = scaled_points(features_of_units, names, model["scaling"])
+    pooled_points = scaled_points(features_of_units, names, pooled_model["scaling"])
+    own_labels = mixture_probabilities(own_points, own)[0].argmax(axis=1)
+    pooled_labels = mixture_probabilities(pooled_points, pooled)[0].argmax(axis=1)
+    return float(adjusted_rand_score(own_labels, pooled_labels))
 
 
 def filter_and_reference_steps(steps):
@@ -2719,25 +2825,26 @@ def chain_row_blocks(fact, reference, new):
     return reference != new
 
 
-def tested_row_problems(row, saved, analysis, earlier_points, new_points, calibration, level, valley_limit):
-    """What is wrong in one row of the replication table for a fit that was tested, as a list of
-    column names: the frozen classes' counts among the earlier and the new units, the p of their
-    shares, the unmatched units and their p, the held-out gains, the classifier's shuffles and
-    repeats and the mark that follows from its p, the cells of the new session fitted alone
-    (refit_problems, under the frozen round's `level` and `valley_limit`), and the detection
-    rates. The classifier's accuracy and p, and the p and the stability behind the new session's
-    readings, are not recounted: that needs the classifier and the simulations run again."""
+def held_out_row_problems(row, saved, analysis, training_points, held_out_points, calibration, level, valley_limit):
+    """What is wrong in one tested row of the fold table, as a list of column names: the training
+    classes' counts among the training and the held-out units, the p of their shares, the
+    unmatched units and their p, the held-out gains, the classifier's shuffles and repeats and
+    the mark that follows from its p, the cells of the held-out session fitted alone
+    (held_out_refit_problems, under the training statements' `level` and `valley_limit`), and the
+    detection rates. The classifier's accuracy and p, and the p, the gain and the stability
+    behind the held-out session's readings, are not recounted: that needs the classifier and the
+    simulations run again."""
     wrong = []
     classes = saved["chosen"]
     numbers = saved["numbers"][str(classes)]
-    earlier_labels = mixture_probabilities(earlier_points, numbers)[0].argmax(axis=1) + 1
-    new_probabilities, new_distances, new_density = mixture_probabilities(new_points, numbers)
-    new_labels = new_probabilities.argmax(axis=1) + 1
-    if row["earlier_classes"] != class_counts_text(earlier_labels, classes):
-        wrong.append("earlier_classes")
-    if row["new_classes"] != class_counts_text(new_labels, classes):
-        wrong.append("new_classes")
-    shares_p = shares_p_recount(earlier_labels, new_labels, classes)
+    training_labels = mixture_probabilities(training_points, numbers)[0].argmax(axis=1) + 1
+    held_out_probabilities, held_out_distances, held_out_density = mixture_probabilities(held_out_points, numbers)
+    held_out_labels = held_out_probabilities.argmax(axis=1) + 1
+    if row["training_units_classes"] != class_counts_text(training_labels, classes):
+        wrong.append("training_units_classes")
+    if row["held_out_classes"] != class_counts_text(held_out_labels, classes):
+        wrong.append("held_out_classes")
+    shares_p = shares_p_recount(training_labels, held_out_labels, classes)
     if classes == 2 and not same_p(row["class_shares_p"], shares_p):
         wrong.append("class_shares_p")
     if classes != 2 and not same_number(row["class_shares_p"], shares_p, shuffled_p_tolerance(row["class_shares_p"], shares_p)):
@@ -2746,9 +2853,9 @@ def tested_row_problems(row, saved, analysis, earlier_points, new_points, calibr
     unmatched = 0
     unmatched_p = np.nan
     if threshold is not None:
-        unmatched = int((new_distances.min(axis=1) > threshold).sum())
-        unmatched_p = unmatched_p_recount(unmatched, len(new_points), saved["unmatched"]["units"], saved["unmatched"]["rank"])
-    if row["unmatched_units"] != unmatched or not same_number(row["unmatched_share"], unmatched / len(new_points), 1e-9):
+        unmatched = int((held_out_distances.min(axis=1) > threshold).sum())
+        unmatched_p = unmatched_p_recount(unmatched, len(held_out_points), saved["unmatched"]["units"], saved["unmatched"]["rank"])
+    if row["unmatched_units"] != unmatched or not same_number(row["unmatched_share"], unmatched / len(held_out_points), 1e-9):
         wrong.append("unmatched_units or unmatched_share")
     if not same_p(row["unmatched_p"], unmatched_p):
         wrong.append("unmatched_p")
@@ -2758,7 +2865,7 @@ def tested_row_problems(row, saved, analysis, earlier_points, new_points, calibr
             if not all(pd.isna(row[column]) for column in columns):
                 wrong.append(name)
             continue
-        gain = gain_recount(saved["numbers"][smaller], saved["numbers"][larger], new_points)
+        gain = gain_recount(saved["numbers"][smaller], saved["numbers"][larger], held_out_points)
         same_gain = same_number(row[f"{name}_gain"], gain["gain"], CLASS_TOLERANCE)
         same_share = same_number(row[f"{name}_share_of_largest"], gain["share_of_largest"], CLASS_TOLERANCE)
         in_brackets = (
@@ -2777,22 +2884,23 @@ def tested_row_problems(row, saved, analysis, earlier_points, new_points, calibr
         wrong.append("sessions_differ")
     features = len(ANALYSIS_FEATURES[analysis])
     refit_columns = [
-        "new_reading_1", "new_reading_2", "new_bic_classes", "new_p_one_two", "new_drawn_one_two", "new_subsets",
-        "refit_seed", "rand_index",
+        "held_out_reading_1", "held_out_reading_2", "held_out_bic_classes", "held_out_icl_classes",
+        "held_out_p_one_two", "held_out_drawn_one_two", "held_out_gain_one_two", "held_out_two_valley",
+        "held_out_two_share", "held_out_two_overlap", "held_out_p_two_three", "held_out_subsets", "refit_seed",
+        "rand_index",
     ]
-    if 2 in eligible_counts(len(new_points), features):
+    if 2 in eligible_counts(len(held_out_points), features):
         if is_empty(row["refit_seed"]) or "2" not in saved["numbers"]:
-            wrong.append("no seed, or no frozen two-class mixture, to recount the new session's fits from")
+            wrong.append("no seed, or no training two-class mixture, to recount the held-out session's fits from")
+        elif float(row["refit_seed"]) != int(row["refit_seed"]):
+            wrong.append("refit_seed is not a whole number")
         else:
-            recount = refit_recount(new_points, features, int(row["refit_seed"]), saved["numbers"]["2"])
-            wrong = wrong + refit_problems(row, recount, level, valley_limit)
-    else:
-        if row["verdict"] != "refit not run: two classes are not eligible in the new session alone":
-            wrong.append("verdict")
-        if not all(is_empty(row[column]) for column in refit_columns):
-            wrong.append("a reading of a refit that was not run")
+            recount = refit_recount(held_out_points, features, int(row["refit_seed"]), saved["numbers"]["2"])
+            wrong = wrong + held_out_refit_problems(row, recount, level, valley_limit)
+    elif not all(is_empty(row[column]) for column in refit_columns):
+        wrong.append("a reading of a refit that was not run")
     for column, (truth, counted_column) in DETECTION_TRUTHS.items():
-        at_nearest_size = detection_rate(calibration, features, truth, counted_column, len(new_points))
+        at_nearest_size = detection_rate(calibration, features, truth, counted_column, len(held_out_points))
         if not pd.isna(row[column]) and not same_number(row[column], at_nearest_size, 1e-9):
             wrong.append(column)
     return wrong
@@ -2838,43 +2946,63 @@ def check_chain_tables(sessions):
     return problems_result(name, problems, f"{len(sessions) - 1} later sessions compared with {first}")
 
 
+def frozen_files(sessions):
+    """The files that freezing the analysis of these sessions copies to models/ (rule 14): its
+    model and its statements, and from two sessions on the two tables of its folds."""
+    name = dataset_name(sessions)
+    file_names = [f"class_model_{name}.json", f"class_statements_{name}.csv"]
+    if len(sessions) > 1:
+        file_names = file_names + [f"class_replication_{name}.csv", f"class_replication_summary_{name}.csv"]
+    return file_names
+
+
 def frozen_analysis_named(sessions):
     """Whether an analysis under these sessions' name (dataset_name) is frozen or named as frozen:
-    models/ holds its model or its statements, or analysis_plan.md names one of them. The sessions
+    models/ holds one of its files (frozen_files), or analysis_plan.md names one. The sessions
     saved in the model are not read here: a model of other sessions under that name counts, and
     check_prospective_fold fails it."""
-    name = dataset_name(sessions)
     plan_text = ""
     if (PROJECT_DIR / "analysis_plan.md").exists():
         plan_text = (PROJECT_DIR / "analysis_plan.md").read_text(encoding="utf-8")
-    for file_name in [f"class_model_{name}.json", f"class_statements_{name}.csv"]:
+    for file_name in frozen_files(sessions):
         if (PROJECT_DIR / "models" / file_name).exists() or f"models/{file_name}" in plan_text:
             return True
     return False
 
 
+def fold_training_analysis(sessions, held_out):
+    """The training analysis of the fold that holds out one session of a pool (rule 14): (its
+    sessions, its name, whether it is the prospective fold). The newest session's training
+    analysis is the one frozen for the other sessions where one is frozen or named
+    (frozen_analysis_named); every other fold's is the refitted fold under its own name."""
+    training = []
+    for session in sessions:
+        if session != held_out:
+            training.append(session)
+    if held_out == sessions[-1] and frozen_analysis_named(training):
+        return training, dataset_name(training), True
+    return training, fold_name(sessions, held_out), False
+
+
 def refitted_folds(sessions):
     """The refitted folds of a pool (rule 14), as (training sessions, the fold's name), in the
-    pool's order of the sessions held out: one for every session, except the newest where an
-    analysis under the other sessions' name is frozen or named (frozen_analysis_named). No fold
-    (an empty list) for one session."""
+    pool's order of the sessions held out: the folds that fold_training_analysis does not call
+    prospective, one for every session except the newest where an analysis under the other
+    sessions' name is frozen or named. No fold (an empty list) for one session."""
     folds = []
     if len(sessions) < 2:
         return folds
     for held_out in sessions:
-        training = []
-        for session in sessions:
-            if session != held_out:
-                training.append(session)
-        if held_out == sessions[-1] and frozen_analysis_named(training):
-            continue
-        folds.append((training, fold_name(sessions, held_out)))
+        training, name, prospective = fold_training_analysis(sessions, held_out)
+        if not prospective:
+            folds.append((training, name))
     return folds
 
 
 def check_prospective_fold(sessions):
     """The frozen analysis on which the newest session of a pool is held out (rule 14), where one
-    is frozen or named (frozen_analysis_named): its model and its statements are in models/, the
+    is frozen or named (frozen_analysis_named): each of its files (frozen_files: the model, the
+    statements and, from two sessions on, the two tables of its folds) is in models/, the
     SHA-256 of each file's text is in analysis_plan.md, and the model was fitted to exactly the
     pool's other sessions. Skipped for one session, and where nothing under the other sessions'
     name is frozen or named (frozen_analysis_named)."""
@@ -2891,7 +3019,7 @@ def check_prospective_fold(sessions):
     if (PROJECT_DIR / "analysis_plan.md").exists():
         plan_text = (PROJECT_DIR / "analysis_plan.md").read_text(encoding="utf-8")
     problems = []
-    for file_name in [f"class_model_{frozen_name}.json", f"class_statements_{frozen_name}.csv"]:
+    for file_name in frozen_files(earlier):
         path = PROJECT_DIR / "models" / file_name
         if not path.exists():
             problems.append(f"models/{file_name} is missing")
@@ -2906,106 +3034,319 @@ def check_prospective_fold(sessions):
     return problems_result(name, problems, f"{sessions[-1]} is held out on the analysis frozen for {frozen_name}")
 
 
-def check_replication(session):
-    """The test of one new session against the round frozen before it, recounted from the frozen
-    model and statements and the unit tables (its chain table is checked by check_chain_tables
-    when checks.py is given the pool). The frozen model and statements have their SHA-256 in
-    analysis_plan.md. The replication table has one row per analysis and area that the frozen
-    model holds, with the frozen round, its classes and its main readings. An area with fewer
-    than 10 main units, or with more than 5% of them lacking a feature, is not tested, and one
-    whose features are not reliable in the new session makes no claim; such a row holds nothing
-    else. In a tested row: the class counts, the p of the shares, the unmatched units and their
-    p, the held-out gains, the counts behind the classifier and the refit, the new session's own
-    number of classes and Rand index, the verdict and the detection rates (tested_row_problems).
-    A session without a replication table is skipped."""
-    name = f"replication of {session}"
-    path = OUTPUT_DIR / f"class_replication_{session}.csv"
-    if not path.exists():
-        print(f"SKIP  {name}: no replication table")
+def main_readings(statements, analysis, fit):
+    """The two readings of the main version of one analysis and area in a statements table, or two
+    empty texts where it has none."""
+    found = statements[(statements.analysis == analysis) & (statements.fit == fit) & (statements.version == "main")]
+    if len(found) == 0:
+        return "", ""
+    return found.reading_1.iloc[0], found.reading_2.iloc[0]
+
+
+def check_leave_out(sessions):
+    """The folds of a pool (rule 14), recounted from each fold's training model and statements, the
+    pooled analysis and the unit tables. The fold table has one row per held-out session,
+    analysis with statements and analysed area of the pool, in that order (the held-out sessions
+    in the pool's order, then the analyses, then the areas), each naming the training analysis
+    that rule 14 gives the fold: the prospective fold's frozen one in models/, or the refitted
+    fold, all eight of whose tables must be in outputs/, as must the pooled analysis's model,
+    statements and fits table and the summary of the folds. A row not tested holds
+    its reason and nothing else: the area not analysed in the training sessions, no training fit
+    there, fewer than 10 main units, more than 5% of them lacking a feature, or no claim. A tested
+    row holds the training classes and readings and the held-out units; its transfer, gains,
+    classifier counts, refit and detection rates (held_out_row_problems); its marks of a testable
+    fold for two classes and for three; the adjusted Rand indices of the training and the pooled
+    labels of the training units, each model on its own constants; and its verdict
+    (fold_verdict_recount). A row that ended in an error fails. The summary has one row per
+    analysis and area (summary_problems). Skipped for one session, and where the pool has no fold
+    table."""
+    name = "folds"
+    if len(sessions) < 2:
+        print(f"SKIP  {name}: one session")
         return True
-    table = pd.read_csv(path)
+    pool_name = dataset_name(sessions)
+    rows_path = OUTPUT_DIR / f"class_replication_{pool_name}.csv"
+    if not rows_path.exists():
+        print(f"SKIP  {name}: no fold table for {pool_name}")
+        return True
+    table = pd.read_csv(rows_path)
     absent = [column for column in REPLICATION_COUNTS if column not in table.columns]
     if len(absent) > 0:
-        return print_result(name, False, f"the replication table has no column {absent[0]}: write it again")
-    problems = []
-    earlier = earlier_sessions_of(session)
-    round_name = dataset_name(earlier)
-    model_path = PROJECT_DIR / "models" / f"class_model_{round_name}.json"
-    statements_path = PROJECT_DIR / "models" / f"class_statements_{round_name}.csv"
-    if not model_path.exists() or not statements_path.exists():
-        return print_result(name, False, f"the round {round_name} is not frozen in models/")
-    plan_text = ""
-    if (PROJECT_DIR / "analysis_plan.md").exists():
-        plan_text = (PROJECT_DIR / "analysis_plan.md").read_text(encoding="utf-8")
-    for frozen_path in [model_path, statements_path]:
-        if text_sha256(frozen_path) not in plan_text:
-            problems.append(f"the SHA-256 of models/{frozen_path.name} is not in analysis_plan.md")
-    with open(model_path, encoding="utf-8") as f:
-        model = json.load(f)
-    frozen = pd.read_csv(statements_path)
+        return print_result(name, False, f"the fold table has no column {absent[0]}: write it again")
+    empty_text(table, ["verdict", "training_units_classes", "held_out_classes", "held_out_reading_1", "held_out_reading_2"])
+    others = []  # the cells of a row that holds only its reason
+    for column in table.columns:
+        if column not in FOLD_IDENTITY + ["verdict"]:
+            others.append(column)
+    for file_name in [
+        f"class_model_{pool_name}.json", f"class_statements_{pool_name}.csv", f"class_fits_{pool_name}.csv",
+        f"class_replication_summary_{pool_name}.csv",
+    ]:
+        if not (OUTPUT_DIR / file_name).exists():
+            return print_result(name, False, f"outputs/{file_name} is missing")
+    with open(OUTPUT_DIR / f"class_model_{pool_name}.json", encoding="utf-8") as f:
+        pooled_model = json.load(f)
+    pooled_statements = pd.read_csv(OUTPUT_DIR / f"class_statements_{pool_name}.csv")
     calibration = adopted_rows()
-    reliability = load_reliability_tables([session])
-    earlier_units, earlier_features, earlier_firing, earlier_masks = load_round(earlier)
-    new_units, new_features, new_firing, new_masks = load_round([session])
-    empty_text(table, ["verdict", "earlier_classes", "new_classes", "new_reading_1", "new_reading_2"])
-    identity = ["analysis", "fit", "frozen_round", "new_session", "frozen_classes", "frozen_reading_1", "frozen_reading_2", "new_units", "new_no_features"]
-    expected_rows = 0
+    areas = analysed_areas(sessions)
+    problems = []
+    refitted = [pool_name]
+    prospective_statements = None
+    order = []  # (held-out session, analysis, area) of each row, in the order replication.py writes them
+    for held_out in sessions:
+        for analysis in STATEMENT_ANALYSES:
+            for fit in areas:
+                order.append((held_out, analysis, fit))
     tested = 0
-    for analysis in STATEMENT_ANALYSES:
-        names = ANALYSIS_FEATURES[analysis]
-        for fit in analysed_areas(earlier):
-            saved = model["fits"].get(analysis, {}).get(fit)
-            if saved is None:
+    for held_out in sessions:
+        training, training_name, prospective = fold_training_analysis(sessions, held_out)
+        if prospective:
+            folder = PROJECT_DIR / "models"
+        else:
+            folder = OUTPUT_DIR
+            missing = []
+            for pattern in FOLD_TABLES:
+                if not (OUTPUT_DIR / pattern.format(training_name)).exists():
+                    missing.append(pattern.format(training_name))
+            if len(missing) > 0:
+                problems.append(f"{training_name}: no {', '.join(missing)}")
                 continue
-            expected_rows += 1
-            label = f"{analysis} {fit}"
-            rows = table[(table.analysis == analysis) & (table.fit == fit)]
-            if len(rows) != 1:
-                problems.append(f"{label}: {len(rows)} rows")
-                continue
-            row = rows.iloc[0].to_dict()
-            frozen_main = frozen[(frozen.analysis == analysis) & (frozen.fit == fit) & (frozen.version == "main")]
-            if len(frozen_main) != 1:
-                problems.append(f"{label}: the frozen statements do not hold its main version once")
-                continue
-            keys = version_keys(new_units, new_features, new_masks, analysis, fit, "main")
-            in_area = int((new_masks["main"] & fit_members(new_units, fit)).sum())
-            expected = {
-                "frozen_round": round_name, "new_session": session, "frozen_classes": saved["chosen"],
-                "frozen_reading_1": frozen_main.reading_1.iloc[0], "frozen_reading_2": frozen_main.reading_2.iloc[0],
-                "new_units": len(keys), "new_no_features": in_area - len(keys),
-            }
-            for column in differing_cells(row, expected, 0):
-                problems.append(f"{label}: {column}")
-            reason = ""  # why the fit is not tested: the first that holds
-            if in_area < REPLICATION_MIN_UNITS:
-                reason = f"not tested: fewer than {REPLICATION_MIN_UNITS} main units"
-            elif in_area - len(keys) > MAX_MISSING_SHARE * in_area:
-                reason = f"not tested: {in_area - len(keys)} of {in_area} main units lack a feature"
-            else:
-                no_claim = no_claim_reason_recount(analysis, fit, len(keys), [session], reliability, calibration)
-                written = row["verdict"].removeprefix("no claim: ")
-                if waited_at_an_earlier_size(written, no_claim, len(keys), len(names), calibration):
-                    no_claim = written  # right when the table was written: the calibration has gone on since
-                if no_claim != "":
-                    reason = f"no claim: {no_claim}"
-            if reason != "":
-                others = [column for column in table.columns if column not in identity + ["verdict"]]
-                if row["verdict"] != reason or not all(is_empty(row[column]) for column in others):
-                    problems.append(f"{label}: should read '{reason}' and hold nothing else")
-                continue
-            tested += 1
-            earlier_keys = version_keys(earlier_units, earlier_features, earlier_masks, analysis, fit, "main")
-            earlier_points = scaled_points(earlier_features.loc[earlier_keys], names, model["scaling"])
-            new_points = scaled_points(new_features.loc[keys], names, model["scaling"])
-            level = float(frozen_main.level.iloc[0])  # the new session is read under the frozen round's setting
-            valley_limit = float(frozen_main.valley_limit.iloc[0])
-            wrong = tested_row_problems(row, saved, analysis, earlier_points, new_points, calibration, level, valley_limit)
-            for column in wrong:
-                problems.append(f"{label}: {column}")
-    if len(table) != expected_rows:
-        problems.append(f"{len(table)} rows, expected {expected_rows}")
-    return problems_result(name, problems, f"{expected_rows} rows recounted against the round {round_name}; {tested} of them tested")
+            refitted.append(training_name)
+        model_path = folder / f"class_model_{training_name}.json"
+        statements_path = folder / f"class_statements_{training_name}.csv"
+        if not model_path.exists() or not statements_path.exists():
+            problems.append(f"{training_name}: no model or statements")  # check_prospective_fold says which
+            continue
+        with open(model_path, encoding="utf-8") as f:
+            model = json.load(f)
+        training_statements = pd.read_csv(statements_path)
+        if prospective:
+            prospective_statements = training_statements
+        reliability = load_reliability_tables([held_out])
+        training_units, training_features, training_firing, training_masks = load_round(training)
+        held_out_units, held_out_features, held_out_firing, held_out_masks = load_round([held_out])
+        training_areas = analysed_areas(training)
+        for analysis in STATEMENT_ANALYSES:
+            names = ANALYSIS_FEATURES[analysis]
+            for fit in areas:
+                label = f"{held_out} {analysis} {fit}"
+                rows = table[(table.held_out_session == held_out) & (table.analysis == analysis) & (table.fit == fit)]
+                if len(rows) != 1:
+                    problems.append(f"{label}: {len(rows)} rows")
+                    continue
+                row = rows.iloc[0].to_dict()
+                if row["training_analysis"] != training_name or mark(row["prospective"]) is not prospective:
+                    problems.append(f"{label}: training_analysis or prospective")
+                reason = ""  # why the fit is not tested: the first that holds
+                saved = model["fits"].get(analysis, {}).get(fit)
+                if fit not in training_areas:
+                    reason = "not tested: the area is not analysed in the training sessions"
+                elif saved is None:
+                    reason = "not tested: the training analysis has no fit there"
+                else:
+                    keys = version_keys(held_out_units, held_out_features, held_out_masks, analysis, fit, "main")
+                    in_area = int((held_out_masks["main"] & fit_members(held_out_units, fit)).sum())
+                    if in_area < REPLICATION_MIN_UNITS:
+                        reason = f"not tested: fewer than {REPLICATION_MIN_UNITS} main units"
+                    elif in_area - len(keys) > MAX_MISSING_SHARE * in_area:
+                        reason = f"not tested: {in_area - len(keys)} of {in_area} main units lack a feature"
+                    else:
+                        no_claim = no_claim_reason_recount(analysis, fit, len(keys), [held_out], reliability, calibration)
+                        written = row["verdict"].removeprefix("no claim: ")
+                        if waited_at_an_earlier_size(written, no_claim, len(keys), len(names), calibration):
+                            no_claim = written  # right when the table was written: the calibration has gone on since
+                        if no_claim != "":
+                            reason = f"no claim: {no_claim}"
+                if reason != "":
+                    if row["verdict"] != reason or not all(is_empty(row[column]) for column in others):
+                        problems.append(f"{label}: should read '{reason}' and hold nothing else")
+                    continue
+                if row["verdict"].startswith("error"):
+                    problems.append(f"{label}: {row['verdict']}: run replication.py again")
+                    continue
+                tested += 1
+                training_main = training_statements[
+                    (training_statements.analysis == analysis) & (training_statements.fit == fit)
+                    & (training_statements.version == "main")
+                ]
+                if len(training_main) != 1:
+                    problems.append(f"{label}: the training statements do not hold its main version once")
+                    continue
+                expected = {
+                    "training_classes": saved["chosen"], "training_reading_1": training_main.reading_1.iloc[0],
+                    "training_reading_2": training_main.reading_2.iloc[0], "held_out_units": len(keys),
+                    "held_out_no_features": in_area - len(keys),
+                }
+                for column in differing_cells(row, expected, 0):
+                    problems.append(f"{label}: {column}")
+                training_keys = version_keys(training_units, training_features, training_masks, analysis, fit, "main")
+                training_points = scaled_points(training_features.loc[training_keys], names, model["scaling"])
+                held_out_points = scaled_points(held_out_features.loc[keys], names, model["scaling"])
+                level = float(training_main.level.iloc[0])  # the held-out session is read under the training setting
+                valley_limit = float(training_main.valley_limit.iloc[0])
+                wrong = held_out_row_problems(row, saved, analysis, training_points, held_out_points, calibration, level, valley_limit)
+                for column in wrong:
+                    problems.append(f"{label}: {column}")
+                claims = training_main.reading_1.iloc[0] != "no claim"
+                two_alone = 2 in eligible_counts(len(keys), len(names))
+                if mark(row["testable_two"]) is not bool(claims and two_alone):  # a saved fit has two classes eligible
+                    problems.append(f"{label}: testable_two")
+                if mark(row["testable_three"]) is not bool(claims and 3 in saved["eligible"]):
+                    problems.append(f"{label}: testable_three")
+                for classes_count, column in [(2, "training_rand_index_two"), (3, "training_rand_index_three")]:
+                    agreement = training_agreement_recount(
+                        model, pooled_model, analysis, fit, training_features.loc[training_keys], classes_count
+                    )
+                    if not same_number(row[column], agreement, CLASS_TOLERANCE):
+                        problems.append(f"{label}: {column}")
+                if row["verdict"] != fold_verdict_recount(row):
+                    problems.append(f"{label}: verdict")
+    if len(table) != len(order):
+        problems.append(f"{len(table)} rows, expected {len(order)}")
+    elif list(zip(table.held_out_session, table.analysis, table.fit)) != order:
+        problems.append("the rows are not in the order of the held-out sessions, the analyses and the areas")
+    problems = problems + summary_problems(table, pool_name, pooled_statements, prospective_statements, unconverged_recount(refitted))
+    return problems_result(name, problems, f"{len(order)} rows of {len(sessions)} folds recounted; {tested} of them tested")
+
+
+def unconverged_recount(names):
+    """The (analysis name, analysis, fit) triples whose fits table, of the analysis written under
+    each of these names, holds a fitted mixture of that analysis and fit, in any version, that is
+    not marked as converged (rule 4)."""
+    found = set()
+    for name in names:
+        fits = pd.read_csv(OUTPUT_DIR / f"class_fits_{name}.csv")
+        for row in fits.itertuples():
+            if row.status == "fitted" and mark(row.converged) is not True:
+                found.add((name, row.analysis, row.fit))
+    return found
+
+
+def rests_on_unconverged_recount(row, pool_name, unconverged):
+    """Whether a row of the fold table rests on a fit marked as not converged: its training
+    analysis's fit of the analysis and area, or the pooled analysis's."""
+    if (row.training_analysis, row.analysis, row.fit) in unconverged:
+        return True
+    return (pool_name, row.analysis, row.fit) in unconverged
+
+
+def two_class_verdict_recount(rows, pooled_reading_1, pool_name, unconverged):
+    """The verdict on the pooled two classes of one analysis and area (rule 14), from its rows of
+    every fold: nothing to replicate unless the pooled reading 1 is "two classes"; waiting while
+    a row ended in an error; not replicated once a testable fold that rests on no fit marked as
+    not converged has failed; waiting while a row rests on such a fit; replicated when a fold is
+    testable (and so every testable fold replicates); and otherwise not tested by leaving
+    sessions out."""
+    if pooled_reading_1 != "two classes":
+        return "nothing to replicate"
+    for row in rows.itertuples():
+        if row.verdict.startswith("error"):
+            return "waiting: a fold ended in an error"
+    for row in rows.itertuples():
+        failed = mark(row.testable_two) is True and row.verdict != "replicated"
+        if failed and not rests_on_unconverged_recount(row, pool_name, unconverged):
+            return "not replicated"
+    for row in rows.itertuples():
+        if rests_on_unconverged_recount(row, pool_name, unconverged):
+            return "waiting: a fit did not converge (rule 4)"
+    for row in rows.itertuples():
+        if mark(row.testable_two) is True:
+            return "replicated"
+    return "not tested by leaving sessions out"
+
+
+def third_class_verdict_recount(rows, pooled_reading_2, prospective_reading_2, pool_name, unconverged):
+    """The verdict on more than two classes of one analysis and area (rule 14), from its rows of
+    every fold and the prospective fold's frozen reading 2 (empty without a prospective fold):
+    waiting while either reading 2 has the intermediate-class check pending; no third class to
+    replicate unless one of them reads "more than two classes (candidate)"; waiting while a row
+    ended in an error, or while the pooled analysis's fit of the analysis and area is marked as
+    not converged; "not yet held out" unless the prospective fold is testable for three and its
+    frozen reading 2 is the candidate; then "replicated in this animal" or "not replicated". The
+    fits of the prospective fold's training analysis are not read: it is frozen (rule 4)."""
+    if PENDING in [pooled_reading_2, prospective_reading_2]:
+        return "waiting: the intermediate-class check is pending"
+    if CANDIDATE not in [pooled_reading_2, prospective_reading_2]:
+        return "no third class to replicate"
+    for row in rows.itertuples():
+        if row.verdict.startswith("error"):
+            return "waiting: a fold ended in an error"
+    for row in rows.itertuples():
+        if (pool_name, row.analysis, row.fit) in unconverged:
+            return "waiting: a fit did not converge (rule 4)"
+    prospective_row = None
+    for row in rows.itertuples():
+        if mark(row.prospective) is True:
+            prospective_row = row
+    if prospective_row is None or prospective_reading_2 != CANDIDATE or mark(prospective_row.testable_three) is not True:
+        return "not yet held out"
+    gain_p = prospective_row.gain_three_over_two_p
+    agree = prospective_row.training_rand_index_three
+    if pooled_reading_2 == CANDIDATE and gain_p <= THIRD_CLASS_LEVEL and agree >= REPLICATED_RAND:
+        return "replicated in this animal"
+    return "not replicated"
+
+
+def summary_problems(table, pool_name, pooled_statements, prospective_statements, unconverged):
+    """What is wrong in the summary of the folds (rule 14): one row per analysis and area of the
+    fold table, in its order, with the pooled analysis's main readings, the prospective fold's
+    session and frozen main readings (`prospective_statements` is None without a prospective
+    fold), the counts of folds, of testable folds and of replicated ones, "m of k testable folds
+    (of n)", each fold's verdict, each tested fold's rates of calling two classes 3, 4 and 5 SD
+    apart (an empty rate left out), and the two verdicts."""
+    summary = pd.read_csv(OUTPUT_DIR / f"class_replication_summary_{pool_name}.csv")
+    empty_text(summary, [
+        "pooled_reading_1", "pooled_reading_2", "prospective_session", "prospective_reading_1", "prospective_reading_2",
+        "fold_detection",
+    ])
+    pairs = []
+    for row in table.itertuples():
+        if (row.analysis, row.fit) not in pairs:
+            pairs.append((row.analysis, row.fit))
+    if list(zip(summary.analysis, summary.fit)) != pairs:
+        return ["the summary does not hold one row per analysis and area of the fold table, in its order"]
+    problems = []
+    for entry in summary.itertuples():
+        label = f"summary {entry.analysis} {entry.fit}"
+        rows = table[(table.analysis == entry.analysis) & (table.fit == entry.fit)]
+        reading_1, reading_2 = main_readings(pooled_statements, entry.analysis, entry.fit)
+        session = ""
+        frozen_1 = ""
+        frozen_2 = ""
+        if prospective_statements is not None:
+            for row in rows.itertuples():
+                if mark(row.prospective) is True:
+                    session = row.held_out_session
+            frozen_1, frozen_2 = main_readings(prospective_statements, entry.analysis, entry.fit)
+        testable = 0
+        replicated = 0
+        verdicts = []
+        detection = []
+        for row in rows.itertuples():
+            if mark(row.testable_two) is True:
+                testable += 1
+                if row.verdict == "replicated":
+                    replicated += 1
+            verdicts.append(f"{row.held_out_session}: {row.verdict}")
+            rates = []
+            for sd in [3, 4, 5]:
+                rate = getattr(row, f"detect_two_at_{sd}_sd")
+                if not pd.isna(rate):
+                    rates.append(f"{sd} SD {rate:.2f}")
+            if len(rates) > 0:
+                detection.append(f"{row.held_out_session}: {', '.join(rates)}")
+        expected = {
+            "pooled_reading_1": reading_1, "pooled_reading_2": reading_2, "prospective_session": session,
+            "prospective_reading_1": frozen_1, "prospective_reading_2": frozen_2, "folds": len(rows),
+            "testable_folds": testable, "replicated_folds": replicated,
+            "two_classes": two_class_verdict_recount(rows, reading_1, pool_name, unconverged),
+            "two_classes_folds": f"{replicated} of {testable} testable folds (of {len(rows)})",
+            "more_than_two": third_class_verdict_recount(rows, reading_2, frozen_2, pool_name, unconverged),
+            "fold_verdicts": "; ".join(verdicts), "fold_detection": "; ".join(detection),
+        }
+        for column in differing_cells(entry._asdict(), expected, 0):
+            problems.append(f"{label}: {column}")
+    return problems
 
 
 def count_readings(rows, level, valley_limit):
@@ -3184,9 +3525,11 @@ def check_calibration():
 
 
 def main(sessions):
-    """Run the checks on each listed session's outputs, on the class tables fitted to those
-    sessions together and, for a pool, on those of each refitted fold and on the frozen analysis
-    of the prospective fold; exit with status 1 if any fails."""
+    """Run the checks on each listed session's outputs and on the class tables fitted to those
+    sessions together; for a pool, also on the chain table of each later session against the
+    first, on the class tables of each refitted fold, on the frozen analysis of the prospective
+    fold, and on the rows of the folds and their summary; then on the calibration. Exit with
+    status 1 if any fails."""
     threadpool_limits(1)  # one thread, so that a fit gives the same numbers in every process
     results = []
     analyzers_by_session = {}
@@ -3221,9 +3564,9 @@ def main(sessions):
         results.append(check_class_statements(training, fold))
         results.append(check_class_versions(training, fold))
         results.append(check_class_intermediate(training, fold, analyzers_by_session))
+    print("The prospective fold, the folds of the pool and the calibration:")
     results.append(check_prospective_fold(sessions))
-    for session in sessions:
-        results.append(check_replication(session))
+    results.append(check_leave_out(sessions))
     results.append(check_calibration())
     failed = results.count(False)
     print(f"{len(results) - failed} of {len(results)} checks passed or were skipped")

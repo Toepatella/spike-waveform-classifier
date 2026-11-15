@@ -98,9 +98,9 @@ def pool_from_command_line():
 def dataset_name(sessions):
     """The name used in output file names: the session itself for one session, or
     pooled_<first>_to_<last> for several. Two lists with the same first and last session get the
-    same name: the class scripts and freeze.py refuse a name already frozen in models/, and
-    replication.load_frozen and freeze.py refuse a model saved with other sessions. Raises
-    ValueError for an empty list."""
+    same name: the class scripts, replication.py and freeze.py refuse a name already frozen in
+    models/, and replication.py (the frozen analysis it reads and the pooled one) and freeze.py
+    refuse a model saved with other sessions. Raises ValueError for an empty list."""
     if len(sessions) == 0:
         raise ValueError("no session to name")
     if len(sessions) == 1:
