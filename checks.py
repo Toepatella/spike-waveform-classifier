@@ -3,9 +3,9 @@ recounts of the tables the pipeline and the class scripts write. Each check prin
 SKIP with what it found. Tests of the measurement code itself are in tests/.
 
 `checks.py <session>` checks one session and its own class tables, if any; `checks.py <first>
-<last>` checks every session of the pool, its chain tables and the class tables of the pooled
-analysis. A session that was tested against the round frozen before it has that test checked
-with it."""
+<last>` checks every session of the pool, its chain tables, the class tables of the pooled
+analysis and of each refitted fold, and the frozen analysis of the prospective fold. A session
+that was tested against the round frozen before it has that test checked with it."""
 
 import hashlib
 import json
@@ -22,7 +22,7 @@ from threadpoolctl import threadpool_limits
 from features import FEATURES, waveform_features
 from good_cells import contamination_from_pairs
 from load_data import OUTPUT_DIR, PROJECT_DIR, chain_steps, load_analyzer, load_broadband_provenance
-from sessions import SESSIONS, dataset_name, sessions_from_command_line
+from sessions import SESSIONS, dataset_name, fold_name, sessions_from_command_line
 
 # Copies of the unit table and metric histograms made with commit 0cb6002, before the session
 # input, the new columns and Task 2 were added
@@ -717,6 +717,16 @@ def counted(values):
     return sorted(f"{value} {count}" for value, count in counts.items())
 
 
+def counted_by_session(values, sessions):
+    """How many of the values are each of the sessions, in the sessions' order and with zeros, as
+    one text such as "first 30; second 0"."""
+    listed = list(values)
+    parts = []
+    for session in sessions:
+        parts.append(f"{session} {listed.count(session)}")
+    return "; ".join(parts)
+
+
 def adopted_rows():
     """The calibration summary's rows under the settings it adopted; no rows if the calibration
     has not been summarised."""
@@ -1003,7 +1013,7 @@ def check_class_units(sessions, run_name):
                     problems.append(f"{label} class {k}: {column} in the summary")
             if sorted(row["by_area"].split("; ")) != counted(units.area[member_keys]):
                 problems.append(f"{label} class {k}: areas in the summary")
-            if sorted(row["by_session"].split("; ")) != counted(units.session[member_keys]):
+            if row["by_session"] != counted_by_session(units.session[member_keys], sessions):
                 problems.append(f"{label} class {k}: sessions in the summary")
             written = written_boundaries(row.get("width_boundaries_ms", np.nan))
             same_boundaries = len(written) == len(boundaries)
@@ -2133,7 +2143,7 @@ def check_class_outside(sessions, run_name, analyzers_by_session):
                             problems.append(f"{label}: median_footprint_um in the by-class table")
                     for column in differing_cells(row, expected, 1e-6):
                         problems.append(f"{label}: {column} in the by-class table")
-                    if sorted(row["by_session"].split("; ")) != counted(units.session[member_keys]):
+                    if row["by_session"] != counted_by_session(units.session[member_keys], sessions):
                         problems.append(f"{label}: sessions in the by-class table")
     if len(differences) != rows_expected:
         problems.append(f"{len(differences)} rows in the outside table, expected {rows_expected}")
@@ -2828,6 +2838,74 @@ def check_chain_tables(sessions):
     return problems_result(name, problems, f"{len(sessions) - 1} later sessions compared with {first}")
 
 
+def frozen_analysis_named(sessions):
+    """Whether an analysis under these sessions' name (dataset_name) is frozen or named as frozen:
+    models/ holds its model or its statements, or analysis_plan.md names one of them. The sessions
+    saved in the model are not read here: a model of other sessions under that name counts, and
+    check_prospective_fold fails it."""
+    name = dataset_name(sessions)
+    plan_text = ""
+    if (PROJECT_DIR / "analysis_plan.md").exists():
+        plan_text = (PROJECT_DIR / "analysis_plan.md").read_text(encoding="utf-8")
+    for file_name in [f"class_model_{name}.json", f"class_statements_{name}.csv"]:
+        if (PROJECT_DIR / "models" / file_name).exists() or f"models/{file_name}" in plan_text:
+            return True
+    return False
+
+
+def refitted_folds(sessions):
+    """The refitted folds of a pool (rule 14), as (training sessions, the fold's name), in the
+    pool's order of the sessions held out: one for every session, except the newest where an
+    analysis under the other sessions' name is frozen or named (frozen_analysis_named). No fold
+    (an empty list) for one session."""
+    folds = []
+    if len(sessions) < 2:
+        return folds
+    for held_out in sessions:
+        training = []
+        for session in sessions:
+            if session != held_out:
+                training.append(session)
+        if held_out == sessions[-1] and frozen_analysis_named(training):
+            continue
+        folds.append((training, fold_name(sessions, held_out)))
+    return folds
+
+
+def check_prospective_fold(sessions):
+    """The frozen analysis on which the newest session of a pool is held out (rule 14), where one
+    is frozen or named (frozen_analysis_named): its model and its statements are in models/, the
+    SHA-256 of each file's text is in analysis_plan.md, and the model was fitted to exactly the
+    pool's other sessions. Skipped for one session, and where nothing under the other sessions'
+    name is frozen or named (frozen_analysis_named)."""
+    name = "prospective fold"
+    if len(sessions) < 2:
+        print(f"SKIP  {name}: one session")
+        return True
+    earlier = sessions[:-1]
+    frozen_name = dataset_name(earlier)
+    if not frozen_analysis_named(earlier):
+        print(f"SKIP  {name}: no analysis of {', '.join(earlier)} is frozen")
+        return True
+    plan_text = ""
+    if (PROJECT_DIR / "analysis_plan.md").exists():
+        plan_text = (PROJECT_DIR / "analysis_plan.md").read_text(encoding="utf-8")
+    problems = []
+    for file_name in [f"class_model_{frozen_name}.json", f"class_statements_{frozen_name}.csv"]:
+        path = PROJECT_DIR / "models" / file_name
+        if not path.exists():
+            problems.append(f"models/{file_name} is missing")
+        elif text_sha256(path) not in plan_text:
+            problems.append(f"the SHA-256 of models/{file_name} is not in analysis_plan.md")
+    model_path = PROJECT_DIR / "models" / f"class_model_{frozen_name}.json"
+    if model_path.exists():
+        with open(model_path, encoding="utf-8") as f:
+            model = json.load(f)
+        if model.get("sessions") != list(earlier):
+            problems.append(f"models/{model_path.name} was fitted to other sessions")
+    return problems_result(name, problems, f"{sessions[-1]} is held out on the analysis frozen for {frozen_name}")
+
+
 def check_replication(session):
     """The test of one new session against the round frozen before it, recounted from the frozen
     model and statements and the unit tables (its chain table is checked by check_chain_tables
@@ -3106,8 +3184,9 @@ def check_calibration():
 
 
 def main(sessions):
-    """Run the checks on each listed session's outputs and on the class tables fitted to those
-    sessions together; exit with status 1 if any fails."""
+    """Run the checks on each listed session's outputs, on the class tables fitted to those
+    sessions together and, for a pool, on those of each refitted fold and on the frozen analysis
+    of the prospective fold; exit with status 1 if any fails."""
     threadpool_limits(1)  # one thread, so that a fit gives the same numbers in every process
     results = []
     analyzers_by_session = {}
@@ -3123,6 +3202,7 @@ def main(sessions):
         results.append(check_reliability(session, analyzers))
     run_name = dataset_name(sessions)
     results.append(check_chain_tables(sessions))
+    print(f"Class tables of {run_name}:")
     results.append(check_class_fits(sessions, run_name))
     results.append(check_class_units(sessions, run_name))
     results.append(check_class_model(sessions, run_name))
@@ -3130,6 +3210,18 @@ def main(sessions):
     results.append(check_class_versions(sessions, run_name))
     results.append(check_class_outside(sessions, run_name, analyzers_by_session))
     results.append(check_class_intermediate(sessions, run_name, analyzers_by_session))
+    if len(sessions) == 1:
+        print("SKIP  refitted folds: one session")
+        results.append(True)
+    for training, fold in refitted_folds(sessions):
+        print(f"Class tables of {fold}, fitted to {', '.join(training)}:")
+        results.append(check_class_fits(training, fold))
+        results.append(check_class_units(training, fold))
+        results.append(check_class_model(training, fold))
+        results.append(check_class_statements(training, fold))
+        results.append(check_class_versions(training, fold))
+        results.append(check_class_intermediate(training, fold, analyzers_by_session))
+    results.append(check_prospective_fold(sessions))
     for session in sessions:
         results.append(check_replication(session))
     results.append(check_calibration())

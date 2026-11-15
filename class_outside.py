@@ -301,10 +301,11 @@ def broadest_rows(base, classes_by_fit, seed):
     return rows
 
 
-def profile_rows(base, fit, units, labels, uncertain):
+def profile_rows(base, fit, units, labels, uncertain, sessions):
     """One row per class: its units, the medians of rate, LvR and the quality measures, the units
-    with the Bombcell flag, the footprint (in the fits where it is read), its sessions, and the
-    correlation of rate and of LvR with trough-to-peak among its units."""
+    with the Bombcell flag, the footprint (in the fits where it is read), its members by session
+    (classes.session_counts over the sessions fitted), and the correlation of rate and of LvR with
+    trough-to-peak among its units."""
     width_ms = units.trough_to_peak_ms.to_numpy(dtype=float)
     trends = {}
     for variable in FIRING:
@@ -327,7 +328,7 @@ def profile_rows(base, fit, units, labels, uncertain):
             row["footprint_units"] = len(reach)  # units whose footprint falls to 1/e within their stored channels
             row["median_footprint_um"] = float(reach.median())
             row["axon_like_units"] = int((reach < AXON_LIKE_BELOW_UM).sum())
-        row["by_session"] = "; ".join(f"{name} {count}" for name, count in members.session.value_counts().items())
+        row["by_session"] = classes.session_counts(members, sessions)
         for variable in FIRING:
             row[f"{variable}_trend_rho"], row[f"{variable}_trend_p"] = trends[variable][k]
         rows.append(row)
@@ -366,7 +367,7 @@ def outside_tables(table, masks, model, areas, fits_listed):
                 units = fitted["units"]
                 seeds[fit] = fitted["seed"] + 6000  # apart from the seeds of the fits and the statements
                 base = {"analysis": analysis, "fit": fit, "version": version}
-                all_profile_rows = all_profile_rows + profile_rows(base, fit, units, labels, uncertain)
+                all_profile_rows = all_profile_rows + profile_rows(base, fit, units, labels, uncertain, model["sessions"])
                 classes_by_fit[fit] = (units, labels)
                 if version == classes.MAIN:
                     main_classes[(analysis, fit)] = (units, labels)

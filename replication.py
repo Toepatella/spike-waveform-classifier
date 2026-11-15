@@ -1,13 +1,15 @@
-"""A new session against the classes frozen before it (analysis_plan.md, Objective 1, rule 14).
-The frozen model labels the new units; the new session is fitted on its own; the frozen mixtures
-are scored on the new units; and a classifier tries to tell the new session from the earlier ones.
+"""Each session of the pool held out in turn (analysis_plan.md, Objective 1, rule 14). The newest
+session is held out on the analysis frozen for exactly the pool's other sessions (the prospective
+fold), read from models/; every other session, and the newest where no such analysis is frozen,
+on a refitted fold: the pooled analysis of the other sessions, made by classes.py,
+intermediate_check.py and class_statements.py under the fold's name. The functions transfer,
+gain_entries, refit and session_classifier test held-out units on a training model: it labels
+them, they are fitted on their own, its mixtures are scored on them, and a classifier tries to
+tell them from the training units.
 
-`replication.py <new session>`: the earlier sessions are those listed before it in sessions.py."""
+`replication.py <first session> <last session>`: the pool."""
 
 import json
-import os
-import sys
-from concurrent.futures import ProcessPoolExecutor
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -18,17 +20,16 @@ from sklearn.metrics import adjusted_rand_score
 from sklearn.model_selection import RepeatedStratifiedKFold, permutation_test_score
 from threadpoolctl import threadpool_limits
 
+import class_statements
 import classes
-from class_calibration import adopted_settings, file_hash
+import intermediate_check
+from class_calibration import file_hash
 from class_rules import decide, statement
-from class_statements import (
-    DETECTION_COLUMNS, PROCESSES, SUBSETS, TEST_REPEATS, detection_rates, load_reliability, no_claim_reason,
-    write_table,
-)
+from class_statements import DETECTION_COLUMNS, SUBSETS, TEST_REPEATS, no_claim_reason
 from load_data import OUTPUT_DIR, PROJECT_DIR
-from mixture import class_log_densities, eligible_class_counts, hard_labels
+from mixture import class_log_densities, hard_labels
 from report import versions
-from sessions import SESSIONS, dataset_name, is_different_chain
+from sessions import dataset_name, fold_name, pool_from_command_line
 
 MIN_TRANSFER_UNITS = 10  # an area of the new session is tested with at least this many main units
 REPLICATED_RAND = 0.8  # replicated: the refit's classes agree with the frozen ones at least this well
@@ -57,24 +58,30 @@ REPLICATION_COLUMNS = (
 )
 
 
-def earlier_sessions(new_session):
-    """The sessions listed before the new one in sessions.py, without those marked as a different
-    chain. Stops the run if there is none."""
-    known = list(SESSIONS)
-    if new_session not in known or known.index(new_session) == 0:
-        raise SystemExit(f"Name a session listed after the first one. Known sessions: {', '.join(known)}")
-    return [session for session in known[: known.index(new_session)] if not is_different_chain(session)]
+def training_sessions(pool, held_out):
+    """The sessions of the pool other than the one held out, in the pool's order."""
+    training = []
+    for session in pool:
+        if session != held_out:
+            training.append(session)
+    return training
+
+
+def newest_session(pool):
+    """The newest session of the pool: its last, as sessions.py lists sessions in the order they
+    entered the analysis."""
+    return pool[-1]
 
 
 def load_frozen(earlier):
-    """The model and the statements frozen for the round of the earlier sessions. Stops the run
-    unless both files are in models/ with their SHA-256 written in analysis_plan.md, and unless
-    the model was fitted to exactly those sessions."""
+    """The model and the statements frozen for the analysis of exactly these sessions. Stops the
+    run unless both files are in models/ with their SHA-256 written in analysis_plan.md, and
+    unless the model was fitted to exactly those sessions."""
     name = dataset_name(earlier)
     plan_text = (PROJECT_DIR / "analysis_plan.md").read_text(encoding="utf-8")
     for file_name in [f"class_model_{name}.json", f"class_statements_{name}.csv"]:
         if not (PROJECT_DIR / "models" / file_name).exists():
-            raise SystemExit(f"models/{file_name} is missing: the round before this session is not frozen")
+            raise SystemExit(f"models/{file_name} is missing: the analysis of these sessions is not frozen")
         if file_hash(f"models/{file_name}") not in plan_text:
             raise SystemExit(f"The SHA-256 of models/{file_name} is not in analysis_plan.md")
     with open(PROJECT_DIR / "models" / f"class_model_{name}.json", encoding="utf-8") as f:
@@ -83,6 +90,34 @@ def load_frozen(earlier):
         raise SystemExit(f"models/class_model_{name}.json was fitted to other sessions: {', '.join(model['sessions'])}")
     statements = pd.read_csv(PROJECT_DIR / "models" / f"class_statements_{name}.csv")
     return model, statements
+
+
+def prospective_model(pool):
+    """The frozen analysis on which the newest session of the pool is held out (rule 14): the model
+    and the statements frozen for exactly the pool's other sessions, as load_frozen reads them.
+    None ("no prospective fold") where models/ holds neither file of that analysis and
+    analysis_plan.md names neither. Where one of them is there or named, load_frozen stops the run
+    if a file is missing, has no SHA-256 in analysis_plan.md, or is of other sessions. Raises
+    ValueError for a pool of one session, which has no other sessions to name (dataset_name)."""
+    earlier = training_sessions(pool, newest_session(pool))
+    name = dataset_name(earlier)
+    plan_text = (PROJECT_DIR / "analysis_plan.md").read_text(encoding="utf-8")
+    found = False
+    for file_name in [f"class_model_{name}.json", f"class_statements_{name}.csv"]:
+        if (PROJECT_DIR / "models" / file_name).exists() or f"models/{file_name}" in plan_text:
+            found = True
+    if not found:
+        return None
+    return load_frozen(earlier)
+
+
+def run_fold(training, name):
+    """A refitted fold (rule 14): the fits, the intermediate-class check and the statements of the
+    training sessions, made by classes.py, intermediate_check.py and class_statements.py and
+    written under the fold's name."""
+    classes.main(training, name)
+    intermediate_check.main(training, name)
+    class_statements.main(training, name)
 
 
 def class_counts(labels, classes_count):
@@ -329,100 +364,31 @@ def plot_panels(new_session, panels, scaling):
     plt.close(fig)
 
 
-def main(new_session):
-    """Test one new session against the round frozen before it. Writes the replication table and
-    figure. The run stops before reading any frozen file if the new session is not in the pool,
-    or if it or an earlier session, other than the first of the pool, has no chain table against
-    that first session or one with a blocking row (rule 14). The refits and the classifiers run
-    PROCESSES at a time, each in a process of its own on one thread. A fit whose refit or
-    classifier fails is written as "error" with the reason. The run ends with an error, after the
-    table is written, if one failed or the table had to be written under another name."""
+def main(pool):
+    """Hold out each session of the pool in turn (rule 14), in the pool's order. The newest session
+    is held out on the analysis frozen for exactly the other sessions, where there is one
+    (prospective_model); every other session, and the newest where there is none, on a refitted
+    fold made by run_fold under fold_name. The run stops before any fold if the pool has fewer
+    than two sessions, if a session is not in the pool, if one other than the first has no chain
+    table against the first or one with a blocking row, or if a file of the analysis frozen for
+    the other sessions is in models/ or named in analysis_plan.md while one of its files is
+    missing or has no SHA-256 there, or its model is of other sessions (prospective_model)."""
     threadpool_limits(1)  # one thread, so that a fit gives the same numbers in every process
-    earlier = earlier_sessions(new_session)
-    classes.require_same_chain(earlier + [new_session])
-    model, frozen_statements = load_frozen(earlier)
-    settings, adopted = adopted_settings()
-    reliability = load_reliability([new_session])
-    scaling = model["scaling"]
-    new_table = classes.load_table([new_session])
-    earlier_table = classes.load_table(earlier)
-    fits_listed = classes.fit_names(earlier)
-    versions_listed = list(versions(new_table))
-    rows = []
-    panels = []
-    errors = 0
-    tasks = {}  # (analysis, fit, "classifier" or "refit") -> the task that computes it
-    os.environ["OMP_NUM_THREADS"] = "1"  # read by the processes started below
-    workers = ProcessPoolExecutor(max_workers=PROCESSES)
-    try:
-        for analysis in classes.STATEMENT_ANALYSES:
-            for fit in classes.analysed_areas(earlier):
-                if fit not in model["fits"][analysis]:
-                    continue  # the analysis had not been fitted in this area when the round was frozen
-                saved = model["fits"][analysis][fit]
-                frozen = frozen_statements[
-                    (frozen_statements.analysis == analysis) & (frozen_statements.fit == fit)
-                    & (frozen_statements.version == classes.MAIN)
-                ].iloc[0]
-                new_units, new_points, lacking = fit_points(new_table, analysis, fit, scaling)
-                row = {
-                    "analysis": analysis, "fit": fit, "frozen_round": dataset_name(earlier), "new_session": new_session,
-                    "frozen_classes": saved["chosen"], "frozen_reading_1": frozen.reading_1,
-                    "frozen_reading_2": frozen.reading_2, "new_units": len(new_points), "new_no_features": lacking,
-                }
-                rows.append(row)
-                reason = not_tested_reason(analysis, fit, new_session, len(new_points), lacking, reliability, adopted)
-                if reason != "":
-                    row["verdict"] = reason
-                    print(f"{analysis}, {fit}: {reason}", flush=True)
-                    continue
-                earlier_units, earlier_points, earlier_lacking = fit_points(earlier_table, analysis, fit, scaling)
-                seed = REPLICATION_SEED + classes.fit_seed(analysis, fit, classes.MAIN, fits_listed, versions_listed)
-                entries, assigned, numbers = transfer(saved, earlier_points, new_points, seed)
-                row.update(entries)
-                row.update(gain_entries(saved, new_points, seed + 100))
-                panels.append((analysis, fit, numbers, new_units, assigned))
-                tasks[(analysis, fit, "classifier")] = workers.submit(session_classifier, earlier_points, new_points, seed + 200)
-                counts = eligible_class_counts(len(new_points), len(classes.ANALYSES[analysis]))
-                if 2 in counts:
-                    # the new session is read under the setting of the frozen round
-                    tasks[(analysis, fit, "refit")] = workers.submit(
-                        refit, new_points, counts, seed + 1000, float(frozen.level), float(frozen.valley_limit),
-                        classes.from_plain(saved["numbers"]["2"]),
-                    )
-        for row in rows:
-            key = (row["analysis"], row["fit"])
-            if key + ("classifier",) not in tasks:
+    if len(pool) < 2:
+        raise SystemExit("A session is held out only from a pool of two or more sessions")
+    classes.require_same_chain(pool)
+    prospective = prospective_model(pool)
+    for held_out in pool:
+        training = training_sessions(pool, held_out)
+        if held_out == newest_session(pool):
+            if prospective is not None:
+                print(f"{held_out}: the prospective fold, on the analysis frozen for {dataset_name(training)}", flush=True)
                 continue
-            failure = tasks[key + ("classifier",)].exception()  # waits for it
-            if failure is None and key + ("refit",) in tasks:
-                failure = tasks[key + ("refit",)].exception()
-            if failure is not None:
-                errors += 1
-                row["verdict"] = f"error: {failure!r}"
-                print(f"{key[0]}, {key[1]}: {row['verdict']}", flush=True)
-                continue
-            row.update(tasks[key + ("classifier",)].result())
-            row["sessions_differ"] = bool(row["classifier_p"] <= DIFFER_LEVEL)
-            if key + ("refit",) in tasks:
-                row.update(tasks[key + ("refit",)].result())
-                row["verdict"] = verdict(row["frozen_reading_1"], row["new_reading_1"], row["rand_index"])
-            else:
-                row["verdict"] = "refit not run: two classes are not eligible in the new session alone"
-            row.update(detection_rates(adopted, len(classes.ANALYSES[row["analysis"]]), row["new_units"]))
-            print(f"{key[0]}, {key[1]}: {row['verdict']}", flush=True)
-    finally:
-        workers.shutdown(cancel_futures=True)  # after an interrupt: drops the tasks that no process has taken yet
-    path = OUTPUT_DIR / f"class_replication_{new_session}.csv"
-    written = write_table(rows, REPLICATION_COLUMNS, path)
-    plot_panels(new_session, panels, scaling)
-    if errors > 0:
-        raise SystemExit(f"{errors} fits could not be tested: see verdict in the replication table")
-    if written != path:
-        raise SystemExit(f"Written under another name, because the file could not be replaced: {written.name}")
+            print(f"{held_out}: no prospective fold", flush=True)
+        name = fold_name(pool, held_out)
+        print(f"{held_out}: refitted fold {name}", flush=True)
+        run_fold(training, name)
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        raise SystemExit("Name the new session")
-    main(sys.argv[1])
+    main(pool_from_command_line())

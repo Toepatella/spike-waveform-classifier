@@ -471,6 +471,177 @@ def test_the_model_check_compares_the_frozen_copies(tmp_path, monkeypatch):
     assert not checks.check_class_model(sessions, "made_up_pool")
 
 
+def test_the_refitted_folds_agree_with_the_folds_replication_makes(tmp_path, monkeypatch):
+    """checks.refitted_folds lists the refitted folds that replication.main makes, for pools of two
+    and three made-up sessions listed in alphabetical order and out of it, with and without
+    analyses frozen for the first session alone and for the second alone (the training session of
+    a session that is not always the newest), and none for one session. The folds of the pool of
+    two listed out of alphabetical order are also written out."""
+    for module in [checks, replication, class_calibration]:
+        monkeypatch.setattr(module, "PROJECT_DIR", tmp_path)
+    monkeypatch.setattr(classes, "require_same_chain", lambda sessions_listed: None)
+    (tmp_path / "models").mkdir()
+    (tmp_path / "analysis_plan.md").write_text("", encoding="utf-8")
+    assert checks.refitted_folds(["first"]) == []
+    for frozen in [False, True]:
+        if frozen:
+            plan = ""
+            for session in ["first", "second"]:
+                (tmp_path / "models" / f"class_model_{session}.json").write_text(json.dumps({"sessions": [session]}), encoding="utf-8")
+                (tmp_path / "models" / f"class_statements_{session}.csv").write_text("analysis,fit\n", encoding="utf-8")
+                plan = plan + class_calibration.file_hash(f"models/class_model_{session}.json") + "\n"
+                plan = plan + class_calibration.file_hash(f"models/class_statements_{session}.csv") + "\n"
+            (tmp_path / "analysis_plan.md").write_text(plan, encoding="utf-8")
+        for pool in [["first", "second"], ["second", "first"], ["first", "second", "third"], ["second", "first", "third"]]:
+            made = []
+            monkeypatch.setattr(replication, "run_fold", lambda training, name: made.append((training, name)))
+            replication.main(pool)
+            assert made == checks.refitted_folds(pool), (frozen, pool)
+    assert checks.refitted_folds(["first", "second"]) == [(["second"], "pooled_first_to_second_without_first")]
+    assert checks.refitted_folds(["second", "first"]) == [(["first"], "pooled_second_to_first_without_second")]
+
+
+def test_the_prospective_fold_check(tmp_path, monkeypatch):
+    """check_prospective_fold skips one session and a pool whose other sessions have no frozen
+    analysis; it passes the frozen files with the SHA-256 of their text in analysis_plan.md and a
+    model of exactly the pool's other sessions; it fails either file missing or with its SHA-256
+    not in analysis_plan.md, the statements alone in models/, either file named alone in
+    analysis_plan.md with neither in models/, and a model of other sessions. The newest session
+    is the pool's last, whatever its name: a pool listed out of alphabetical order is skipped or
+    failed by what is frozen for its own other sessions."""
+    monkeypatch.setattr(checks, "PROJECT_DIR", tmp_path)
+    (tmp_path / "models").mkdir()
+    model_path = tmp_path / "models" / "class_model_pooled_first_to_second.json"
+    statements_path = tmp_path / "models" / "class_statements_pooled_first_to_second.csv"
+    plan_path = tmp_path / "analysis_plan.md"
+    plan_path.write_text("", encoding="utf-8")
+    assert checks.check_prospective_fold(["first"])
+    assert checks.check_prospective_fold(["first", "second", "third"])  # nothing frozen
+    model_path.write_text(json.dumps({"sessions": ["first", "second"]}), encoding="utf-8")
+    statements_path.write_text("analysis,fit\n", encoding="utf-8")
+    plan_path.write_text(checks.text_sha256(model_path) + "\n" + checks.text_sha256(statements_path) + "\n", encoding="utf-8")
+    assert checks.check_prospective_fold(["first", "second", "third"])
+    model_path.unlink()
+    assert not checks.check_prospective_fold(["first", "second", "third"])  # the model missing
+    model_path.write_text(json.dumps({"sessions": ["first", "second"], "fits": {}}), encoding="utf-8")
+    assert not checks.check_prospective_fold(["first", "second", "third"])  # the model's text changed
+    model_path.write_text(json.dumps({"sessions": ["first", "second"]}), encoding="utf-8")
+    statements_path.unlink()
+    assert not checks.check_prospective_fold(["first", "second", "third"])
+    statements_path.write_text("analysis,fit\nmoved,PFC\n", encoding="utf-8")
+    assert not checks.check_prospective_fold(["first", "second", "third"])
+    statements_path.write_text("analysis,fit\n", encoding="utf-8")
+    model_path.write_text(json.dumps({"sessions": ["second", "first"]}), encoding="utf-8")
+    plan_path.write_text(checks.text_sha256(model_path) + "\n" + checks.text_sha256(statements_path) + "\n", encoding="utf-8")
+    assert not checks.check_prospective_fold(["first", "second", "third"])
+    model_path.unlink()
+    statements_path.unlink()
+    plan_path.write_text("`models/class_model_pooled_first_to_second.json`\n", encoding="utf-8")
+    assert not checks.check_prospective_fold(["first", "second", "third"])  # its model alone, named in analysis_plan.md only
+    plan_path.write_text("`models/class_statements_pooled_first_to_second.csv`\n", encoding="utf-8")
+    assert not checks.check_prospective_fold(["first", "second", "third"])  # its statements alone, named in analysis_plan.md only
+    assert checks.check_prospective_fold(["second", "first", "third"])  # nothing of the second and the first is frozen
+    statements_path.write_text("analysis,fit\n", encoding="utf-8")
+    plan_path.write_text("", encoding="utf-8")
+    assert not checks.check_prospective_fold(["first", "second", "third"])  # its statements alone, in models/ only
+    statements_path.unlink()
+    plan_path.write_text("`models/class_model_second.json`\n", encoding="utf-8")
+    assert not checks.check_prospective_fold(["second", "first"])  # the newest is the last, whatever its name
+
+
+def test_members_by_session_agree():
+    """The checks' count of a class's members by session is the same text as the scripts', with the
+    sessions in the order listed and zeros included."""
+    members = pd.DataFrame({"session": ["third", "first", "third"]})
+    for listed in [["first", "second", "third"], ["third", "second", "first"]]:
+        assert checks.counted_by_session(members.session, listed) == classes.session_counts(members, listed)
+    assert checks.counted_by_session(members.session, ["first", "second", "third"]) == "first 1; second 0; third 2"
+
+
+def test_the_unit_check_recounts_the_members_by_session(tmp_path, monkeypatch):
+    """check_class_units passes the class tables that classes.main writes for two made-up
+    sessions given in the order opposite to SESSIONS and to the alphabetical order, whose summary
+    counts each class's members by session in the order given, and fails them when a class's
+    members by session are written in another order."""
+    sessions = list(reversed(made_up_round(tmp_path, monkeypatch)))  # "second", then "first"
+    for module in [classes, checks]:
+        monkeypatch.setattr(module, "PROJECT_DIR", tmp_path)
+    fit_made_up_round(monkeypatch, sessions, "made_up_pool")
+    assert checks.check_class_units(sessions, "made_up_pool")
+    path = tmp_path / "class_summary_made_up_pool.csv"
+    summary = pd.read_csv(path)
+    for text in summary.by_session:
+        assert text.startswith("second ")
+    reordered = []
+    for text in summary.by_session:
+        reordered.append("; ".join(reversed(text.split("; "))))
+    summary["by_session"] = reordered
+    summary.to_csv(path, index=False)
+    assert not checks.check_class_units(sessions, "made_up_pool")
+
+
+def test_the_outside_check_recounts_the_members_by_session(tmp_path, monkeypatch):
+    """check_class_outside passes the by-class table that class_outside.main writes for two
+    made-up sessions given in an order that is not alphabetical, whose rows count each class's
+    members by session in that order, and fails it when they are written in another order. Only
+    PFC is analysed, and each session's PFC units are written three more times, with features 1,
+    2 and 3% larger, so that the two-feature analysis is fitted there; every unit's LvR is drawn
+    anew, so that its correlations are defined."""
+    made_up_round(tmp_path, monkeypatch)
+    only_pfc = {"first": {"probes": {"PFC": ["PFC"]}}, "second": {"probes": {"PFC": ["PFC"]}}}
+    for module in [classes, checks]:
+        monkeypatch.setattr(module, "SESSIONS", only_pfc)
+        monkeypatch.setattr(module, "PROJECT_DIR", tmp_path)
+    sessions = ["second", "first"]
+    rng = np.random.default_rng(3)
+    for session in sessions:
+        tables = {}
+        for kind in ["good_cells", "features", "firing"]:
+            tables[kind] = pd.read_csv(tmp_path / f"{kind}_{session}.csv")
+        pfc = ((tables["good_cells"].probe == "PFC") & (tables["good_cells"].area == "PFC")).to_numpy()
+        for kind in tables:
+            copies = [tables[kind]]
+            for copy in [1, 2, 3]:
+                again = tables[kind][pfc].copy()
+                again["unit_id"] = again["unit_id"] + 100 * copy
+                if kind == "features":
+                    for feature in checks.ANALYSIS_FEATURES["nine_feature"]:
+                        again[feature] = again[feature] * (1 + 0.01 * copy)
+                copies.append(again)
+            table = pd.concat(copies, ignore_index=True)
+            if kind == "good_cells":
+                for name in class_outside.QUALITY:
+                    table[name] = rng.uniform(1, 2, len(table))
+            if kind == "features":
+                for name in ["pre_peak_ratio", "pre_peak_width_ms"]:
+                    table[name] = rng.uniform(0.1, 0.5, len(table))
+            if kind == "firing":
+                table["lvr"] = rng.uniform(0.5, 1.5, len(table))
+            table.to_csv(tmp_path / f"{kind}_{session}.csv", index=False)
+    monkeypatch.setattr(class_outside, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(classes, "require_same_chain", lambda sessions_listed: None)
+    monkeypatch.setattr(classes, "adopted_settings", lambda: ({2: (0.05, 1.0)}, None))
+    monkeypatch.setattr(classes, "load_vectors", lambda sessions_listed, units: (np.zeros((len(units), 10)), np.arange(10)))
+    monkeypatch.setattr(classes, "plot_map", lambda *arguments: None)
+    monkeypatch.setattr(classes, "plot_waveform_pca", lambda *arguments: None)
+    monkeypatch.setattr(class_outside, "footprint_column", lambda table: np.full(len(table), np.nan))
+    monkeypatch.setattr(class_outside, "plot_rate_and_lvr", lambda *arguments: None)
+    classes.main(sessions, "pooled_second_to_first")
+    class_outside.main(sessions)
+    path = tmp_path / "class_outside_by_class_pooled_second_to_first.csv"
+    by_class = pd.read_csv(path)
+    assert (by_class.analysis == "two_feature").any()
+    for text in by_class.by_session:
+        assert text.startswith("second ")
+    assert checks.check_class_outside(sessions, "pooled_second_to_first", None)
+    reordered = []
+    for text in by_class.by_session:
+        reordered.append("; ".join(reversed(text.split("; "))))
+    by_class["by_session"] = reordered
+    by_class.to_csv(path, index=False)
+    assert not checks.check_class_outside(sessions, "pooled_second_to_first", None)
+
+
 def test_fit_members_and_versions_agree(tmp_path, monkeypatch):
     """The units of each fit and of each reporting version are the same in the checks' tables as
     in the scripts': a unit is in an area's fit only if its own session analyses that area on its
@@ -1031,8 +1202,10 @@ MAIN_CHECKS = [
     "check_regression", "check_earlier_tables", "check_lower_bound", "check_features_table", "check_firing",
     "check_report", "check_reliability", "check_chain_tables", "check_class_fits",
     "check_class_units", "check_class_model", "check_class_statements", "check_class_versions",
-    "check_class_outside", "check_class_intermediate", "check_replication", "check_calibration",
+    "check_class_outside", "check_class_intermediate", "check_prospective_fold", "check_replication",
+    "check_calibration",
 ]
+PER_SESSION_CHECKS = MAIN_CHECKS[:7]  # the checks of each session's own tables, in the order checks.main runs them
 CLASS_CHECKS = [
     "check_class_fits", "check_class_units", "check_class_model", "check_class_statements", "check_class_versions",
     "check_class_outside", "check_class_intermediate",
@@ -1040,9 +1213,11 @@ CLASS_CHECKS = [
 
 
 def recorder(calls, check_name):
-    """A stand-in for one check that records what it was given in calls[check_name] and passes."""
+    """A stand-in for one check that records what it was given in calls[check_name], prints the
+    check's name and passes."""
     def record(*arguments):
         calls[check_name].append(arguments)
+        print(check_name)
         return True
     return record
 
@@ -1060,28 +1235,99 @@ def recorded_calls(monkeypatch, sessions):
     return calls
 
 
-def test_checks_main_checks_the_chain_and_the_pooled_tables(monkeypatch):
-    """checks.main gives the chain check the sessions it is given, each class check those sessions
-    with the pool's name, the two class checks that recount from the recordings each session's
-    own recordings, and the test of a new session each session in turn."""
+def test_checks_main_checks_the_chain_the_pooled_tables_and_the_folds(tmp_path, monkeypatch, capsys):
+    """checks.main gives the chain check the sessions it is given; each class check those sessions
+    with the pool's name, and each but the outside checks every refitted fold's training sessions
+    with the fold's name, in the pool's order; the two class checks that recount from the
+    recordings every session's recordings; the check of the prospective fold the pool; and the
+    test of a new session each session in turn. Every line it prints is compared: a line naming
+    the pooled analysis, and each fold with its training sessions, comes right before its class
+    checks, and no other line is printed but the checks' and the count. An analysis frozen for the
+    pool's other sessions leaves the newest session without a refitted fold. A pool of three
+    sessions listed out of alphabetical order, whose folds have two training sessions each, is
+    checked the same way, the recordings aside: would catch a check, or a fold's line, given
+    the sessions sorted."""
+    monkeypatch.setattr(checks, "PROJECT_DIR", tmp_path)
     calls = recorded_calls(monkeypatch, ["first", "second"])
+    fold_checks = []
+    for check_name in CLASS_CHECKS:
+        if check_name != "check_class_outside":
+            fold_checks.append(check_name)
+    assert capsys.readouterr().out.splitlines() == (
+        PER_SESSION_CHECKS * 2 + ["check_chain_tables", "Class tables of pooled_first_to_second:"] + CLASS_CHECKS
+        + ["Class tables of pooled_first_to_second_without_first, fitted to second:"] + fold_checks
+        + ["Class tables of pooled_first_to_second_without_second, fitted to first:"] + fold_checks
+        + ["check_prospective_fold", "check_replication", "check_replication", "check_calibration"]
+        + ["38 of 38 checks passed or were skipped"]
+    )
     assert calls["check_chain_tables"] == [(["first", "second"],)]
     recordings = {"first": {"probe": "analyzer of first"}, "second": {"probe": "analyzer of second"}}
+    analyses = [
+        (["first", "second"], "pooled_first_to_second"), (["second"], "pooled_first_to_second_without_first"),
+        (["first"], "pooled_first_to_second_without_second"),
+    ]
     for check_name in CLASS_CHECKS:
-        expected = (["first", "second"], "pooled_first_to_second")
-        if check_name in ["check_class_outside", "check_class_intermediate"]:
-            expected = (["first", "second"], "pooled_first_to_second", recordings)
-        assert calls[check_name] == [expected], check_name
+        expected = []
+        for fitted, name in analyses:
+            if check_name == "check_class_intermediate":
+                expected.append((fitted, name, recordings))
+            elif check_name == "check_class_outside":
+                if name == "pooled_first_to_second":
+                    expected.append((fitted, name, recordings))
+            else:
+                expected.append((fitted, name))
+        assert calls[check_name] == expected, check_name
+    assert calls["check_prospective_fold"] == [(["first", "second"],)]
     assert calls["check_replication"] == [("first",), ("second",)]
+    (tmp_path / "models").mkdir()
+    (tmp_path / "models" / "class_model_first.json").write_text("{}", encoding="utf-8")
+    calls = recorded_calls(monkeypatch, ["first", "second"])
+    assert calls["check_class_fits"] == analyses[:2]
+    capsys.readouterr()
+    calls = recorded_calls(monkeypatch, ["second", "first", "third"])  # not in alphabetical order
+    assert capsys.readouterr().out.splitlines() == (
+        PER_SESSION_CHECKS * 3 + ["check_chain_tables", "Class tables of pooled_second_to_third:"] + CLASS_CHECKS
+        + ["Class tables of pooled_second_to_third_without_second, fitted to first, third:"] + fold_checks
+        + ["Class tables of pooled_second_to_third_without_first, fitted to second, third:"] + fold_checks
+        + ["Class tables of pooled_second_to_third_without_third, fitted to second, first:"] + fold_checks
+        + ["check_prospective_fold", "check_replication", "check_replication", "check_replication"]
+        + ["check_calibration", "52 of 52 checks passed or were skipped"]
+    )
+    pool = ["second", "first", "third"]  # a list of its own: a pool sorted in place would differ from it
+    analyses = [
+        (pool, "pooled_second_to_third"), (["first", "third"], "pooled_second_to_third_without_second"),
+        (["second", "third"], "pooled_second_to_third_without_first"),
+        (["second", "first"], "pooled_second_to_third_without_third"),
+    ]
+    assert calls["check_chain_tables"] == [(pool,)]
+    for check_name in CLASS_CHECKS:
+        given = []
+        for arguments in calls[check_name]:
+            given.append((arguments[0], arguments[1]))
+        if check_name == "check_class_outside":
+            assert given == analyses[:1], check_name
+        else:
+            assert given == analyses, check_name
+    assert calls["check_prospective_fold"] == [(pool,)]
+    assert calls["check_replication"] == [("second",), ("first",), ("third",)]
 
 
-def test_checks_main_on_one_session_checks_its_own_class_tables(monkeypatch):
+def test_checks_main_on_one_session_checks_its_own_class_tables(monkeypatch, capsys):
     """Given one session, checks.main gives the chain check that session alone and each class
     check that session under its own name, so that `checks.py <session>` still recounts the
-    class tables fitted to that session alone (round 1's, for the first session). Would catch
-    the class checks run only for several sessions."""
+    class tables fitted to that session alone (round 1's, for the first session), and prints a
+    SKIP line for the refitted folds, which one session does not have, counted as a check
+    passed. Every line it prints is compared. Would catch the class checks run only for several
+    sessions, the SKIP line left out of the count, or the line naming the analysis printed only
+    for several sessions."""
     calls = recorded_calls(monkeypatch, ["first"])
+    assert capsys.readouterr().out.splitlines() == (
+        PER_SESSION_CHECKS + ["check_chain_tables", "Class tables of first:"] + CLASS_CHECKS
+        + ["SKIP  refitted folds: one session", "check_prospective_fold", "check_replication", "check_calibration"]
+        + ["19 of 19 checks passed or were skipped"]
+    )
     assert calls["check_chain_tables"] == [(["first"],)]
+    assert calls["check_prospective_fold"] == [(["first"],)]
     recordings = {"first": {"probe": "analyzer of first"}}
     for check_name in CLASS_CHECKS:
         expected = (["first"], "first")

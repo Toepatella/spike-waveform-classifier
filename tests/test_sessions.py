@@ -96,10 +96,10 @@ def test_fold_name():
 
 
 def test_the_pool_scripts_take_the_whole_pool():
-    """chain_check.py, the four class scripts and freeze.py take the whole pool from the command
-    line, never one session of it, and the three class scripts that take a name are given the
-    pool's name. Would catch one of them reading its sessions with sessions_from_command_line,
-    which accepts any one session."""
+    """chain_check.py, the four class scripts, freeze.py and replication.py take the whole pool
+    from the command line, never one session of it, and the three class scripts that take a name
+    are given the pool's name. Would catch one of them reading its sessions with
+    sessions_from_command_line, which accepts any one session."""
     whole_pool = "\n    main(pool_from_command_line())\n"
     named_pool = "\n    sessions = pool_from_command_line()\n    main(sessions, dataset_name(sessions))\n"
     blocks = {
@@ -109,6 +109,7 @@ def test_the_pool_scripts_take_the_whole_pool():
         "class_statements.py": named_pool,
         "class_outside.py": whole_pool,
         "freeze.py": whole_pool,
+        "replication.py": whole_pool,
     }
     for script in blocks:
         text = (PROJECT_DIR / script).read_text(encoding="utf-8")

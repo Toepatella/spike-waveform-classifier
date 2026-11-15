@@ -435,10 +435,19 @@ def fit_versions(analysis, fit, inputs, waiting):
     return rows, fitted
 
 
-def class_summary(analysis, fit, units, assigned):
+def session_counts(members, sessions):
+    """How many of the members come from each of the sessions, in the sessions' order and with
+    zeros, as one text such as "first 30; second 0"."""
+    parts = []
+    for session in sessions:
+        parts.append(f"{session} {int((members.session == session).sum())}")
+    return "; ".join(parts)
+
+
+def class_summary(analysis, fit, units, assigned, sessions):
     """One row per class of a fit's main version: its units and share with an exact 95% interval,
     its members' trough-to-peak range and each feature's median, the medians of rate and LvR, and
-    its members by area and by session."""
+    its members by area and by session (session_counts over the sessions fitted)."""
     rows = []
     for label in sorted(assigned["class"].unique()):
         members = units[(assigned["class"] == label).to_numpy()]
@@ -455,7 +464,7 @@ def class_summary(analysis, fit, units, assigned):
         row["median_rate_hz"] = float(members.rate_hz.median())
         row["median_lvr"] = float(members.lvr.median())
         row["by_area"] = "; ".join(f"{area} {count}" for area, count in members.area.value_counts().items())
-        row["by_session"] = "; ".join(f"{name} {count}" for name, count in members.session.value_counts().items())
+        row["by_session"] = session_counts(members, sessions)
         rows.append(row)
     return rows
 
@@ -680,7 +689,7 @@ def main(sessions, name):
             identity.insert(0, "fit", fit)
             identity.insert(0, "analysis", analysis)
             unit_tables.append(pd.concat([identity, assigned], axis=1))
-            summary = class_summary(analysis, fit, units, assigned)
+            summary = class_summary(analysis, fit, units, assigned, sessions)
             if analysis == "width":
                 boundaries = width_boundaries(numbers, scaling)
                 side_check_boundaries[fit] = boundaries

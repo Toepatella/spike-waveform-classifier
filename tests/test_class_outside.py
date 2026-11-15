@@ -38,6 +38,20 @@ def outside_table():
     return table
 
 
+def test_each_class_is_counted_by_session_in_the_order_given():
+    """The by-class table counts a class's members by session over every session fitted, in the
+    order given, whichever that is, zeros included."""
+    table = outside_table()
+    table.loc[:29, "session"] = "second"  # the narrow units all come from the second session
+    labels = np.array([0] * 30 + [1] * 45)
+    uncertain = np.zeros(75, dtype=bool)
+    base = {"analysis": "two_feature", "fit": "PFC", "version": "main"}
+    rows = class_outside.profile_rows(base, "PFC", table, labels, uncertain, ["first", "second"])
+    assert [row["by_session"] for row in rows] == ["first 0; second 30", "first 45; second 0"]
+    rows = class_outside.profile_rows(base, "PFC", table, labels, uncertain, ["second", "first"])
+    assert [row["by_session"] for row in rows] == ["second 30; first 0", "second 0; first 45"]
+
+
 def test_stated_numbers():
     """The numbers the rule states."""
     assert class_outside.AXON_LIKE_BELOW_UM == AXON_LIKE_BELOW_UM
@@ -205,10 +219,15 @@ def test_outside_tables_on_two_groups():
     """On the made-up table the two-feature analysis has two classes in every version. The rate
     direction is met, no row is about a feature that formed the classes, features get an AUC and
     no test, and the narrow class holds the short footprints. The four-feature analysis has too
-    few units to start and gives no rows."""
+    few units to start and gives no rows. The narrow units come from one session and the broad
+    from another, and every class's members are counted by session in the order the model lists
+    the sessions, which is neither alphabetical nor the order of the table's rows, with a zero
+    for a session that holds no unit of the fit."""
     table = outside_table()
+    table.loc[30:, "session"] = "second"  # the broad units all come from the second session
     masks = versions(table)
     model = model_of(table, masks, {2: (0.05, 1.0), 4: (0.05, 1.0)})
+    model["sessions"] = ["second", "third", "first"]  # not alphabetical; the third has no unit in the fit
     differences, profiles, main_classes = class_outside.outside_tables(
         table, masks, model, ["PFC"], ["PFC", classes.ALL_AREAS]
     )
@@ -249,3 +268,6 @@ def test_outside_tables_on_two_groups():
     assert main_profile.loc[1]["median_footprint_um"] == 20.0
     assert main_profile.loc[1]["median_rate_hz"] > main_profile.loc[2]["median_rate_hz"]
     assert list(main_classes) == [("two_feature", "PFC")]
+    assert list(main_profile.by_session) == ["second 0; third 0; first 30", "second 45; third 0; first 0"]
+    for text in profiles.by_session:
+        assert text.startswith("second ") and "; third 0; first " in text

@@ -3,8 +3,8 @@ of the pool (analysis_plan.md, Objective 1, rule 14). One table per later sessio
 outputs/class_chain_<later session>_against_<first session>.csv, with one row per probe and fact
 that differs and whether that difference makes the later session a different chain. classes.py
 stops before fitting anything if a session it is given, other than the first session of the
-pool, has no such table or one with such a row; replication.py stops in the same way before it
-tests a new session, for that session and the sessions of the pool before it.
+pool, has no such table or one with such a row; replication.py stops in the same way before any
+fold, for every session of the pool.
 
 `chain_check.py <first> <last>`: the first and the last session of the pool."""
 

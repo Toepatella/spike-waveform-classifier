@@ -57,7 +57,7 @@ def model_of(table, masks, settings):
     """The model that classes.py would save for a made-up table, as read back from its file:
     every analysis that can be fitted in the area "PFC" under the adopted settings."""
     scaling = classes.fit_scaling(table, masks["main"])
-    model = {"scaling": scaling, "fits": {}}
+    model = {"sessions": ["first"], "scaling": scaling, "fits": {}}
     for analysis in classes.ANALYSES:
         model["fits"][analysis] = {}
         inputs = classes.version_inputs(table, masks, analysis, "PFC", scaling, ["PFC", classes.ALL_AREAS])
@@ -246,7 +246,8 @@ def test_fit_analysis_on_two_groups():
     assert len({row["version"] for row in rows}) == 6
     assert fitted["strict check"]["counts"] == [1, 2]
     assert fitted["main without near white matter"]["counts"] == main["counts"]
-    summary = classes.class_summary("two_feature", "PFC", main["units"], assigned)
+    summary = classes.class_summary("two_feature", "PFC", main["units"], assigned, ["first"])
+    assert [row["by_session"] for row in summary] == [f"first {row['units']}" for row in summary]
     assert [row["class"] for row in summary] == [1, 2]
     assert summary[0]["trough_to_peak_max_ms"] < summary[1]["trough_to_peak_min_ms"]
     assert summary[0]["units"] + summary[1]["units"] == 74
@@ -255,6 +256,18 @@ def test_fit_analysis_on_two_groups():
     assert fitted == {}
     assert {row["status"] for row in rows} == {"not yet estimable"}
     assert len(rows) == 6
+
+
+def test_the_summary_counts_each_class_by_session_in_the_order_given():
+    """A class's members by session are counted over every session fitted, in the order given,
+    zeros included."""
+    table = made_up_table(1, 30, 45)
+    table.loc[:29, "session"] = "second"  # the narrow units all come from the second session
+    assigned = pd.DataFrame({"class": [1] * 30 + [2] * 45, "uncertain": False})
+    summary = classes.class_summary("two_feature", "PFC", table, assigned, ["first", "second"])
+    assert [row["by_session"] for row in summary] == ["first 0; second 30", "first 45; second 0"]
+    summary = classes.class_summary("two_feature", "PFC", table, assigned, ["second", "first"])
+    assert [row["by_session"] for row in summary] == ["second 30; first 0", "second 0; first 45"]
 
 
 def test_seeds_differ_between_fits():
@@ -638,15 +651,11 @@ def test_classes_main_writes_under_the_name_given(tmp_path, monkeypatch):
         assert name == "made_up_fold"
 
 
-def test_classes_main_takes_the_scaling_over_every_session_given(tmp_path, monkeypatch):
-    """classes.main saves the scaling of the main units of the analysed areas of all the sessions
-    it is given, scales every fit's points with it, names those sessions in the order given, and
-    saves no key beside the sessions, the scaling and the fits. Here two made-up sessions whose
-    values differ are given in an order that is neither alphabetical nor the order SESSIONS lists
-    them in, and only the later analyses OFC: every fifth unit is in OFC, the next is an analysed
-    unit outside the main analysis, and the next a main unit near the white-matter limit, so the
-    PFC fit holds fewer units than the scaling. Only the width side check is fitted: 18 units are
-    too few for the two-feature analysis."""
+def made_up_pool_table():
+    """Two made-up sessions whose values differ, "later" and "first": every feature of "later" is
+    drawn 1.6 times as large, and only "later" analyses OFC. Every fifth unit is in OFC, the next
+    is an analysed unit outside the main analysis, and the next a main unit near the white-matter
+    limit, so the PFC fit holds fewer units (15) than the scaling (18)."""
     first = made_up_table(3, 5, 8)
     later = made_up_table(4, 5, 8)
     later["session"] = "later"
@@ -657,6 +666,14 @@ def test_classes_main_takes_the_scaling_over_every_session_given(tmp_path, monke
     table.loc[(table.index % 5 == 0) & (table.session == "first"), "analysed"] = False
     table.loc[table.index % 5 == 1, "main_analysis"] = False
     table.loc[table.index % 5 == 2, "near_wm_limit"] = True
+    return table
+
+
+def stand_in_for_class_inputs(monkeypatch, tmp_path, table):
+    """Point classes.main at a made-up table of the sessions "first" and "later", which SESSIONS
+    lists in that order (only "later" analyses OFC), with a setting adopted for two features and
+    the chain check, the waveform vectors and the figures stood in for. Returns the folder the
+    outputs are written to."""
     outputs = tmp_path / "outputs"
     outputs.mkdir()
     made_up = {"first": {"probes": {"PFC": ["PFC"]}}, "later": {"probes": {"PFC": ["PFC", "OFC"]}}}
@@ -669,12 +686,27 @@ def test_classes_main_takes_the_scaling_over_every_session_given(tmp_path, monke
     monkeypatch.setattr(classes, "load_vectors", lambda sessions_listed, units: (np.zeros((len(units), 10)), np.arange(10)))
     monkeypatch.setattr(classes, "plot_map", lambda *arguments: None)
     monkeypatch.setattr(classes, "plot_waveform_pca", lambda *arguments: None)
+    return outputs
+
+
+def test_classes_main_takes_the_scaling_over_every_session_given(tmp_path, monkeypatch):
+    """classes.main saves the scaling of the main units of the analysed areas of all the sessions
+    it is given, scales every fit's points with it, names those sessions and counts each class's
+    members by session in the order given, and saves no key beside the sessions, the scaling and
+    the fits. The two made-up sessions of made_up_pool_table are given in an order that is
+    neither alphabetical nor the order SESSIONS lists them in. Only the width side check is
+    fitted: 18 units are too few for the two-feature analysis."""
+    table = made_up_pool_table()
+    outputs = stand_in_for_class_inputs(monkeypatch, tmp_path, table)
     classes.main(["later", "first"], "made_up_pool")
     with open(outputs / "class_model_made_up_pool.json", encoding="utf-8") as f:
         model = json.load(f)
     assert list(model["fits"]["width"]) == ["PFC", classes.ALL_AREAS]
     assert sorted(model) == ["fits", "scaling", "sessions"]
     assert model["sessions"] == ["later", "first"]
+    summary = pd.read_csv(outputs / "class_summary_made_up_pool.csv")
+    for text in summary.by_session:
+        assert text.startswith("later ")  # each class's members by session, in the order given
     assert model["scaling"] == classes.fit_scaling(table, table.main_analysis & table.analysed)
     later_alone = classes.fit_scaling(table, table.main_analysis & table.analysed & (table.session == "later"))
     assert abs(model["scaling"]["trough_to_peak_ms"]["mean"] - later_alone["trough_to_peak_ms"]["mean"]) > 0.05
@@ -693,6 +725,114 @@ def test_classes_main_takes_the_scaling_over_every_session_given(tmp_path, monke
         assert log_likelihood(points, classes.from_plain(numbers)) == pytest.approx(expected, abs=1e-9), count
 
 
+def test_a_fit_without_units_of_a_session_counts_it_as_zero(tmp_path, monkeypatch):
+    """classes.main counts each class's members by session over every session it is given, in the
+    order given, also in a fit that holds no unit of one of them: in the OFC fit, which only
+    "later" analyses, each class reads "later <its units>; first 0"."""
+    first = made_up_table(3, 2, 3)
+    later = made_up_table(4, 10, 15)
+    later["session"] = "later"
+    later["area"] = "OFC"
+    table = pd.concat([later, first], ignore_index=True)
+    outputs = stand_in_for_class_inputs(monkeypatch, tmp_path, table)
+    classes.main(["later", "first"], "made_up_pool")
+    summary = pd.read_csv(outputs / "class_summary_made_up_pool.csv")
+    in_ofc = summary[summary.fit == "OFC"]
+    assert len(in_ofc) > 0
+    for row in in_ofc.itertuples():
+        assert row.by_session == f"later {row.units}; first 0"
+
+
+class FinishedTask:
+    """A stand-in for the future that ProcessPoolExecutor.submit returns, of a task already run."""
+
+    def __init__(self, value):
+        self.value = value
+
+    def exception(self):
+        """No task raised."""
+        return None
+
+    def result(self):
+        """The task's value."""
+        return self.value
+
+
+class InProcessWorkers:
+    """A stand-in for ProcessPoolExecutor that runs each task at once, in this process."""
+
+    def __init__(self, max_workers):
+        """Takes the number of processes asked for; none is started."""
+
+    def submit(self, function, *arguments):
+        """Run the task now."""
+        return FinishedTask(function(*arguments))
+
+    def shutdown(self, cancel_futures):
+        """Nothing is left to stop."""
+        return None
+
+
+def test_a_fold_has_no_seed_of_its_own(tmp_path, monkeypatch):
+    """A refitted fold is made with the seeds of a run of its training sessions alone (rule 14):
+    classes.main writes the same tables and model for the same sessions under a fold's name as
+    under their own name, and intermediate_check.main and class_statements.main give every fit
+    and version they read the same seeds under both names. The two made-up sessions hold 50 main
+    PFC units, so that the two-feature analysis is fitted beside the width side check; the
+    intermediate-class check of each fit and the readings of each version are stood in for by
+    recorders of those seeds."""
+    first = made_up_table(3, 10, 15)
+    later = made_up_table(4, 10, 15)
+    later["session"] = "later"
+    table = pd.concat([later, first], ignore_index=True)
+    outputs = stand_in_for_class_inputs(monkeypatch, tmp_path, table)
+    seeds = []
+
+    def checking(analysis, fit, fitted, files, scaling):
+        """A stand-in for intermediate_check.check_fit that records each version's seed."""
+        for version in fitted:
+            seeds.append(("intermediate check", analysis, fit, version, fitted[version]["seed"]))
+        return []
+
+    def reading(fitted_version, level, valley_limit, checked):
+        """A stand-in for class_statements.read_version that records the version's seed."""
+        seeds.append(("statements", fitted_version["seed"]))
+        return {"reading_1": "two classes", "reading_2": "no third component shown"}
+
+    monkeypatch.setattr(intermediate_check, "OUTPUT_DIR", outputs)
+    monkeypatch.setattr(intermediate_check, "claimed_classes", lambda version_fit: 3)  # every fit is checked
+    monkeypatch.setattr(intermediate_check, "load_files", lambda units: None)
+    monkeypatch.setattr(intermediate_check, "check_fit", checking)
+    monkeypatch.setattr(class_statements, "OUTPUT_DIR", outputs)
+    monkeypatch.setattr(class_statements, "adopted_settings", lambda: ({2: (0.05, 1.0)}, None))
+    monkeypatch.setattr(class_statements, "load_reliability", lambda sessions_listed: None)
+    monkeypatch.setattr(class_statements, "no_claim_reason", lambda *arguments: "")
+    monkeypatch.setattr(class_statements, "detection_rates", lambda *arguments: {})
+    monkeypatch.setattr(class_statements, "ProcessPoolExecutor", InProcessWorkers)
+    monkeypatch.setattr(class_statements, "read_version", reading)
+    monkeypatch.setenv("OMP_NUM_THREADS", "1")  # class_statements.main sets it; put back after the test
+    seeds_by_name = {}
+    for name in ["pooled_later_to_first", "pooled_later_to_third_without_third"]:
+        seeds.clear()
+        classes.main(["later", "first"], name)
+        intermediate_check.main(["later", "first"], name)
+        class_statements.main(["later", "first"], name)
+        seeds_by_name[name] = list(seeds)
+    for pattern in ["class_fits_{}.csv", "class_units_{}.csv", "class_summary_{}.csv", "class_model_{}.json"]:
+        own = (outputs / pattern.format("pooled_later_to_first")).read_bytes()
+        fold = (outputs / pattern.format("pooled_later_to_third_without_third")).read_bytes()
+        assert own == fold, pattern
+    with open(outputs / "class_model_pooled_later_to_first.json", encoding="utf-8") as f:
+        model = json.load(f)
+    assert "PFC" in model["fits"]["two_feature"]
+    own = seeds_by_name["pooled_later_to_first"]
+    kinds = set()
+    for entry in own:
+        kinds.add(entry[0])
+    assert kinds == {"intermediate check", "statements"}
+    assert own == seeds_by_name["pooled_later_to_third_without_third"]
+
+
 def test_every_fitting_script_of_objective_1_uses_one_thread():
     """classes.py, intermediate_check.py, class_statements.py, replication.py, checks.py and
     class_calibration.py, the scripts of Objective 1 that fit mixtures in their own process or in
@@ -709,12 +849,12 @@ def test_every_fitting_script_of_objective_1_uses_one_thread():
 
 
 def test_every_script_that_starts_processes_gives_them_one_thread():
-    """class_calibration.py, class_statements.py and replication.py, the scripts of Objective 1
-    that start processes, set OMP_NUM_THREADS to 1 in the function that starts them, before they
-    start: a process reads the variable when it starts, and threadpool_limits(1) reaches only its
-    own process. Would catch the line left out of one of them, set to another number, or moved
-    below the start of the processes."""
-    for script in ["class_calibration.py", "class_statements.py", "replication.py"]:
+    """class_calibration.py and class_statements.py, the scripts of Objective 1 that start
+    processes, set OMP_NUM_THREADS to 1 in the function that starts them, before they start: a
+    process reads the variable when it starts, and threadpool_limits(1) reaches only its own
+    process. Would catch the line left out of one of them, set to another number, or moved below
+    the start of the processes."""
+    for script in ["class_calibration.py", "class_statements.py"]:
         text = (PROJECT_DIR / script).read_text(encoding="utf-8")
         function = text.split("ProcessPoolExecutor(max_workers=")[0].split("\ndef ")[-1]
         assert '\n    os.environ["OMP_NUM_THREADS"] = "1"' in function, script

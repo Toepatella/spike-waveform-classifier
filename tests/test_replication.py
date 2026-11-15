@@ -1,6 +1,7 @@
-"""Tests of the parts of the replication that need no recordings: the comparison of class shares,
-the unmatched test, the held-out gain, the session classifier, the refit and the verdict, on
-made-up points and labels. The chain check is tested in test_chain_check.py."""
+"""Tests of the parts of the replication that need no recordings: which fold holds out each
+session of a pool and how a refitted fold is made, the comparison of class shares, the unmatched
+test, the held-out gain, the session classifier, the refit and the verdict, on made-up files,
+points and labels. The chain check is tested in test_chain_check.py."""
 
 import json
 
@@ -11,10 +12,13 @@ from scipy import stats
 
 import chain_check
 import class_calibration
+import class_statements
 import classes
+import intermediate_check
 import replication
 import sessions
 from mixture import fit_mixture
+from tests.test_classes import made_up_table
 
 # The rule's numbers as analysis_plan.md states them, written out here rather than imported
 MIN_TRANSFER_UNITS = 10
@@ -182,27 +186,89 @@ def test_not_tested_reason():
     assert large == "no claim: 103 units are more than twice the largest calibrated size (51)"
 
 
-def test_earlier_sessions(monkeypatch):
-    """The sessions listed before the new one, without those marked as a different chain; the
-    first session, or an unknown one, stops the run."""
-    made_up = {"first": {}, "second": {}, "third": {"different_chain": True}, "fourth": {}}
-    monkeypatch.setattr(replication, "SESSIONS", made_up)
-    monkeypatch.setattr(sessions, "SESSIONS", made_up)
-    assert replication.earlier_sessions("third") == ["first", "second"]
-    assert replication.earlier_sessions("fourth") == ["first", "second"]
-    assert replication.earlier_sessions("second") == ["first"]
-    with pytest.raises(SystemExit):
-        replication.earlier_sessions("first")
-    with pytest.raises(SystemExit):
-        replication.earlier_sessions("unknown")
+def test_training_sessions_and_the_newest():
+    """A held-out session's training sessions are the pool's other sessions, in the pool's order;
+    the newest session is the pool's last, also in a pool listed out of alphabetical order."""
+    pool = ["first", "second", "third"]
+    assert replication.training_sessions(pool, "first") == ["second", "third"]
+    assert replication.training_sessions(pool, "second") == ["first", "third"]
+    assert replication.training_sessions(pool, "third") == ["first", "second"]
+    assert replication.newest_session(pool) == "third"
+    received = ["red", "green", "blue", "amber"]  # in the order received, which is not alphabetical
+    assert replication.training_sessions(received, "green") == ["red", "blue", "amber"]
+    assert replication.newest_session(received) == "amber"
+
+
+def write_frozen(folder, sessions_fitted, plan_lines):
+    """Write in folder/models the model and the statements of an analysis frozen for these
+    sessions, and add to plan_lines each file's name with the SHA-256 of its text."""
+    name = sessions.dataset_name(sessions_fitted)
+    model_file = f"models/class_model_{name}.json"
+    statements_file = f"models/class_statements_{name}.csv"
+    (folder / model_file).write_text(json.dumps({"sessions": sessions_fitted}), encoding="utf-8")
+    (folder / statements_file).write_text("analysis,fit\n", encoding="utf-8")
+    plan_lines.append(f"`{model_file}`: {class_calibration.file_hash(model_file)}")
+    plan_lines.append(f"`{statements_file}`: {class_calibration.file_hash(statements_file)}")
+
+
+def write_plan(folder, plan_lines):
+    """Write analysis_plan.md in folder as the lines given."""
+    (folder / "analysis_plan.md").write_text("\n".join(plan_lines) + "\n", encoding="utf-8")
+
+
+def test_the_prospective_model_is_the_analysis_frozen_for_the_other_sessions(tmp_path, monkeypatch):
+    """The newest session of a pool is held out on the analysis frozen for exactly the pool's
+    other sessions. There is none where models/ holds neither of its files and analysis_plan.md
+    names neither, even when an analysis of fewer sessions is frozen; where either of its files,
+    alone or with the other, is in models/ or named, the run stops if a file is missing or its
+    SHA-256 is not in analysis_plan.md."""
+    monkeypatch.setattr(replication, "PROJECT_DIR", tmp_path)
+    monkeypatch.setattr(class_calibration, "PROJECT_DIR", tmp_path)
+    (tmp_path / "models").mkdir()
+    plan_lines = []
+    write_frozen(tmp_path, ["first"], plan_lines)
+    write_plan(tmp_path, plan_lines)
+    assert replication.prospective_model(["first", "second", "third"]) is None
+    model, statements = replication.prospective_model(["first", "second"])
+    assert model["sessions"] == ["first"]
+    write_frozen(tmp_path, ["first", "second"], plan_lines)
+    write_plan(tmp_path, plan_lines)
+    model, statements = replication.prospective_model(["first", "second", "third"])
+    assert model["sessions"] == ["first", "second"]
+    assert list(statements.columns) == ["analysis", "fit"]
+    statements_path = tmp_path / "models" / "class_statements_pooled_first_to_second.csv"
+    statements_path.unlink()
+    with pytest.raises(SystemExit, match="is missing"):
+        replication.prospective_model(["first", "second", "third"])
+    (tmp_path / "models" / "class_model_pooled_first_to_second.json").unlink()
+    with pytest.raises(SystemExit, match="is missing"):
+        replication.prospective_model(["first", "second", "third"])  # both named in analysis_plan.md only
+    write_frozen(tmp_path, ["first", "second"], [])
+    write_plan(tmp_path, plan_lines[:2])
+    with pytest.raises(SystemExit, match="is not in analysis_plan.md"):
+        replication.prospective_model(["first", "second", "third"])  # in models/ only
+    (tmp_path / "models" / "class_model_pooled_first_to_second.json").unlink()
+    with pytest.raises(SystemExit, match="is missing"):
+        replication.prospective_model(["first", "second", "third"])  # its statements alone, in models/ only
+    write_frozen(tmp_path, ["first", "second"], [])
+    (tmp_path / "models" / "class_statements_pooled_first_to_second.csv").unlink()
+    with pytest.raises(SystemExit, match="is not in analysis_plan.md"):
+        replication.prospective_model(["first", "second", "third"])  # its model alone, in models/ only
+    (tmp_path / "models" / "class_model_pooled_first_to_second.json").unlink()
+    write_plan(tmp_path, plan_lines[:2] + plan_lines[3:])
+    with pytest.raises(SystemExit, match="is missing"):
+        replication.prospective_model(["first", "second", "third"])  # its statements alone, named in analysis_plan.md only
+    write_plan(tmp_path, plan_lines[:3])
+    with pytest.raises(SystemExit, match="is missing"):
+        replication.prospective_model(["first", "second", "third"])  # its model alone, named in analysis_plan.md only
 
 
 def test_load_frozen_needs_the_model_of_exactly_these_sessions(tmp_path, monkeypatch):
     """A frozen model is read only if the sessions saved in it are exactly those asked for: a model
     of other sessions under the same name is refused, whether it holds fewer sessions or more (as
     when a session of a frozen pool is later marked as a different chain, and the pool without
-    it has the frozen record's name), and so is a file whose SHA-256 is not in
-    analysis_plan.md."""
+    it has the frozen record's name) or the same sessions in another order, and so is a file
+    whose SHA-256 is not in analysis_plan.md."""
     monkeypatch.setattr(replication, "PROJECT_DIR", tmp_path)
     monkeypatch.setattr(class_calibration, "PROJECT_DIR", tmp_path)
     (tmp_path / "models").mkdir()
@@ -225,22 +291,218 @@ def test_load_frozen_needs_the_model_of_exactly_these_sessions(tmp_path, monkeyp
     assert list(statements.columns) == ["analysis", "fit"]
     with pytest.raises(SystemExit, match="fitted to other sessions"):
         replication.load_frozen(["first", "third"])
+    name = "pooled_first_to_fourth"
+    model_file = f"models/class_model_{name}.json"
+    statements_file = f"models/class_statements_{name}.csv"
+    (tmp_path / statements_file).write_text("analysis,fit\n", encoding="utf-8")
+    (tmp_path / model_file).write_text(json.dumps({"sessions": ["first", "third", "second", "fourth"]}), encoding="utf-8")
+    plan = class_calibration.file_hash(model_file) + "\n" + class_calibration.file_hash(statements_file) + "\n"
+    (tmp_path / "analysis_plan.md").write_text(plan, encoding="utf-8")
+    with pytest.raises(SystemExit, match="fitted to other sessions"):
+        replication.load_frozen(["first", "second", "third", "fourth"])  # the same sessions in another order
 
 
-def test_a_new_session_is_tested_only_in_the_pool_with_the_chain_tables(tmp_path, monkeypatch):
-    """The test of a new session stops before reading any frozen file if the new session is not in
-    the pool, or if it or an earlier session, other than the first of the pool, has no chain table
-    against that first session."""
-    monkeypatch.setattr(replication, "earlier_sessions", lambda new_session: ["first"])
+def test_no_fold_is_made_without_the_pool_and_its_chain_tables(tmp_path, monkeypatch):
+    """No fold is made and no frozen file looked for if the pool holds fewer than two sessions, if
+    a session is not in the pool (the first given included), or if a session other than the
+    first of the pool has no chain table against that first session."""
+    done = []
+    monkeypatch.setattr(replication, "run_fold", lambda training, name: done.append(name))
+    monkeypatch.setattr(replication, "prospective_model", lambda pool: done.append("frozen files looked for"))
     monkeypatch.setattr(classes, "pool_sessions", lambda: ["first"])
-    with pytest.raises(SystemExit, match="not in the pool"):
-        replication.main("second")
-    monkeypatch.setattr(classes, "pool_sessions", lambda: ["first", "second"])
-    monkeypatch.setattr(chain_check, "OUTPUT_DIR", tmp_path)
-    with pytest.raises(SystemExit, match="second has no chain table"):
-        replication.main("second")
-    monkeypatch.setattr(replication, "earlier_sessions", lambda new_session: ["first", "middle"])
+    with pytest.raises(SystemExit, match="two or more"):
+        replication.main(["first"])
+    with pytest.raises(SystemExit, match="second is not in the pool"):
+        replication.main(["first", "second"])
     monkeypatch.setattr(classes, "pool_sessions", lambda: ["first", "middle", "second"])
-    (tmp_path / "class_chain_second_against_first.csv").write_text("probe,fact,reference,new,blocking\n", encoding="utf-8")
+    monkeypatch.setattr(chain_check, "OUTPUT_DIR", tmp_path)
     with pytest.raises(SystemExit, match="middle has no chain table"):
-        replication.main("second")
+        replication.main(["first", "middle", "second"])
+    (tmp_path / "class_chain_middle_against_first.csv").write_text("probe,fact,reference,new,blocking\n", encoding="utf-8")
+    with pytest.raises(SystemExit, match="second has no chain table"):
+        replication.main(["first", "middle", "second"])
+    monkeypatch.setattr(classes, "pool_sessions", lambda: ["middle", "second"])  # the first given is not in the pool
+    (tmp_path / "class_chain_second_against_middle.csv").write_text("probe,fact,reference,new,blocking\n", encoding="utf-8")
+    with pytest.raises(SystemExit, match="first is not in the pool"):
+        replication.main(["first", "middle", "second"])
+    assert done == []
+
+
+def test_each_session_is_held_out_in_turn(tmp_path, monkeypatch, capsys):
+    """Of a pool of three sessions with analyses frozen for the first and for the first two, the
+    newest is held out on the one frozen for the first two, the only frozen analysis read, and
+    the first and the second on refitted folds of the other sessions under the fold's name, in
+    the pool's order. Where no analysis of the other sessions is frozen, the run says "no
+    prospective fold" and the newest session gets a refitted fold too. In a pool listed out of
+    alphabetical order the newest session is still the last. Every line printed is compared:
+    would catch a line naming another analysis than the fold made, or "no prospective fold"
+    said of a session other than the newest."""
+    monkeypatch.setattr(replication, "PROJECT_DIR", tmp_path)
+    monkeypatch.setattr(class_calibration, "PROJECT_DIR", tmp_path)
+    monkeypatch.setattr(classes, "require_same_chain", lambda sessions_listed: None)
+    folds = []
+    monkeypatch.setattr(replication, "run_fold", lambda training, name: folds.append((training, name)))
+    read = []
+    load_frozen = replication.load_frozen
+
+    def reading(earlier):
+        """load_frozen, recording the sessions it is asked for."""
+        read.append(list(earlier))
+        return load_frozen(earlier)
+
+    monkeypatch.setattr(replication, "load_frozen", reading)
+    (tmp_path / "models").mkdir()
+    plan_lines = []
+    write_frozen(tmp_path, ["first"], plan_lines)
+    write_frozen(tmp_path, ["first", "second"], plan_lines)
+    write_plan(tmp_path, plan_lines)
+    replication.main(["first", "second", "third"])
+    assert folds == [
+        (["second", "third"], "pooled_first_to_third_without_first"),
+        (["first", "third"], "pooled_first_to_third_without_second"),
+    ]
+    assert read == [["first", "second"]]
+    assert capsys.readouterr().out.splitlines() == [
+        "first: refitted fold pooled_first_to_third_without_first",
+        "second: refitted fold pooled_first_to_third_without_second",
+        "third: the prospective fold, on the analysis frozen for pooled_first_to_second",
+    ]
+    folds.clear()
+    read.clear()
+    replication.main(["second", "third"])
+    assert folds == [(["third"], "pooled_second_to_third_without_second"), (["second"], "pooled_second_to_third_without_third")]
+    assert read == []
+    assert capsys.readouterr().out.splitlines() == [
+        "second: refitted fold pooled_second_to_third_without_second",
+        "third: no prospective fold",
+        "third: refitted fold pooled_second_to_third_without_third",
+    ]
+    folds.clear()
+    write_frozen(tmp_path, ["red", "green"], plan_lines)
+    write_plan(tmp_path, plan_lines)
+    replication.main(["red", "green", "blue"])  # in the order received, which is not alphabetical
+    assert folds == [(["green", "blue"], "pooled_red_to_blue_without_red"), (["red", "blue"], "pooled_red_to_blue_without_green")]
+    assert read == [["red", "green"]]
+    assert capsys.readouterr().out.splitlines() == [
+        "red: refitted fold pooled_red_to_blue_without_red",
+        "green: refitted fold pooled_red_to_blue_without_green",
+        "blue: the prospective fold, on the analysis frozen for pooled_red_to_green",
+    ]
+
+
+def test_a_broken_prospective_fold_stops_the_run_before_any_fold(tmp_path, monkeypatch):
+    """Where the analysis frozen for the pool's other sessions is in models/ or named, but its
+    files have no SHA-256 lines, a file was changed after the freeze, a file is missing, or the
+    model is of other sessions, the run stops before any fold is made: the newest session never
+    gets a refitted fold in place of its prospective fold (rule 14)."""
+    monkeypatch.setattr(replication, "PROJECT_DIR", tmp_path)
+    monkeypatch.setattr(class_calibration, "PROJECT_DIR", tmp_path)
+    monkeypatch.setattr(classes, "require_same_chain", lambda sessions_listed: None)
+    folds = []
+    monkeypatch.setattr(replication, "run_fold", lambda training, name: folds.append(name))
+    (tmp_path / "models").mkdir()
+    plan_lines = []
+    write_frozen(tmp_path, ["first", "second"], plan_lines)
+    write_plan(tmp_path, [])
+    with pytest.raises(SystemExit, match="is not in analysis_plan.md"):
+        replication.main(["first", "second", "third"])  # in models/ without their SHA-256
+    write_plan(tmp_path, plan_lines)
+    statements_path = tmp_path / "models" / "class_statements_pooled_first_to_second.csv"
+    statements_path.write_text("analysis,fit\nmoved,PFC\n", encoding="utf-8")
+    with pytest.raises(SystemExit, match="is not in analysis_plan.md"):
+        replication.main(["first", "second", "third"])  # changed after the freeze
+    statements_path.unlink()
+    with pytest.raises(SystemExit, match="is missing"):
+        replication.main(["first", "second", "third"])
+    plan_lines = []
+    write_frozen(tmp_path, ["first", "middle", "second"], plan_lines)  # saved under the same name
+    write_plan(tmp_path, plan_lines)
+    with pytest.raises(SystemExit, match="fitted to other sessions"):
+        replication.main(["first", "second", "third"])
+    assert folds == []
+
+
+def test_a_fold_is_made_by_the_class_scripts_on_its_training_sessions(monkeypatch):
+    """A refitted fold runs the fits, the intermediate-class check and the statements, in that
+    order, on exactly its training sessions and under the fold's name."""
+    calls = []
+    monkeypatch.setattr(classes, "main", lambda sessions_listed, name: calls.append(("classes", sessions_listed, name)))
+    monkeypatch.setattr(
+        intermediate_check, "main", lambda sessions_listed, name: calls.append(("intermediate_check", sessions_listed, name))
+    )
+    monkeypatch.setattr(
+        class_statements, "main", lambda sessions_listed, name: calls.append(("class_statements", sessions_listed, name))
+    )
+    name = "pooled_third_to_second_without_second"
+    replication.run_fold(["third", "first"], name)  # in the pool's order, which is not alphabetical
+    assert calls == [
+        ("classes", ["third", "first"], name), ("intermediate_check", ["third", "first"], name),
+        ("class_statements", ["third", "first"], name),
+    ]
+
+
+def test_each_refitted_fold_is_the_analysis_of_its_training_sessions(tmp_path, monkeypatch):
+    """replication.main, with the real run_fold and classes.main, writes for each refitted fold of
+    a pool of three made-up sessions listed out of alphabetical order the same fits, units,
+    summary and model as classes.main run on the fold's training sessions, written out here,
+    under a name of its own. Nothing is frozen, so every session gets a refitted fold; the
+    intermediate-class check and the statements are recorded, not run. Each session holds 9 PFC
+    units, so that each fold's 18 are fitted only in the width side check, with one or two
+    classes. Would catch the training sessions sorted or reordered on their way to the class
+    scripts."""
+    pool = ["third", "first", "second"]
+    parts = []
+    for number, session in enumerate(pool):
+        part = made_up_table(number + 3, 4, 5)
+        part["session"] = session
+        parts.append(part)
+    table = pd.concat(parts, ignore_index=True)
+
+    def load_table(sessions_listed):
+        """The made-up units of these sessions, session by session in the order given."""
+        chosen = []
+        for session in sessions_listed:
+            chosen.append(table[table.session == session])
+        return pd.concat(chosen, ignore_index=True)
+
+    outputs = tmp_path / "outputs"
+    outputs.mkdir()
+    (tmp_path / "models").mkdir()
+    (tmp_path / "analysis_plan.md").write_text("", encoding="utf-8")
+    made_up = {}
+    for session in pool:
+        made_up[session] = {"probes": {"PFC": ["PFC"]}}
+    monkeypatch.setattr(classes, "SESSIONS", made_up)
+    monkeypatch.setattr(classes, "OUTPUT_DIR", outputs)
+    monkeypatch.setattr(classes, "PROJECT_DIR", tmp_path)
+    monkeypatch.setattr(replication, "PROJECT_DIR", tmp_path)
+    monkeypatch.setattr(classes, "require_same_chain", lambda sessions_listed: None)
+    monkeypatch.setattr(classes, "adopted_settings", lambda: ({2: (0.05, 1.0)}, None))
+    monkeypatch.setattr(classes, "load_table", load_table)
+    monkeypatch.setattr(classes, "load_vectors", lambda sessions_listed, units: (np.zeros((len(units), 10)), np.arange(10)))
+    monkeypatch.setattr(classes, "plot_map", lambda *arguments: None)
+    monkeypatch.setattr(classes, "plot_waveform_pca", lambda *arguments: None)
+    calls = []
+    monkeypatch.setattr(
+        intermediate_check, "main", lambda sessions_listed, name: calls.append(("intermediate_check", sessions_listed, name))
+    )
+    monkeypatch.setattr(
+        class_statements, "main", lambda sessions_listed, name: calls.append(("class_statements", sessions_listed, name))
+    )
+    replication.main(pool)
+    folds = [
+        (["first", "second"], "pooled_third_to_second_without_third"),
+        (["third", "second"], "pooled_third_to_second_without_first"),
+        (["third", "first"], "pooled_third_to_second_without_second"),
+    ]
+    expected_calls = []
+    for training, fold in folds:
+        expected_calls.append(("intermediate_check", training, fold))
+        expected_calls.append(("class_statements", training, fold))
+    assert calls == expected_calls
+    for training, fold in folds:
+        classes.main(training, "made_up_alone")
+        for pattern in ["class_fits_{}.csv", "class_units_{}.csv", "class_summary_{}.csv", "class_model_{}.json"]:
+            alone = (outputs / pattern.format("made_up_alone")).read_bytes()
+            made = (outputs / pattern.format(fold)).read_bytes()
+            assert made == alone, (fold, pattern)
