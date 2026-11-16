@@ -402,6 +402,32 @@ def test_the_model_check_recounts_the_scaling_and_the_sessions(tmp_path, monkeyp
     assert not checks.check_class_model(sessions, "made_up_first_scaling")
 
 
+def test_the_model_check_fails_an_unmatched_seed_off_the_rule(tmp_path, monkeypatch):
+    """checks.check_class_model passes the unmatched threshold of the model that classes.main fits
+    to two made-up sessions, whose seed is the fit's seed plus 5000, and fails a seed moved by one
+    or by the next fit's 100,000 even where the threshold saved is the one that seed gives (stood
+    in for by a recount that returns the saved threshold): would catch a slip in the seeds of
+    classes.py's unmatched thresholds, which the recount from the saved seed cannot see."""
+    sessions = made_up_round(tmp_path, monkeypatch)
+    for module in [classes, checks]:
+        monkeypatch.setattr(module, "PROJECT_DIR", tmp_path)
+    monkeypatch.setattr(classes, "pool_sessions", lambda: sessions)
+    (tmp_path / "models").mkdir()
+    fit_made_up_round(monkeypatch, sessions, "made_up_pool")
+    with open(tmp_path / "class_model_made_up_pool.json", encoding="utf-8") as f:
+        model = json.load(f)
+    unmatched = model["fits"]["width"]["all_areas"]["unmatched"]
+    assert unmatched["threshold"] is not None  # a threshold, and so a seed, that the check reads
+    assert unmatched["seed"] == checks.main_fit_seed("width", "all_areas", sessions) + 5000
+    monkeypatch.setattr(checks, "threshold_recount", lambda points, classes_count, seed, rank: unmatched["threshold"])
+    assert checks.check_class_model(sessions, "made_up_pool")
+    for moved in [1, 100_000]:
+        changed = json.loads(json.dumps(model))
+        changed["fits"]["width"]["all_areas"]["unmatched"]["seed"] = unmatched["seed"] + moved
+        write_model(tmp_path, "made_up_pool", changed)
+        assert not checks.check_class_model(sessions, "made_up_pool"), moved
+
+
 def test_the_model_check_fails_a_scaling_that_no_unit_gives(tmp_path, monkeypatch, capsys):
     """checks.check_class_model fails the model that classes.main fits to two made-up sessions in
     which no unit has a rise slope, whose scaling of the rise slope is missing as its recount is,
@@ -1230,9 +1256,17 @@ def test_refit_recount_agrees(monkeypatch):
     them, or with a second test where the rules run none or without one where they run it, is
     found. A "two classes" row whose share and overlap are exactly 0.8 and 0.75 is accepted (the
     definition of *stable* says "at least"). Made-up rows of three classes show the subsets of the
-    claimed classes' stability, drawn alone, and each second reading the row decides, among them
-    claimed classes with a valley between every pair that are not stable, read as "a third
-    component, not shown to be a class"."""
+    claimed classes' stability, drawn alone, and each second reading and failed condition the row
+    decides: claimed classes with a valley between every pair that are stable read as the
+    candidate pending the intermediate-class check, also with a share and an overlap of exactly
+    0.8 and 0.75; those that are not stable (both under their marks, a share of 0.7, or an overlap
+    of 0.7) as "a third component, not shown to be a class", not stable over subsets; a pair
+    without a valley, and ICL choosing two, name those conditions. A made-up row is found with
+    another reading 2, another failed condition, the second test's data sets, gain or fits gain
+    wrong or written where it was not run, the claimed classes or their valley wrong, missing or
+    written where no claim is made, or the claimed classes' stability written where it was not
+    drawn, off the grid of the subsets or with an overlap above 1; a "two classes" row is found
+    with its two-class overlap above 1."""
     monkeypatch.setattr(replication, "TEST_REPEATS", 19)  # quick readings: the fits are the same
     monkeypatch.setattr(replication, "SUBSETS", 10)
     monkeypatch.setattr(checks, "TEST_DATA_SETS", 19)
@@ -1280,6 +1314,7 @@ def test_refit_recount_agrees(monkeypatch):
             changes.append(("held_out_reading_1", checks.TWO_COMPONENTS))
             changes.append(("held_out_two_share", 0.5))  # too few subsets choose two classes for "two classes"
             changes.append(("held_out_two_overlap", 0.5))
+            changes.append(("held_out_two_overlap", 1.5))  # an overlap above 1, read as stable
         if row["held_out_reading_2"] != "not run":
             if row["held_out_reading_2"] == "not testable":
                 changes.append(("held_out_reading_2", "no third component shown"))
@@ -1303,35 +1338,71 @@ def test_refit_recount_agrees(monkeypatch):
         (3, "two classes", "more than two classes (candidate), intermediate-class check pending"),
     ]
     three = "more than two classes (candidate), intermediate-class check pending"
-    for p_one_two, icl_classes, claimed_valley, p_two_three, subsets, readings, wrong_readings in [
-        # only the stability of the claimed classes drawn
-        (0.05, 3, 0.2, 0.05, 10, (checks.TWO_COMPONENTS, three), ["no third component shown", "not testable"]),
+    unstable = "not stable over subsets"
+    no_valley = "a pair of classes has no valley"
+    icl_fewer = "ICL chooses fewer than three"
+    met = (checks.TWO_COMPONENTS, three, "")
+    not_met = (checks.TWO_COMPONENTS, checks.THIRD_COMPONENT, unstable)
+    for p_one_two, icl_classes, claimed_valley, p_two_three, subsets, many_share, many_overlap, readings, wrong_readings in [
+        # the stability of the claimed classes drawn alone, and met
+        (0.05, 3, 0.2, 0.05, 10, 0.9, 0.9, met, ["no third component shown", "not testable", checks.THIRD_COMPONENT]),
+        (0.05, 3, 0.2, 0.05, 10, 0.8, 0.75, met, [checks.THIRD_COMPONENT]),  # on the marks: "at least"
         # the stability of the claimed classes drawn and not met
-        (0.05, 3, 0.2, 0.05, 10, (checks.TWO_COMPONENTS, checks.THIRD_COMPONENT), ["no third component shown", "not testable"]),
-        (0.05, 3, 1.0, 0.05, np.nan, (checks.TWO_COMPONENTS, checks.THIRD_COMPONENT), [three]),  # no valley there
-        (0.05, 2, np.nan, 0.05, np.nan, (checks.TWO_COMPONENTS, checks.THIRD_COMPONENT), [three]),  # ICL chooses two
-        (0.05, 3, 0.2, 0.5, np.nan, (checks.TWO_COMPONENTS, "no third component shown"), [checks.THIRD_COMPONENT]),
-        (0.5, 3, 0.2, np.nan, np.nan, ("no classes shown", "not run"), ["not testable"]),  # the first test does not reject
+        (0.05, 3, 0.2, 0.05, 10, 0.1, 0.1, not_met, ["no third component shown", "not testable", three]),
+        (0.05, 3, 0.2, 0.05, 10, 0.7, 0.9, not_met, [three]),  # the share under its mark
+        (0.05, 3, 0.2, 0.05, 10, 0.9, 0.7, not_met, [three]),  # the overlap under its mark
+        (0.05, 3, 1.0, 0.05, np.nan, np.nan, np.nan, (checks.TWO_COMPONENTS, checks.THIRD_COMPONENT, no_valley), [three]),  # no valley there
+        (0.05, 2, np.nan, 0.05, np.nan, np.nan, np.nan, (checks.TWO_COMPONENTS, checks.THIRD_COMPONENT, icl_fewer), [three]),  # ICL chooses two
+        (0.05, 3, 0.2, 0.5, np.nan, np.nan, np.nan, (checks.TWO_COMPONENTS, "no third component shown", ""), [checks.THIRD_COMPONENT]),
+        (0.5, 3, 0.2, np.nan, np.nan, np.nan, np.nan, ("no classes shown", "not run", ""), ["not testable"]),  # the first test does not reject
     ]:
+        second_ran = not pd.isna(p_two_three)
+        claimed_there = bool(second_ran and icl_classes >= 3 and p_two_three <= 0.05)
         made_up = {
             "held_out_bic_classes": 3, "held_out_icl_classes": icl_classes, "rand_index": 1.0, "held_out_two_valley": 1.0,
             "held_out_p_one_two": p_one_two, "held_out_drawn_one_two": 19, "held_out_gain_one_two": 5.0,
-            "held_out_p_two_three": p_two_three, "held_out_subsets": subsets, "held_out_two_share": np.nan,
-            "held_out_two_overlap": np.nan, "held_out_reading_1": readings[0], "held_out_reading_2": readings[1],
+            "held_out_p_two_three": p_two_three, "held_out_drawn_two_three": 19 if second_ran else np.nan,
+            "held_out_gain_two_three": 11.0 if second_ran else np.nan,
+            "held_out_fits_gain_two_three": 12.0 if second_ran else np.nan,
+            "held_out_claimed_classes": 3 if claimed_there else np.nan,
+            "held_out_many_valley": claimed_valley if claimed_there else np.nan,
+            "held_out_many_share": many_share, "held_out_many_overlap": many_overlap,
+            "held_out_subsets": subsets, "held_out_two_share": np.nan, "held_out_two_overlap": np.nan,
+            "held_out_reading_1": readings[0], "held_out_reading_2": readings[1], "held_out_failed_condition": readings[2],
         }
         recount = {
             "bic_classes": 3, "icl_classes": icl_classes, "three_eligible": True, "rand_index": 1.0, "two_valley": 1.0,
-            "claimed_valley": claimed_valley,
+            "claimed_valley": claimed_valley, "fits_gain_two_three": 12.0,
         }
         assert checks.held_out_refit_problems(made_up, recount, 0.05, 1.0) == [], readings
         changes = []
         for reading in wrong_readings:
             changes.append(("held_out_reading_2", reading))
+        for failed in ["", unstable, no_valley, icl_fewer]:  # every other text of the condition that failed
+            if failed != readings[2]:
+                changes.append(("held_out_failed_condition", failed))
         if pd.isna(subsets):
             changes.append(("held_out_subsets", 10))
+            changes.append(("held_out_many_share", 0.9))  # a stability of the claimed classes where none was drawn
         else:
             changes.append(("held_out_subsets", np.nan))
             changes.append(("held_out_subsets", 7))
+            changes.append(("held_out_many_share", 0.8025))  # not a count over the subsets
+            changes.append(("held_out_many_overlap", np.nan))
+            changes.append(("held_out_many_overlap", 1.5))  # an overlap above 1
+        if second_ran:
+            changes.append(("held_out_drawn_two_three", 7))
+            changes.append(("held_out_gain_two_three", np.nan))
+            changes.append(("held_out_fits_gain_two_three", 12.5))
+        else:
+            changes.append(("held_out_gain_two_three", 11.0))  # a number of a second test that was not run
+        if claimed_there:
+            changes.append(("held_out_claimed_classes", np.nan))
+            changes.append(("held_out_claimed_classes", 4))
+            changes.append(("held_out_many_valley", claimed_valley + 0.05))
+        else:
+            changes.append(("held_out_claimed_classes", 3))
+            changes.append(("held_out_many_valley", 0.2))
         for column, value in changes:
             changed = dict(made_up)
             changed[column] = value
@@ -1345,8 +1416,10 @@ def test_the_refit_readings_follow_a_stricter_setting():
     classes (0.85) lies between the loosest setting's level or limit and a stricter one, it
     passes the readings that class_rules.statement gives under each setting of checks.SETTINGS,
     and fails, under each setting where they differ, the readings that statement gives under the
-    loosest. Would catch a valley limit or a level of the readings taken from the loosest
-    setting."""
+    loosest. Where BIC and ICL both choose three and the p of 2 against 3 (0.03) lies between a
+    stricter level and the loosest, the classes claimed and their valley, share and overlap stay
+    in the row beside "no third component shown". Would catch a valley limit or a level of the
+    readings taken from the loosest setting, and a claim taken at the stricter level."""
     data_sets = checks.TEST_DATA_SETS + 1
     cases = [
         # BIC, ICL, three classes eligible, p of 1 against 2, two-class valley, p of 2 against 3, valley of the claimed classes
@@ -1354,6 +1427,7 @@ def test_the_refit_readings_follow_a_stricter_setting():
         (2, 2, False, 10 / data_sets, 0.85, np.nan, np.nan),
         (3, 1, True, 10 / data_sets, 0.5, 30 / data_sets, np.nan),
         (3, 3, True, 10 / data_sets, 0.5, 10 / data_sets, 0.85),
+        (3, 3, True, 10 / data_sets, 0.5, 30 / data_sets, 0.5),  # a claim at the loosest level only
     ]
     for bic, icl, three_eligible, p_one_two, two_valley, p_two_three, claimed_valley in cases:
         many_stability = np.nan
@@ -1367,16 +1441,25 @@ def test_the_refit_readings_follow_a_stricter_setting():
             "p_two_three": p_two_three, "many_valley": claimed_valley, "many_share": many_stability,
             "many_overlap": many_stability,
         }
+        second_ran = three_eligible  # the first test rejects at the loosest level in every case
+        claimed_there = bool(second_ran and min(bic, icl) >= 3 and p_two_three <= 0.05)
         row = {
             "held_out_bic_classes": bic, "held_out_icl_classes": icl, "rand_index": 1.0,
             "held_out_two_valley": two_valley, "held_out_p_one_two": p_one_two,
             "held_out_drawn_one_two": checks.TEST_DATA_SETS, "held_out_gain_one_two": 5.0,
             "held_out_p_two_three": p_two_three, "held_out_subsets": checks.STABILITY_SUBSETS,
             "held_out_two_share": 0.9, "held_out_two_overlap": 0.9,
+            "held_out_drawn_two_three": checks.TEST_DATA_SETS if second_ran else np.nan,
+            "held_out_gain_two_three": 10.0 if second_ran else np.nan,
+            "held_out_fits_gain_two_three": 10.0 if second_ran else np.nan,
+            "held_out_claimed_classes": min(bic, icl) if claimed_there else np.nan,
+            "held_out_many_valley": claimed_valley if claimed_there else np.nan,
+            "held_out_many_share": many_stability, "held_out_many_overlap": many_stability,
         }
         recount = {
             "bic_classes": bic, "icl_classes": icl, "three_eligible": three_eligible, "rand_index": 1.0,
             "two_valley": two_valley, "claimed_valley": claimed_valley,
+            "fits_gain_two_three": 10.0 if three_eligible else np.nan,
         }
         first_level, first_limit = checks.SETTINGS[0]
         loosest = class_rules.statement(numbers, first_level, first_limit, check_reading)
@@ -1386,12 +1469,16 @@ def test_the_refit_readings_follow_a_stricter_setting():
             right = dict(row)
             right["held_out_reading_1"] = readings["reading_1"]
             right["held_out_reading_2"] = readings["reading_2"]
+            right["held_out_failed_condition"] = readings["failed_condition"]
             assert checks.held_out_refit_problems(right, recount, level, valley_limit) == [], (bic, icl, level, valley_limit)
-            if readings["reading_1"] != loosest["reading_1"] or readings["reading_2"] != loosest["reading_2"]:
+            if [readings[key] for key in ["reading_1", "reading_2", "failed_condition"]] != [
+                loosest[key] for key in ["reading_1", "reading_2", "failed_condition"]
+            ]:
                 differ += 1
                 wrong = dict(row)
                 wrong["held_out_reading_1"] = loosest["reading_1"]
                 wrong["held_out_reading_2"] = loosest["reading_2"]
+                wrong["held_out_failed_condition"] = loosest["failed_condition"]
                 assert len(checks.held_out_refit_problems(wrong, recount, level, valley_limit)) > 0, (bic, icl, level, valley_limit)
         assert differ > 0, (bic, icl)  # some stricter setting reads the row otherwise
 
@@ -1426,11 +1513,215 @@ def test_refit_recount_claimed_valley_agrees(monkeypatch):
             "held_out_two_valley": recount["two_valley"], "held_out_p_one_two": 0.05, "held_out_drawn_one_two": 19,
             "held_out_gain_one_two": 5.0, "held_out_p_two_three": 0.05, "held_out_subsets": 10,
             "held_out_two_share": 1.0, "held_out_two_overlap": 1.0, "held_out_reading_1": "two classes",
-            "held_out_reading_2": checks.THIRD_COMPONENT,
+            "held_out_reading_2": checks.THIRD_COMPONENT, "held_out_failed_condition": "a pair of classes has no valley",
+            "held_out_drawn_two_three": 19, "held_out_gain_two_three": 10.0,
+            "held_out_fits_gain_two_three": recount["fits_gain_two_three"], "held_out_claimed_classes": 4,
+            "held_out_many_valley": recount["claimed_valley"], "held_out_many_share": np.nan, "held_out_many_overlap": np.nan,
         }
         assert checks.held_out_refit_problems(row, recount, 0.05, 1.0) == []
         row["held_out_reading_2"] = checks.PENDING  # rule 10 reads a third component: a pair has no valley
+        row["held_out_failed_condition"] = ""
         assert len(checks.held_out_refit_problems(row, recount, 0.05, 1.0)) > 0, seed
+
+
+def test_an_empty_detection_rate_is_accepted_only_while_its_cell_is_unfinished_or_the_analysis_is_frozen():
+    """A detection rate may be left empty in a table only while its calibration cell is
+    unfinished, the checks' own rate at the nearest size being empty too, or in a frozen analysis,
+    which keeps a rate that was empty when it was frozen (rule 11). A written rate is never
+    accepted here: its comparison with the calibration's rate decides it."""
+    assert checks.empty_rate_accepted(np.nan, np.nan, False)
+    assert not checks.empty_rate_accepted(np.nan, 0.28, False)
+    assert checks.empty_rate_accepted(np.nan, 0.28, True)
+    assert not checks.empty_rate_accepted(0.28, 0.28, True)
+    assert not checks.empty_rate_accepted(0.28, np.nan, False)
+
+
+def test_the_checks_seed_of_a_fit_is_the_class_scripts(monkeypatch):
+    """checks.main_fit_seed, the checks' own copy of the seed of a fit's main version, equals
+    classes.fit_seed for every analysis and fit of made-up sessions whose areas differ, listed in
+    either order and one alone: would catch the place of the analysis, of the fit or of the
+    version counted otherwise, or the fits listed in another order."""
+    made_up = {
+        "red": {"probes": {"PFC": ["PFC"], "HPC": ["CA3", "DG"]}},
+        "blue": {"probes": {"HPC": ["DG", "CA3"], "OFC": ["OFC"]}},
+    }
+    for module in [classes, checks]:
+        monkeypatch.setattr(module, "SESSIONS", made_up)
+    for sessions in [["red", "blue"], ["blue", "red"], ["blue"]]:
+        fits_listed = classes.fit_names(sessions)
+        assert fits_listed == checks.analysed_areas(sessions) + [checks.ALL_AREAS_FIT]
+        for analysis in classes.ANALYSES:
+            for fit in fits_listed:
+                by_code = classes.fit_seed(analysis, fit, classes.MAIN, fits_listed, [classes.MAIN, "strict check"])
+                assert checks.main_fit_seed(analysis, fit, sessions) == by_code, (sessions, analysis, fit)
+
+
+def test_the_classifier_accuracy_recount_agrees(monkeypatch):
+    """checks.classifier_accuracy_recount, the checks' own run of rule 14's classifier, gives the
+    balanced accuracy of replication.session_classifier from the same points and seed, the
+    training units first, on held-out units like the training units and on held-out units
+    shifted from them, with two repeats: would catch the folds, the class weights, the repeats or
+    the mean of the recalls taken otherwise."""
+    monkeypatch.setattr(replication, "CLASSIFIER_SHUFFLES", 9)
+    monkeypatch.setattr(replication, "CLASSIFIER_REPEATS", 2)
+    monkeypatch.setattr(checks, "CLASSIFIER_REPEATS", 2)
+    rng = np.random.default_rng(21)
+    accuracies = []
+    for shift in [0.0, 1.5]:
+        training = rng.normal(0.0, 1.0, (60, 2))
+        held_out = rng.normal(shift, 1.0, (35, 2))
+        by_code = replication.session_classifier(training, held_out, 777)
+        by_checks = checks.classifier_accuracy_recount(training, held_out, 777)
+        assert abs(by_checks - by_code["classifier_accuracy"]) <= 1e-12, shift
+        accuracies.append(by_checks)
+    assert accuracies[1] > accuracies[0] + 0.2  # the shifted units are told apart
+
+
+def test_a_refitted_fold_testable_for_three_is_not_read():
+    """Only the prospective fold's mark of a fold testable for three, gain and agreement make the
+    verdict on more than two classes (rule 14), in the code and in its recount; a refitted fold's,
+    however strong, are reported only. Would catch either taking the first row testable for three
+    as the prospective fold."""
+    candidate = "more than two classes (candidate)"
+    for prospective_three, prospective_p, expected in [
+        (False, 0.001, "not yet held out"),
+        (True, 0.9, "not replicated"),
+        (True, 0.001, "replicated in this animal"),
+    ]:
+        rows = [
+            {
+                "analysis": "two_feature", "fit": "CA3", "held_out_session": "red", "training_analysis": "pool_without_red",
+                "prospective": False, "verdict": "replicated", "testable_two": True, "testable_three": True,
+                "gain_three_over_two_p": 0.001, "training_rand_index_three": 1.0,
+            },
+            {
+                "analysis": "two_feature", "fit": "CA3", "held_out_session": "blue", "training_analysis": "pooled_red_to_green",
+                "prospective": True, "verdict": "replicated", "testable_two": True, "testable_three": prospective_three,
+                "gain_three_over_two_p": prospective_p, "training_rand_index_three": 1.0,
+            },
+        ]
+        assert replication.third_class_verdict(rows, candidate, candidate, "pool", set()) == expected
+        assert checks.third_class_verdict_recount(pd.DataFrame(rows), candidate, candidate, "pool", set()) == expected
+
+
+def made_up_claim(many):
+    """A made-up tested row of three classes claimed, with a valley between every pair (0.2) and
+    the claimed classes' stability drawn over 10 subsets with this share and overlap, and the
+    recount that goes with it, as the made-up rows of test_refit_recount_agrees. Its readings are
+    left for the caller to write."""
+    row = {
+        "held_out_bic_classes": 3, "held_out_icl_classes": 3, "rand_index": 1.0, "held_out_two_valley": 1.0,
+        "held_out_p_one_two": 0.05, "held_out_drawn_one_two": 19, "held_out_gain_one_two": 5.0,
+        "held_out_p_two_three": 0.05, "held_out_drawn_two_three": 19, "held_out_gain_two_three": 11.0,
+        "held_out_fits_gain_two_three": 12.0, "held_out_claimed_classes": 3, "held_out_many_valley": 0.2,
+        "held_out_many_share": many, "held_out_many_overlap": many, "held_out_subsets": 10,
+        "held_out_two_share": np.nan, "held_out_two_overlap": np.nan,
+        "held_out_reading_1": checks.TWO_COMPONENTS, "held_out_reading_2": "", "held_out_failed_condition": "",
+    }
+    recount = {
+        "bic_classes": 3, "icl_classes": 3, "three_eligible": True, "rand_index": 1.0, "two_valley": 1.0,
+        "claimed_valley": 0.2, "fits_gain_two_three": 12.0,
+    }
+    return row, recount
+
+
+def test_a_claim_read_with_the_other_stability_reading_is_found(monkeypatch):
+    """A made-up claim of three classes with a valley between every pair reads, stable (share and
+    overlap 0.9), the candidate pending the intermediate-class check with no condition failed,
+    and, not stable (0.1), a third component not shown to be a class, not stable over subsets.
+    Each written with the other's reading 2 and the other's failed condition together is found.
+    Would catch held_out_refit_problems accepting either reading of a claim, each with its own
+    failed condition."""
+    monkeypatch.setattr(checks, "TEST_DATA_SETS", 19)
+    monkeypatch.setattr(checks, "STABILITY_SUBSETS", 10)
+    candidate = (checks.PENDING, "")
+    not_stable = (checks.THIRD_COMPONENT, "not stable over subsets")
+    for many, right, other in [(0.9, candidate, not_stable), (0.1, not_stable, candidate)]:
+        row, recount = made_up_claim(many)
+        row["held_out_reading_2"], row["held_out_failed_condition"] = right
+        assert checks.held_out_refit_problems(row, recount, 0.05, 1.0) == [], many
+        row["held_out_reading_2"], row["held_out_failed_condition"] = other
+        assert len(checks.held_out_refit_problems(row, recount, 0.05, 1.0)) > 0, many
+
+
+def test_a_stability_off_its_grid_or_out_of_range_is_found(monkeypatch):
+    """A made-up "two classes" row whose two-class stability is drawn over 10 subsets, and a
+    made-up stable claim of three classes, pass; each is found with a share off the grid of the
+    subsets or an overlap above 1 that leaves its reading as it is (a share of 0.85, an overlap of
+    1.5). Would catch the grid of the two-class share, or the range of either overlap, left
+    unchecked."""
+    monkeypatch.setattr(checks, "TEST_DATA_SETS", 19)
+    monkeypatch.setattr(checks, "STABILITY_SUBSETS", 10)
+    two = {
+        "held_out_bic_classes": 2, "held_out_icl_classes": 2, "rand_index": 1.0, "held_out_two_valley": 0.3,
+        "held_out_p_one_two": 0.05, "held_out_drawn_one_two": 19, "held_out_gain_one_two": 5.0,
+        "held_out_p_two_three": np.nan, "held_out_drawn_two_three": np.nan, "held_out_gain_two_three": np.nan,
+        "held_out_fits_gain_two_three": np.nan, "held_out_claimed_classes": np.nan, "held_out_many_valley": np.nan,
+        "held_out_many_share": np.nan, "held_out_many_overlap": np.nan, "held_out_subsets": 10,
+        "held_out_two_share": 0.9, "held_out_two_overlap": 0.9,
+        "held_out_reading_1": "two classes", "held_out_reading_2": "not testable", "held_out_failed_condition": "",
+    }
+    two_recount = {
+        "bic_classes": 2, "icl_classes": 2, "three_eligible": False, "rand_index": 1.0, "two_valley": 0.3,
+        "claimed_valley": np.nan, "fits_gain_two_three": np.nan,
+    }
+    claim, claim_recount = made_up_claim(0.9)
+    claim["held_out_reading_2"] = checks.PENDING
+    for row, recount, changes in [
+        (two, two_recount, [("held_out_two_share", 0.85), ("held_out_two_overlap", 1.5)]),
+        (claim, claim_recount, [("held_out_many_overlap", 1.5)]),
+    ]:
+        assert checks.held_out_refit_problems(row, recount, 0.05, 1.0) == []
+        for column, value in changes:
+            changed = dict(row)
+            changed[column] = value
+            assert len(checks.held_out_refit_problems(changed, recount, 0.05, 1.0)) > 0, column
+
+
+def test_the_statements_check_fails_an_empty_finished_rate_unless_frozen(tmp_path, monkeypatch):
+    """check_class_statements passes the statements that class_statements.main writes, after
+    classes.main, for the two made-up sessions of test_replication.write_red_and_blue under a
+    setting adopted for two features (made_up_adopted: the rates of calling two classes 3 and 5
+    SD apart are empty, as the made-up calibration has no cell of those truths). With the rate
+    of calling two classes 4 SD apart, whose cell has finished, emptied in one row it fails; it
+    passes the same table where the analysis is frozen (rule 11). Would catch
+    check_class_statements accepting every empty rate, or not reading its frozen mark."""
+    outputs = tmp_path / "outputs"
+    outputs.mkdir()
+    (tmp_path / "models").mkdir()
+    for module in [classes, class_statements, checks]:
+        monkeypatch.setattr(module, "OUTPUT_DIR", outputs)
+    for module in [classes, checks]:
+        monkeypatch.setattr(module, "PROJECT_DIR", tmp_path)
+        monkeypatch.setattr(module, "SESSIONS", test_replication.RED_AND_BLUE)
+    test_replication.write_red_and_blue(outputs)
+    adopted = test_replication.made_up_adopted()
+    monkeypatch.setattr(classes, "adopted_settings", lambda: ({2: (0.05, 1.0)}, adopted))
+    monkeypatch.setattr(class_statements, "adopted_settings", lambda: ({2: (0.05, 1.0)}, adopted))
+    monkeypatch.setattr(checks, "adopted_rows", lambda: adopted)
+    monkeypatch.setattr(classes, "require_same_chain", lambda sessions_listed: None)
+    monkeypatch.setattr(classes, "load_vectors", lambda sessions_listed, units: (np.zeros((len(units), 10)), np.arange(10)))
+    monkeypatch.setattr(classes, "plot_map", lambda *arguments: None)
+    monkeypatch.setattr(classes, "plot_waveform_pca", lambda *arguments: None)
+    monkeypatch.setattr(class_statements, "TEST_REPEATS", 19)
+    monkeypatch.setattr(class_statements, "SUBSETS", 10)
+    monkeypatch.setattr(class_statements, "ProcessPoolExecutor", InProcessWorkers)
+    monkeypatch.setattr(checks, "TEST_DATA_SETS", 19)
+    monkeypatch.setattr(checks, "STABILITY_SUBSETS", 10)
+    monkeypatch.setenv("OMP_NUM_THREADS", "1")  # class_statements.main sets it; put back after the test
+    classes.main(["red", "blue"], "made_up_pool")
+    class_statements.main(["red", "blue"], "made_up_pool")
+    assert checks.check_class_statements(["red", "blue"], "made_up_pool", False)
+    path = outputs / "class_statements_made_up_pool.csv"
+    statements = pd.read_csv(path)
+    finished = list(statements.index[~statements.detect_two_at_4_sd.isna()])
+    assert len(finished) > 0  # a rate whose calibration cell has finished
+    assert statements.detect_two_at_3_sd.isna().all()  # rates whose cells are not finished, accepted empty
+    emptied = statements.copy()
+    emptied.loc[finished[0], "detect_two_at_4_sd"] = np.nan
+    emptied.to_csv(path, index=False)
+    assert not checks.check_class_statements(["red", "blue"], "made_up_pool", False)
+    assert checks.check_class_statements(["red", "blue"], "made_up_pool", True)
 
 
 def test_the_checks_word_the_readings_as_the_rule_code():
@@ -1592,19 +1883,26 @@ def test_the_fold_check_recounts_the_tables_replication_writes(tmp_path, monkeyp
     in outputs/, with every kind of row the sessions give, and the figure of the folds. The
     agreement of the training and the pooled labels is taken on each fold's training units. It
     fails the tables with one cell changed: a tested row's verdict, its agreement of the training
-    and the pooled labels, its number of classes by ICL, its refit's reading 2, its seed made not
-    a whole number, an end of a gain's interval at the gain itself (the width of the brackets at
-    the pipeline's 9,999 resamples is tested in test_gain_recount_agrees), its classifier's mark,
-    counts, accuracy and p, its unmatched units, share and p, its class counts and shares p, its
-    gains, a detection rate where the calibration has none, a row's mark of the prospective fold,
-    its mark of a fold testable for three, a number in a row that holds only its reason; the
-    summary's verdict, its frozen reading and its detection rates. It fails the refit's reading 1
-    changed with the verdict and the summary following it, a fold's mark of a testable fold for
-    two classes changed with the summary following it, a row left out, a row moved out of its
-    place, two rows of the second fold swapped, a row of a session not in the pool with the
-    summary counting it, a refitted fold without one of its tables, of the eight that FOLD_TABLES
-    names, and outputs/ without the pooled analysis's model, statements or fits table or without
-    the summary of the folds."""
+    and the pooled labels, its number of classes by ICL, its refit's reading 2, its refit's failed
+    condition, claimed classes or claimed stability where none is claimed, its seed made not a
+    whole number or off the seed rule (the fold's seed plus 1000) by one or by the next fit's
+    100,000, an end of a gain's interval at the gain itself (the width of the brackets at the
+    pipeline's 9,999 resamples is tested in test_gain_recount_agrees), its classifier's mark,
+    counts, accuracy (out of range, or 0.01 off the accuracy run again) and p, its unmatched
+    units, share and p, its class counts and shares p, its gains, a detection rate where the
+    calibration has none, a row's mark of the prospective fold, its mark of a fold testable for
+    three, a number in a row that holds only its reason, any of the 22 cells of a refit in the
+    tested row whose refit was not run (blue's CA3); the summary's verdict, its frozen reading and
+    its detection rates. It fails, as a FAIL and not an exception, a fold table without one of the
+    columns of the refit's failed condition, second test, claimed classes and their stability, as
+    a table written before those columns lacks them. It fails the refit's reading 1 changed with
+    the verdict and the summary following it, a fold's mark of a testable fold for two classes
+    changed with the summary following it, a rate left empty although its calibration cell has
+    finished, with the summary following it (and passes that rate once the pool is frozen), a row
+    left out, a row moved out of its place, two rows of the second fold swapped, a row of a
+    session not in the pool with the summary counting it, a refitted fold without one of its
+    tables, of the eight that FOLD_TABLES names, and outputs/ without any table of the pooled
+    analysis or without the summary of the folds."""
     outputs = tmp_path / "outputs"
     outputs.mkdir()
     (tmp_path / "models").mkdir()
@@ -1643,6 +1941,12 @@ def test_the_fold_check_recounts_the_tables_replication_writes(tmp_path, monkeyp
         fits.to_csv(outputs / f"class_fits_{name}.csv", index=False)
     for pattern in ["class_units_{}.csv", "class_summary_{}.csv", "class_intermediate_{}.csv", "class_versions_{}.csv", "class_agreement_{}.csv"]:
         (outputs / pattern.format(fold)).write_text("analysis,fit\n", encoding="utf-8")
+    pooled_tables = [  # the pooled analysis's other tables, which rule 14's order writes before the folds
+        "class_units_{}.csv", "class_summary_{}.csv", "class_intermediate_{}.csv", "class_versions_{}.csv",
+        "class_agreement_{}.csv", "class_outside_{}.csv", "class_outside_by_class_{}.csv",
+    ]
+    for pattern in pooled_tables:
+        (outputs / pattern.format("pooled_red_to_blue")).write_text("analysis,fit\n", encoding="utf-8")
     adopted = test_replication.made_up_adopted()
     monkeypatch.setattr(replication, "adopted_settings", lambda: ({2: (0.05, 1.0)}, adopted))
     monkeypatch.setattr(checks, "adopted_rows", lambda: adopted)
@@ -1702,11 +2006,17 @@ def test_the_fold_check_recounts_the_tables_replication_writes(tmp_path, monkeyp
         (red_pfc, "held_out_icl_classes", rows.loc[red_pfc, "held_out_icl_classes"] + 1),
         (red_pfc, "held_out_reading_2", "no third component shown"),
         (red_pfc, "refit_seed", rows.loc[red_pfc, "refit_seed"] + 0.5),
+        (red_pfc, "refit_seed", rows.loc[red_pfc, "refit_seed"] + 1),  # a whole number off the seed rule
+        (blue_pfc, "refit_seed", rows.loc[blue_pfc, "refit_seed"] + 100_000),  # the seed of the next fit
+        (red_pfc, "held_out_failed_condition", "not stable over subsets"),  # a condition where reading 2 names none
+        (red_pfc, "held_out_many_share", 0.9),  # a stability of claimed classes where no claim is made
+        (red_pfc, "held_out_claimed_classes", 3),
         (red_pfc, "gain_two_over_one_low", rows.loc[red_pfc, "gain_two_over_one_gain"]),  # an interval end at the gain
         (blue_pfc, "sessions_differ", True),
         (blue_pfc, "classifier_shuffles", 40),
         (blue_pfc, "classifier_repeats", 2),
         (blue_pfc, "classifier_accuracy", 1.5),
+        (blue_pfc, "classifier_accuracy", rows.loc[blue_pfc, "classifier_accuracy"] + 0.01),
         (blue_pfc, "classifier_p", 0.9125),  # off the grid of 1/40
         (red_pfc, "unmatched_p", 0.5),
         (red_pfc, "unmatched_units", rows.loc[red_pfc, "unmatched_units"] + 1),
@@ -1725,6 +2035,30 @@ def test_the_fold_check_recounts_the_tables_replication_writes(tmp_path, monkeyp
         changed[column] = changed[column].astype(object)
         changed.loc[place, column] = value
         assert check_fails(rows_path, changed), column
+    refit_cells = [  # the cells of the held-out session fitted alone, empty in blue's CA3 row (refit not run)
+        "held_out_reading_1", "held_out_reading_2", "held_out_failed_condition", "held_out_bic_classes",
+        "held_out_icl_classes", "held_out_p_one_two", "held_out_drawn_one_two", "held_out_gain_one_two",
+        "held_out_two_valley", "held_out_two_share", "held_out_two_overlap", "held_out_p_two_three",
+        "held_out_drawn_two_three", "held_out_gain_two_three", "held_out_fits_gain_two_three", "held_out_claimed_classes",
+        "held_out_many_valley", "held_out_many_share", "held_out_many_overlap", "held_out_subsets", "refit_seed",
+        "rand_index",
+    ]
+    assert checks.REFIT_COLUMNS == refit_cells
+    for column in refit_cells:
+        assert pd.isna(rows.loc[blue_ca3, column]), column
+        value = 2
+        if column in ["held_out_reading_1", "held_out_reading_2", "held_out_failed_condition"]:
+            value = "two classes"
+        changed = rows.copy()
+        changed[column] = changed[column].astype(object)
+        changed.loc[blue_ca3, column] = value
+        assert check_fails(rows_path, changed), column
+    for column in [  # the columns that a fold table written before them lacks (step 5's first, for one)
+        "held_out_failed_condition", "held_out_drawn_two_three", "held_out_gain_two_three",
+        "held_out_fits_gain_two_three", "held_out_claimed_classes", "held_out_many_valley",
+        "held_out_many_share", "held_out_many_overlap",
+    ]:
+        assert check_fails(rows_path, rows.drop(columns=[column])), column  # a FAIL, not an exception
     assert check_fails(rows_path, rows.drop(index=blue_ca3))
     assert check_fails(rows_path, pd.concat([rows.drop(index=blue_pfc), rows.loc[[blue_pfc]]]))  # a row moved to the end
     order = list(rows.index)
@@ -1768,6 +2102,21 @@ def test_the_fold_check_recounts_the_tables_replication_writes(tmp_path, monkeyp
     counted_once.loc[pfc, "replicated_folds"] = 1
     counted_once.loc[pfc, "two_classes_folds"] = "1 of 1 testable folds (of 2)"
     assert both_fail(unmarked, counted_once)
+    emptied = rows.copy()  # a rate whose calibration cell has finished (84 of 300 at 51 units) left empty...
+    emptied.loc[red_pfc, "detect_two_at_4_sd"] = np.nan
+    without_it = summary.copy()  # ...with the summary following it
+    without_it["fold_detection"] = without_it["fold_detection"].astype(object)
+    parts = []
+    for place in [red_pfc, blue_pfc]:
+        rates = replication.detection_text(emptied.loc[place].to_dict())
+        if rates != "":
+            parts.append(f"{emptied.loc[place, 'held_out_session']}: {rates}")
+    without_it.loc[pfc, "fold_detection"] = "; ".join(parts)
+    assert both_fail(emptied, without_it)
+    frozen_record = tmp_path / "models" / "class_replication_pooled_red_to_blue.csv"
+    frozen_record.write_text("", encoding="utf-8")
+    assert not both_fail(emptied, without_it)  # a frozen pool keeps a rate that was empty when it was frozen
+    frozen_record.unlink()
     blue_dg = rows.index[(rows.held_out_session == "blue") & (rows.analysis == "two_feature") & (rows.fit == "DG")][0]
     green = rows.loc[[blue_dg]].copy()  # a fold of a session not in the pool, counted in the summary as well
     green["held_out_session"] = "green"
@@ -1797,10 +2146,13 @@ def test_the_fold_check_recounts_the_tables_replication_writes(tmp_path, monkeyp
     assert not checks.check_leave_out(["red", "blue"])
     versions_path.write_text("analysis,fit\n", encoding="utf-8")
     assert checks.check_leave_out(["red", "blue"])
-    for file_name in [
+    needed = [
         "class_model_pooled_red_to_blue.json", "class_statements_pooled_red_to_blue.csv",
         "class_fits_pooled_red_to_blue.csv", "class_replication_summary_pooled_red_to_blue.csv",
-    ]:  # the pooled analysis's model, statements and fits table, and the summary of the folds
+    ]
+    for pattern in pooled_tables:
+        needed.append(pattern.format("pooled_red_to_blue"))
+    for file_name in needed:  # every table of the pooled analysis, and the summary of the folds
         file_path = outputs / file_name
         kept = file_path.read_bytes()
         file_path.unlink()
@@ -1892,6 +2244,11 @@ def test_the_fold_check_recounts_claims_settings_gates_and_fits_not_converged(tm
         "analysis": ["two_feature"], "fit": ["PFC"], "version": ["main"], "status": ["fitted"], "converged": [True],
     })
     pooled_fits.to_csv(outputs / "class_fits_pooled_red_to_blue.csv", index=False)
+    for pattern in [  # the pooled analysis's other tables, which check_leave_out needs once the folds are written
+        "class_units_{}.csv", "class_summary_{}.csv", "class_intermediate_{}.csv", "class_versions_{}.csv",
+        "class_agreement_{}.csv", "class_outside_{}.csv", "class_outside_by_class_{}.csv",
+    ]:
+        (outputs / pattern.format("pooled_red_to_blue")).write_text("analysis,fit\n", encoding="utf-8")
     adopted = test_replication.made_up_adopted()
     at_45 = adopted[adopted.units == 51].copy()
     at_45["units"] = 45
@@ -1924,14 +2281,181 @@ def test_the_fold_check_recounts_claims_settings_gates_and_fits_not_converged(tm
     settings = []
     row_problems = checks.held_out_row_problems
 
-    def row_problems_kept(row, saved_fit, analysis, training_points, held_out_points, calibration, level, valley_limit):
+    def row_problems_kept(row, saved_fit, analysis, training_points, held_out_points, calibration, level, valley_limit, seed, frozen):
         """The checks' recount of a tested row, keeping the setting it reads the row under."""
         settings.append((row["held_out_session"], row["fit"], level, valley_limit))
-        return row_problems(row, saved_fit, analysis, training_points, held_out_points, calibration, level, valley_limit)
+        return row_problems(
+            row, saved_fit, analysis, training_points, held_out_points, calibration, level, valley_limit, seed, frozen
+        )
 
     monkeypatch.setattr(checks, "held_out_row_problems", row_problems_kept)
     assert checks.check_leave_out(["red", "blue"])
     assert sorted(settings) == [("blue", "PFC", 0.05, 1.0), ("red", "PFC", 0.04, 0.999)]
+
+
+# Three made-up sessions in the order received; green analyses the hippocampal probe only. The fits
+# of green and blue are CA3, DG, PFC and all areas; sorted (blue, green) they list CA3 second, and
+# the pool's fits (red analyses OFC) list it third.
+RED_GREEN_BLUE = {
+    "red": {"probes": {"PFC": ["PFC", "OFC"], "HPC": ["CA3", "DG"]}},
+    "green": {"probes": {"HPC": ["CA3", "DG"]}},
+    "blue": {"probes": {"PFC": ["PFC"], "HPC": ["CA3", "DG"]}},
+}
+# (session, probe, area, narrow units, broad units, seed of made_up_table) of green's units
+GREEN_UNITS = [("green", "HPC", "CA3", 15, 20, 38), ("green", "HPC", "DG", 14, 21, 39)]
+
+
+def test_a_fold_seed_comes_from_its_training_sessions_fits_in_their_order(tmp_path, monkeypatch):
+    """replication.main holds red, green and blue out in turn, nothing frozen, each on a refitted
+    fold of the other two. Red's 35 CA3 units are held out on green and blue, whose fits list CA3
+    first: the refit's seed is 500,000,000 + 10,000,000 (two features) + 100,000 (the first fit)
+    + 1000. check_leave_out passes the tables written. Would catch the fold's seed taken from the
+    pool's fits (CA3 third) or from the training sessions sorted (CA3 second), in replication.py or
+    in checks.py."""
+    outputs = tmp_path / "outputs"
+    outputs.mkdir()
+    (tmp_path / "models").mkdir()
+    (tmp_path / "analysis_plan.md").write_text("", encoding="utf-8")
+    for module in [classes, class_statements, replication, checks]:
+        monkeypatch.setattr(module, "OUTPUT_DIR", outputs)
+    for module in [replication, checks, class_calibration, classes]:
+        monkeypatch.setattr(module, "PROJECT_DIR", tmp_path)
+    for module in [classes, checks]:
+        monkeypatch.setattr(module, "SESSIONS", RED_GREEN_BLUE)
+    monkeypatch.setattr(test_replication, "RED_AND_BLUE", RED_GREEN_BLUE)
+    monkeypatch.setattr(test_replication, "RED_AND_BLUE_UNITS", test_replication.RED_AND_BLUE_UNITS + GREEN_UNITS)
+    test_replication.quick_held_out_tests(monkeypatch)
+    for name, value in [
+        ("TEST_DATA_SETS", 19), ("STABILITY_SUBSETS", 10), ("CLASSIFIER_SHUFFLES", 39), ("CLASSIFIER_REPEATS", 1),
+        ("GAIN_RESAMPLES", 999), ("REPLICATION_SHUFFLES", 99), ("OWN_RESAMPLES", 2000),
+    ]:
+        monkeypatch.setattr(checks, name, value)
+    test_replication.write_red_and_blue(outputs)
+    pool = ["red", "green", "blue"]
+    table = classes.load_table(pool)
+    fitted = {  # the pooled analysis and its three refitted folds
+        "pooled_red_to_blue": pool, "pooled_red_to_blue_without_red": ["green", "blue"],
+        "pooled_red_to_blue_without_green": ["red", "blue"], "pooled_red_to_blue_without_blue": ["red", "green"],
+    }
+    seed = 2
+    for name, sessions_fitted in fitted.items():
+        model = test_replication.made_up_two_feature_model(table, sessions_fitted, seed)
+        seed += 1
+        with open(outputs / f"class_model_{name}.json", "w", encoding="utf-8") as f:
+            json.dump(model, f)
+        statements = test_replication.made_up_statements(model, "two classes", "no third component shown")
+        statements.to_csv(outputs / f"class_statements_{name}.csv", index=False)
+        fits = pd.DataFrame({
+            "analysis": ["two_feature"], "fit": ["PFC"], "version": ["main"], "status": ["fitted"], "converged": [True],
+        })
+        fits.to_csv(outputs / f"class_fits_{name}.csv", index=False)
+        for pattern in [
+            "class_units_{}.csv", "class_summary_{}.csv", "class_intermediate_{}.csv", "class_versions_{}.csv",
+            "class_agreement_{}.csv",
+        ]:
+            (outputs / pattern.format(name)).write_text("analysis,fit\n", encoding="utf-8")
+    for pattern in ["class_outside_{}.csv", "class_outside_by_class_{}.csv"]:
+        (outputs / pattern.format("pooled_red_to_blue")).write_text("analysis,fit\n", encoding="utf-8")
+    adopted = test_replication.made_up_adopted()
+    monkeypatch.setattr(replication, "adopted_settings", lambda: ({2: (0.05, 1.0)}, adopted))
+    monkeypatch.setattr(checks, "adopted_rows", lambda: adopted)
+    monkeypatch.setattr(classes, "require_same_chain", lambda sessions_listed: None)
+    monkeypatch.setattr(replication, "run_fold", lambda training, name: None)  # its tables are written above
+    monkeypatch.setattr(replication, "ProcessPoolExecutor", InProcessWorkers)
+    monkeypatch.setattr(replication, "plot_panels", lambda pool_name, panels: None)
+    replication.main(pool)
+    rows = pd.read_csv(outputs / "class_replication_pooled_red_to_blue.csv")
+    red_ca3 = rows[(rows.held_out_session == "red") & (rows.analysis == "two_feature") & (rows.fit == "CA3")].iloc[0]
+    assert red_ca3.training_analysis == "pooled_red_to_blue_without_red"
+    assert red_ca3.refit_seed == 500_000_000 + 10_000_000 + 100_000 + 1000
+    assert checks.check_leave_out(pool)
+
+
+def test_the_statements_check_counts_a_rate_kept_empty_by_the_freeze_apart(tmp_path, monkeypatch, capsys):
+    """check_class_statements on one made-up two-feature fit of 51 units in its three tested
+    versions, with every recount other than the detection rates stood in for. A rate left empty
+    while its calibration cell is unfinished is counted as pending, in a frozen analysis too; a
+    rate left empty whose cell has finished fails the check, and passes in a frozen analysis,
+    counted as kept empty by the freeze and not as pending. Would catch the frozen mark not used,
+    or a rate kept empty by the freeze counted as pending."""
+    monkeypatch.setattr(checks, "OUTPUT_DIR", tmp_path)
+    keys = []
+    for unit in range(51):
+        keys.append(f"first PFC {unit}")
+    features = pd.DataFrame({"trough_to_peak_ms": np.linspace(0.2, 0.8, 51)}, index=keys)
+    monkeypatch.setattr(checks, "load_round", lambda sessions: (None, features, None, None))
+    monkeypatch.setattr(checks, "analysed_areas", lambda sessions: ["PFC"])
+    monkeypatch.setattr(checks, "version_keys", lambda *arguments: keys)
+    monkeypatch.setattr(checks, "gated_sessions_recount", lambda *arguments: ["first"])
+    monkeypatch.setattr(checks, "no_claim_reason_recount", lambda *arguments: "")
+    monkeypatch.setattr(checks, "scaled_points", lambda *arguments: np.zeros((51, 2)))
+    monkeypatch.setattr(checks, "statement_number_problems", lambda *arguments: [])
+    monkeypatch.setattr(
+        checks, "expected_readings", lambda row, level, valley_limit, check: (row.reading_1, row.reading_2, row.failed_condition)
+    )
+    calibration_rows = []
+    for truth, counted in checks.DETECTION_TRUTHS.values():
+        calibration_rows.append({
+            "dimensions": 2, "truth": truth, "units": 51, "repeats_planned": 100, "repeats_done": 100,
+            "level": 0.05, "valley_limit": 1.0, "two_classes": 28, "more_than_two": 3,
+        })
+    finished = pd.DataFrame(calibration_rows)
+    unfinished = finished.copy()
+    unfinished.loc[unfinished.truth == "two_classes", "repeats_done"] = 99
+    fits_rows = []
+    statement_rows = []
+    for version in checks.TESTED_VERSIONS:
+        for classes_count, bic in [(1, 300.0), (2, 310.0)]:
+            fits_rows.append({
+                "analysis": "two_feature", "fit": "PFC", "version": version, "status": "fitted", "classes": classes_count,
+                "units": 51, "bic": bic, "icl": bic, "smallest_class": 20, "dip": 0.05, "dip_p": 0.3,
+            })
+        fragile = np.nan
+        if version == "main":
+            fragile = False
+        row = {
+            "analysis": "two_feature", "fit": "PFC", "version": version, "level": 0.05, "valley_limit": 1.0,
+            "units": 51, "reading_1": "no classes shown", "reading_2": "not run", "failed_condition": "",
+            "fragile_reading_1": fragile, "fragile_reading_2": fragile, "extra_classes": "",
+        }
+        for column in checks.STATEMENT_NUMBERS:
+            row[column] = np.nan
+        row.update({
+            "eligible": "1 2", "bic_classes": 1, "icl_classes": 1, "two_eligible": True, "three_eligible": False,
+            "dip": 0.05, "dip_p": 0.3,
+        })
+        for column, (truth, counted) in checks.DETECTION_TRUTHS.items():
+            row[column] = 28 / 100
+            if counted == "more_than_two":
+                row[column] = 3 / 100
+        statement_rows.append(row)
+    pd.DataFrame(fits_rows).to_csv(tmp_path / "class_fits_made_up.csv", index=False)
+    statements = pd.DataFrame(statement_rows)
+    statements.loc[0, "detect_two_at_4_sd"] = np.nan  # the main version's rate of the cell two_classes at 51 units
+    saved = {"numbers": {"2": {}}}
+    model = {"scaling": {}, "fits": {"two_feature": {"PFC": {
+        "numbers": {"2": {}}, "other_versions": {"strict check": saved, "SNR-only check": saved},
+    }}}}
+    with open(tmp_path / "class_model_made_up.json", "w", encoding="utf-8") as f:
+        json.dump(model, f)
+    monkeypatch.setattr(checks, "adopted_rows", lambda: finished)
+    statements.to_csv(tmp_path / "class_statements_made_up.csv", index=False)
+    assert not checks.check_class_statements(["first"], "made_up", False)
+    assert capsys.readouterr().out == "FAIL  class statements: 1 problems, first: two_feature PFC main: detect_two_at_4_sd\n"
+    assert checks.check_class_statements(["first"], "made_up", True)
+    assert capsys.readouterr().out == (
+        "PASS  class statements: 3 statements of 1 fits re-derived; 0 detection rates pending; "
+        "1 kept empty by the freeze; 0 fits waited for a size calibrated since\n"
+    )
+    monkeypatch.setattr(checks, "adopted_rows", lambda: unfinished)
+    statements.loc[[1, 2], "detect_two_at_4_sd"] = np.nan  # every rate of that cell, now unfinished
+    statements.to_csv(tmp_path / "class_statements_made_up.csv", index=False)
+    for frozen in [False, True]:
+        assert checks.check_class_statements(["first"], "made_up", frozen)
+        assert capsys.readouterr().out == (
+            "PASS  class statements: 3 statements of 1 fits re-derived; 3 detection rates pending; "
+            "0 kept empty by the freeze; 0 fits waited for a size calibrated since\n"
+        )
 
 
 def test_every_later_chain_table_is_checked(tmp_path, monkeypatch):
@@ -2043,6 +2567,8 @@ def test_checks_main_checks_the_chain_the_pooled_tables_and_the_folds(tmp_path, 
             elif check_name == "check_class_outside":
                 if name == "pooled_first_to_second":
                     expected.append((fitted, name, recordings))
+            elif check_name == "check_class_statements":
+                expected.append((fitted, name, False))  # the pool is not frozen, and its folds take its mark
             else:
                 expected.append((fitted, name))
         assert calls[check_name] == expected, check_name
@@ -2103,5 +2629,27 @@ def test_checks_main_on_one_session_checks_its_own_class_tables(monkeypatch, cap
         expected = (["first"], "first")
         if check_name in ["check_class_outside", "check_class_intermediate"]:
             expected = (["first"], "first", recordings)
+        if check_name == "check_class_statements":
+            expected = (["first"], "first", False)  # nothing of "first" is frozen in this project
         assert calls[check_name] == [expected], check_name
     assert calls["check_leave_out"] == [(["first"],)]
+
+
+def test_checks_main_gives_the_statements_check_the_frozen_mark_of_the_pool(tmp_path, monkeypatch, capsys):
+    """Where models/ holds a file of the pool's frozen record, checks.main gives
+    check_class_statements the mark True for the pool's statements and for each refitted fold's,
+    whose tables replication.py writes no more once the pool is frozen: a frozen analysis keeps a
+    detection rate that was empty when it was frozen (rule 11). Would catch the mark taken as
+    False whatever models/ holds, or a fold given the mark of its own training sessions."""
+    monkeypatch.setattr(checks, "PROJECT_DIR", tmp_path)
+    (tmp_path / "models").mkdir()
+    (tmp_path / "models" / "class_replication_pooled_first_to_second.csv").write_text("", encoding="utf-8")
+    calls = recorded_calls(monkeypatch, ["first", "second"])
+    capsys.readouterr()
+    given = []
+    for arguments in calls["check_class_statements"]:
+        given.append((arguments[1], arguments[2]))
+    assert given == [
+        ("pooled_first_to_second", True), ("pooled_first_to_second_without_first", True),
+        ("pooled_first_to_second_without_second", True),
+    ]

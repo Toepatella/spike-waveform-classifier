@@ -574,7 +574,8 @@ def plot_map(name, analysis, fit, main, assigned, fit_rows, scaling, vectors, ti
     bottom[1].plot(counts, [row["bic"] for row in main_rows], marker="o", label="BIC")
     bottom[1].plot(counts, [row["icl"] for row in main_rows], marker="s", label="ICL")
     bottom[1].set_xticks(counts)
-    bottom[1].set_xlabel("number of classes (lower is better)")
+    bottom[1].set_xlabel("number of classes")
+    bottom[1].set_ylabel("BIC and ICL (lower is better)")
     bottom[1].legend(fontsize=7)
     for label in sorted(np.unique(labels)):
         chosen = labels == label

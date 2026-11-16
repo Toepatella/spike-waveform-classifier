@@ -62,10 +62,12 @@ REPLICATION_COLUMNS = (
     + [f"gain_three_over_two_{entry}" for entry in ["gain", "low", "high", "p", "share_of_largest"]]
     + [
         "classifier_accuracy", "classifier_p", "classifier_shuffles", "classifier_repeats", "sessions_differ",
-        "held_out_reading_1", "held_out_reading_2", "held_out_bic_classes", "held_out_icl_classes",
-        "held_out_p_one_two", "held_out_drawn_one_two", "held_out_gain_one_two", "held_out_two_valley",
-        "held_out_two_share", "held_out_two_overlap", "held_out_p_two_three", "held_out_subsets", "refit_seed",
-        "rand_index", "training_rand_index_two", "training_rand_index_three",
+        "held_out_reading_1", "held_out_reading_2", "held_out_failed_condition", "held_out_bic_classes",
+        "held_out_icl_classes", "held_out_p_one_two", "held_out_drawn_one_two", "held_out_gain_one_two",
+        "held_out_two_valley", "held_out_two_share", "held_out_two_overlap", "held_out_p_two_three",
+        "held_out_drawn_two_three", "held_out_gain_two_three", "held_out_fits_gain_two_three",
+        "held_out_claimed_classes", "held_out_many_valley", "held_out_many_share", "held_out_many_overlap",
+        "held_out_subsets", "refit_seed", "rand_index", "training_rand_index_two", "training_rand_index_three",
     ]
     + list(DETECTION_COLUMNS)
 )
@@ -234,13 +236,18 @@ def session_classifier(training_points, held_out_points, seed):
 
 def refit(points, counts, seed, level, valley_limit, training_two):
     """The held-out units fitted on their own. Returns a dict: their two readings under the
-    setting; the numbers of classes by BIC and by ICL; the first test's p, the simulated data sets
-    it rests on and its gain; the valley of the two-class fit and its stability (the share of the
-    stability subsets that choose two classes or more, and the lowest of its classes' mean
-    Jaccard overlaps over those subsets); the second test's p; how many stability subsets the
-    readings rest on (empty where none were drawn); the seed of the fits; and the adjusted Rand
-    index of their own two-class labels against the training two-class mixture's labels of the
-    same units."""
+    setting, and the first condition that failed where reading 2 is a third component not shown
+    to be a class (rule 10; "" otherwise); the numbers of classes by BIC and by ICL; the first
+    test's p, the simulated data sets it rests on and its gain; the valley of the two-class fit
+    and its stability (the share of the stability subsets that choose two classes or more, and
+    the lowest of its classes' mean Jaccard overlaps over those subsets); the second test's p,
+    data sets and gain, with the gain between the fits of two and three classes beside it (empty
+    where the second test was not run); the classes claimed (the smaller of the choices by BIC and
+    by ICL, where it is three or more and the second test rejects at the loosest level), their
+    largest valley ratio and their stability (empty where not computed); how many stability
+    subsets the readings rest on (empty where none were drawn); the seed of the fits; and the
+    adjusted Rand index of their own two-class labels against the training two-class mixture's
+    labels of the same units."""
     numbers, fits = decide(points, counts, seed, TEST_REPEATS, SUBSETS, None)
     check_reading = ""
     if not np.isnan(numbers["claimed_classes"]):
@@ -251,13 +258,21 @@ def refit(points, counts, seed, level, valley_limit, training_two):
     subsets = np.nan  # the stability subsets the readings rest on, where any were drawn
     if not (np.isnan(numbers["two_share"]) and np.isnan(numbers["many_share"])):
         subsets = SUBSETS
+    fits_gain_two_three = np.nan  # the gain between the fits of two and three classes, as the statements give it
+    if not np.isnan(numbers["gain_two_three"]):  # the second test was run
+        fits_gain_two_three = 2 * (fits[3]["log_likelihood"] - fits[2]["log_likelihood"])
     return {
         "held_out_reading_1": readings["reading_1"], "held_out_reading_2": readings["reading_2"],
+        "held_out_failed_condition": readings["failed_condition"],
         "held_out_bic_classes": numbers["bic_classes"], "held_out_icl_classes": numbers["icl_classes"],
         "held_out_p_one_two": numbers["p_one_two"], "held_out_drawn_one_two": numbers["drawn_one_two"],
         "held_out_gain_one_two": numbers["gain_one_two"], "held_out_two_valley": numbers["two_valley"],
         "held_out_two_share": numbers["two_share"], "held_out_two_overlap": numbers["two_overlap"],
-        "held_out_p_two_three": numbers["p_two_three"], "held_out_subsets": subsets, "refit_seed": seed,
+        "held_out_p_two_three": numbers["p_two_three"], "held_out_drawn_two_three": numbers["drawn_two_three"],
+        "held_out_gain_two_three": numbers["gain_two_three"], "held_out_fits_gain_two_three": fits_gain_two_three,
+        "held_out_claimed_classes": numbers["claimed_classes"], "held_out_many_valley": numbers["many_valley"],
+        "held_out_many_share": numbers["many_share"], "held_out_many_overlap": numbers["many_overlap"],
+        "held_out_subsets": subsets, "refit_seed": seed,
         "rand_index": float(adjusted_rand_score(training_labels, own_labels)),
     }
 
@@ -724,8 +739,9 @@ def fold_line(row):
     """One fold's line under its analysis and area's verdicts: the session held out and its
     verdict; for a row with a transfer also its held-out units, its rates of calling two classes
     3, 4 and 5 SD apart at the calibrated size nearest its own where there are any
-    (detection_text), and its unmatched units
-    with their p where the training model has a threshold."""
+    (detection_text), its unmatched units with their p where the training model has a threshold,
+    and "sessions differ" with the classifier's p where the row is marked (rule 14, *Freezing*:
+    the pooled analysis is frozen only after a dated decision on each such row)."""
     details = []
     if "held_out_units" in row:
         details.append(f"{row['held_out_units']} units")
@@ -737,6 +753,8 @@ def fold_line(row):
         if not pd.isna(row["unmatched_p"]):
             unmatched = unmatched + f", p {row['unmatched_p']:.3g}"
         details.append(unmatched)
+    if row.get("sessions_differ") is True:
+        details.append(f"sessions differ: classifier p {row['classifier_p']:.3g}")
     line = f"  {row['held_out_session']} held out: {row['verdict']}"
     if len(details) > 0:
         line = line + " (" + "; ".join(details) + ")"

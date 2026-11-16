@@ -144,9 +144,11 @@ def test_the_refit_of_a_held_out_session(monkeypatch):
     """Held-out units with the same two groups as the training mixture read "two classes", rest on
     the stability subsets, give the numbers behind their readings (the numbers of classes by BIC
     and by ICL, the first test's gain, the two-class valley, share and overlap, the second test's
-    p) and agree with the training labels. One group only reads "no classes shown", draws no
-    subsets, and has no share, overlap or second test. Would catch subsets written where none
-    were drawn."""
+    p, data sets and gain, with the gain between the fits of two and three classes beside it) and
+    agree with the training labels; no third class is claimed, so no condition failed and no
+    claimed classes, valley or stability are written. One group only reads "no classes shown",
+    draws no subsets, and has no share, overlap or second test. Would catch subsets written where
+    none were drawn, or the second test's numbers left out or written where it was not run."""
     monkeypatch.setattr(replication, "TEST_REPEATS", 19)
     monkeypatch.setattr(replication, "SUBSETS", 10)
     training_two = fit_mixture(two_groups(1, [40, 60], 6.0), 2, 20, 0)
@@ -160,12 +162,20 @@ def test_the_refit_of_a_held_out_session(monkeypatch):
     assert result["held_out_two_valley"] < 0.5
     assert not np.isnan(result["held_out_two_share"]) and not np.isnan(result["held_out_two_overlap"])
     assert 0 < result["held_out_p_two_three"] <= 1  # the first test rejects and three classes are eligible
+    assert result["held_out_drawn_two_three"] == 19
+    assert not np.isnan(result["held_out_gain_two_three"]) and not np.isnan(result["held_out_fits_gain_two_three"])
+    assert result["held_out_failed_condition"] == ""
+    for name in ["claimed_classes", "many_valley", "many_share", "many_overlap"]:
+        assert np.isnan(result[f"held_out_{name}"]), name
     one_group = two_groups(3, [60, 0], 0.0)
     result = replication.refit(one_group, [1, 2, 3], 0, 0.05, 1.0, training_two)
     assert result["held_out_reading_1"] == "no classes shown"
     assert np.isnan(result["held_out_subsets"])  # no stability was drawn
     assert np.isnan(result["held_out_two_share"]) and np.isnan(result["held_out_two_overlap"])
     assert np.isnan(result["held_out_p_two_three"])
+    for name in ["drawn_two_three", "gain_two_three", "fits_gain_two_three", "claimed_classes", "many_valley"]:
+        assert np.isnan(result[f"held_out_{name}"]), name
+    assert result["held_out_failed_condition"] == ""
 
 
 def test_the_refit_reads_the_training_valley_limit(monkeypatch):
@@ -173,9 +183,15 @@ def test_the_refit_reads_the_training_valley_limit(monkeypatch):
     training statements), here numbers fixed in place of decide's: a stable two-class fit with a
     valley of 0.9 reads "two components" under a limit of 0.8 and "two classes" under 1.0; a
     claimed three-class fit whose largest valley is 0.9 reads "a third component, not shown to be
-    a class" under 0.8 and the candidate pending the intermediate-class check under 1.0. Would
-    catch a refit read under the loosest valley limit."""
+    a class" under 0.8, naming the pair without a valley, and the candidate pending the
+    intermediate-class check under 1.0, with no condition failed; the same claim with a share of
+    0.125 and an overlap of 0.387 reads a third component under 1.0, not stable over subsets. The
+    claimed classes, their largest valley and their stability are written as decide gives them,
+    and the gain between the fits of two and three classes beside the second test's. Would catch a
+    refit read under the loosest valley limit, or its failed condition or claimed numbers left
+    out."""
     training_two = fit_mixture(two_groups(1, [40, 60], 6.0), 2, 20, 0)
+    training_three = fit_mixture(two_groups(1, [40, 60], 6.0), 3, 20, 0)
     held_out = two_groups(2, [25, 35], 6.0)
     numbers = {
         "units": 60, "bic_classes": 2, "icl_classes": 2, "two_eligible": True, "three_eligible": True,
@@ -183,11 +199,15 @@ def test_the_refit_reads_the_training_valley_limit(monkeypatch):
         "two_overlap": 1.0, "gain_two_three": 1.0, "p_two_three": 0.5, "drawn_two_three": 19,
         "claimed_classes": np.nan, "many_valley": np.nan, "many_share": np.nan, "many_overlap": np.nan,
     }
-    monkeypatch.setattr(replication, "decide", lambda *arguments: (dict(numbers), {2: training_two}))
+    fits = {2: training_two, 3: training_three}
+    monkeypatch.setattr(replication, "decide", lambda *arguments: (dict(numbers), fits))
     strict = replication.refit(held_out, [1, 2, 3], 0, 0.05, 0.8, training_two)
     loose = replication.refit(held_out, [1, 2, 3], 0, 0.05, 1.0, training_two)
     assert strict["held_out_reading_1"] == "two components, not shown to be separate classes"
     assert loose["held_out_reading_1"] == "two classes"
+    fits_gain = 2 * (training_three["log_likelihood"] - training_two["log_likelihood"])
+    assert (loose["held_out_gain_two_three"], loose["held_out_drawn_two_three"]) == (1.0, 19)
+    assert abs(loose["held_out_fits_gain_two_three"] - fits_gain) <= 1e-12
     numbers.update({
         "bic_classes": 3, "icl_classes": 3, "two_valley": 1.0, "two_share": np.nan, "two_overlap": np.nan,
         "p_two_three": 0.05, "claimed_classes": 3, "many_valley": 0.9, "many_share": 1.0, "many_overlap": 1.0,
@@ -195,7 +215,16 @@ def test_the_refit_reads_the_training_valley_limit(monkeypatch):
     strict = replication.refit(held_out, [1, 2, 3], 0, 0.05, 0.8, training_two)
     loose = replication.refit(held_out, [1, 2, 3], 0, 0.05, 1.0, training_two)
     assert strict["held_out_reading_2"] == "a third component, not shown to be a class"
+    assert strict["held_out_failed_condition"] == "a pair of classes has no valley"
     assert loose["held_out_reading_2"] == replication.PENDING
+    assert loose["held_out_failed_condition"] == ""
+    assert (strict["held_out_claimed_classes"], strict["held_out_many_valley"]) == (3, 0.9)
+    assert (strict["held_out_many_share"], strict["held_out_many_overlap"]) == (1.0, 1.0)
+    numbers.update({"many_share": 0.125, "many_overlap": 0.387})
+    unstable = replication.refit(held_out, [1, 2, 3], 0, 0.05, 1.0, training_two)
+    assert unstable["held_out_reading_2"] == "a third component, not shown to be a class"
+    assert unstable["held_out_failed_condition"] == "not stable over subsets"
+    assert (unstable["held_out_many_share"], unstable["held_out_many_overlap"]) == (0.125, 0.387)
 
 
 def test_a_fold_verdict_names_the_first_condition_that_failed():
@@ -1093,10 +1122,11 @@ def test_the_pooled_analysis_is_of_the_pool_and_read_whole(tmp_path, monkeypatch
 def test_each_verdict_is_printed_with_what_rule_14_prints(capsys):
     """Each analysis and area's verdicts are printed with each of its folds: the verdict and, for a
     row with a transfer, its held-out units, its rates of calling two classes 3, 4 and 5 SD apart
-    (an empty rate left out, as in a row that ended in an error) and its unmatched units with
-    their p where there is one; a row of another area is not printed under it. Then what rule 14
-    prints with every verdict, what the unmatched p depends on, the sentence on one animal and,
-    for a pool of two sessions only, that the pooled readings are not tested out of sample."""
+    (an empty rate left out, as in a row that ended in an error), its unmatched units with their p
+    where there is one, and "sessions differ" with the classifier's p where the row is marked (not
+    where it is not, whatever its p); a row of another area is not printed under it. Then what
+    rule 14 prints with every verdict, what the unmatched p depends on, the sentence on one animal
+    and, for a pool of two sessions only, that the pooled readings are not tested out of sample."""
     summary = [{
         "analysis": "two_feature", "fit": "PFC", "two_classes": "replicated",
         "two_classes_folds": "1 of 1 testable folds (of 3)", "more_than_two": "no third class to replicate",
@@ -1105,13 +1135,13 @@ def test_each_verdict_is_printed_with_what_rule_14_prints(capsys):
         {
             "analysis": "two_feature", "fit": "PFC", "held_out_session": "red", "verdict": "replicated",
             "held_out_units": 50, "unmatched_units": 2, "unmatched_p": 0.39696, "detect_two_at_3_sd": 0.06,
-            "detect_two_at_4_sd": 0.28, "detect_two_at_5_sd": 0.97,
+            "detect_two_at_4_sd": 0.28, "detect_two_at_5_sd": 0.97, "classifier_p": 0.01, "sessions_differ": False,
         },
         {
             "analysis": "two_feature", "fit": "PFC", "held_out_session": "green",
             "verdict": "refit not run: two classes are not eligible in the held-out session alone", "held_out_units": 12,
             "unmatched_units": 0, "unmatched_p": np.nan, "detect_two_at_3_sd": np.nan, "detect_two_at_4_sd": np.nan,
-            "detect_two_at_5_sd": np.nan,
+            "detect_two_at_5_sd": np.nan, "classifier_p": 0.016, "sessions_differ": True,
         },
         {
             "analysis": "two_feature", "fit": "PFC", "held_out_session": "blue",
@@ -1123,7 +1153,8 @@ def test_each_verdict_is_printed_with_what_rule_14_prints(capsys):
         "two_feature, PFC: two classes replicated (1 of 1 testable folds (of 3)); more than two: no third class to replicate",
         "  red held out: replicated (50 units; the calibration's rates of calling two classes this many SD apart at the"
         " calibrated size nearest this one: 3 SD 0.06, 4 SD 0.28, 5 SD 0.97; 2 unmatched, p 0.397)",
-        "  green held out: refit not run: two classes are not eligible in the held-out session alone (12 units; 0 unmatched)",
+        "  green held out: refit not run: two classes are not eligible in the held-out session alone (12 units; 0 unmatched;"
+        " sessions differ: classifier p 0.016)",
         "  blue held out: error: ValueError('a made-up failure') (40 units; 1 unmatched, p 0.5)",
         "The folds share training units and seeds, so their results are not independent, and no correction is made across"
         " them; each added session adds a fold whose own refit must read two classes at one session's size, so 'not"

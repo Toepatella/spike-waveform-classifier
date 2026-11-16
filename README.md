@@ -21,7 +21,11 @@ waveforms, spike trains and units; they need no recordings and take a few minute
 recounts, printing PASS, FAIL or SKIP for each check; with the first and the last session of the
 pool it checks each session of the pool, its chain tables, the class tables of the pooled
 analysis and of each refitted fold, the analysis frozen for the prospective fold, and the rows
-of the folds with their summary. Rules fixed before later analyses are in `analysis_plan.md`.
+of the folds with their summary. The checks of the class tables and of the folds print SKIP and
+count as passed while their tables have not been written, but a later session of the pool without
+its chain table fails the chain tables check; once the rows of the folds exist, the folds check
+fails if any table of the pooled analysis or of a refitted fold, or the summary of the folds, is
+missing. Rules fixed before later analyses are in `analysis_plan.md`.
 
 `outputs/` is not tracked by git, and the scripts recreate everything in it. `reference/` (also
 not tracked) holds copies that `checks.py` compares the current tables against: in `0cb6002/` the
@@ -270,9 +274,11 @@ check pending`. `checks.py` recounts the table except the random fits and the bl
   table has the mark (`converged`). `checks.py` fails an analysis that holds one: the rules say
   that such an analysis is not frozen until a dated note in `analysis_plan.md` settles it.
 - A fit is the best of 20 starts, and each start ends when a step gains less than 1e-5 per unit
-  in log-likelihood. That is not always the highest fit that other seeds reach, and a start can
-  end on a slow stretch below its maximum; both happen with three or more classes (rule 4 of
-  `analysis_plan.md` has the first round's numbers).
+  in log-likelihood. That is not always the highest fit that other seeds or other ways of
+  starting reach, and a start can end on a slow stretch below its maximum. In the first round
+  both happened only with three or more classes (rule 4 of `analysis_plan.md` has its numbers);
+  in the pooled analysis of two sessions they also happen with two classes, and some versions'
+  numbers of classes by BIC or by ICL change with the best fits found, though no reading does.
 - *BIC* scores a fit by its likelihood with a penalty per parameter; lower is better. The number
   of classes is the eligible one with the lowest BIC, among the fits whose smallest class has 5
   units or more. *ICL* is BIC with a further penalty for units that sit between classes.
@@ -354,6 +360,10 @@ the sizes the calibration runs that truth at. A rate is empty while that cell ha
 | `class_outside_<name>.csv` | analysis, fit, version and variable | the narrowest class against the broadest: units, medians, the AUC (the chance that a unit of the first has the higher value, a tie counting as half; 0.5 is no difference) with its interval, and for rate and LvR a test across the classes; in rows with fit `CA3 against PFC`, the broadest classes of the two fits |
 | `class_outside_by_class_<name>.csv` | analysis, fit, version and class | medians of rate, LvR, SNR, amplitude, spike count, contamination and depth, the units with the Bombcell flag, the footprint, the members by session (as in the summary), and the correlation of rate and of LvR with trough-to-peak inside the class (`..._trend_rho`; `..._trend_p` is its p by the t approximation, which is rough for a class of a few units; a class with fewer than 3 measured units gets neither) |
 
+The statements, versions, agreement and outside-check tables hold each area's fit only; the fit
+of all areas, which is descriptive, is in the fits, unit and summary tables, the model file and
+the class maps.
+
 Figures: `class_map_<name>_<analysis>_<fit>.png` (the classes on trough-to-peak against each other
 feature; the trough-to-peak histogram by class with the 0.40 ms cut and, beside it, the boundary
 that trough-to-peak alone gives in the same fit; BIC and ICL; and each class's mean waveform),
@@ -374,7 +384,8 @@ with its own code and its own copies of the rules' numbers:
 - for every version: each saved mixture's likelihood, ICL and smallest class, each unit's class,
   the class shares and the agreement with the main version;
 - the summary and the side check's boundary;
-- the unmatched threshold, by fitting its ten folds again;
+- the unmatched threshold, by fitting its ten folds again from its seed, which must be the
+  fit's seed plus 5000;
 - each statement: its readings from its numbers, the valley ratios, the gains between the saved
   fits and the names of extra classes from the saved mixtures, that the tests drew 999 data sets
   and the stability 200 subsets, the reason of a `no claim`, the fragile marks and the detection
@@ -391,12 +402,16 @@ with its own code and its own copies of the rules' numbers:
   order, each naming the training analysis that rule 14 gives its fold (a refitted fold with
   all eight of its tables in `outputs/`); a row not tested reads its reason and holds nothing
   else; a tested row's training classes and readings, its class counts, the p of the shares,
-  the unmatched units and their p, the held-out gains, the agreement of the training and the
-  pooled labels (each model in its own constants), the marks of a testable fold, the held-out
-  session's own numbers of classes by BIC and by ICL, its valleys and its Rand index (fitted
-  again from the seed in the table, which must be a whole number), its two readings, its
-  verdict, and that it rests on 999 data sets, 200 subsets, 1,999 shuffles and 10 repeats; a row
-  that ended in an error fails; and the summary, both verdicts included, from the rows;
+  the unmatched units and their p, the held-out gains, the classifier's balanced accuracy (run
+  again on the same units, the training units first, from the fold's seed plus 200), the
+  agreement of the training and the pooled labels (each model in its own constants), the marks
+  of a testable fold, the held-out session's own numbers of classes by BIC and by ICL, its
+  valleys, the gain between its fits of two and three classes, the classes it claims and its
+  Rand index (fitted again from the seed in the table, which must be the fold's seed plus 1000:
+  `REPLICATION_SEED` plus the training sessions' seed of the fit), its two readings with the
+  condition that failed, its verdict, and that it rests on 999 data sets, 200 subsets, 1,999
+  shuffles and 10 repeats; a row that ended in an error fails; and the summary, both verdicts
+  included, from the rows;
 - the chain tables: that every later session of the pool has its table against the first
   session, that each row's blocking mark follows from its own fact and values, and that no row
   blocks;
@@ -410,30 +425,41 @@ with its own code and its own copies of the rules' numbers:
 - each session's reliability table, from the stored spikes (the features of each half are
   measured by `features.py`).
 
-It cannot recount what needs the simulations or the classifier run again: the p-values and stability
-numbers of the statements (it checks that they are there, lie on the grid of 999 data sets or 200
-subsets, and give the readings), the p, the gain and the stability numbers behind a held-out
-session's own readings (it checks that both readings are those that the session's p, its recounted
-classes and valleys and its written share and overlap give, the second short of the stability of
-three or more classes, which the row does not hold, and that the second test and the stability were
-run where the rules run them), and the classifier's accuracy and p. The tests' own gains are not
-recounted either, nor are the random fits and the blends of the intermediate-class check. An
-interval from resampling (of an AUC, of a held-out gain) and a p from shuffles are compared with the
-check's own resamples, within the range in which two such estimates differ: an interval of a level
-between about 89% and 98.5% passes as 95% for an AUC, between about 92% and 98% for a gain. An empty
-detection rate is accepted: its calibration cell was unfinished when the table was written. Likewise
-a `no claim` that names a smaller calibrated size than today's is accepted if the fit had more than
-twice that many units: the calibration has gone on since. The facts of the chain table come from the
-recording files and are not recounted.
+It cannot recount what needs the simulations or the shuffles run again: the p-values and stability
+numbers of the statements (it checks that they are there, that the p-values and the shares lie on
+the grid of 999 data sets or 200 subsets and each overlap between 0 and 1, and that they give the
+readings), the p and the stability numbers behind a held-out session's own readings (it checks
+that the p-values and the shares lie on those grids and each overlap between 0 and 1, that both
+readings and the condition that failed are those that the session's p, its recounted classes and
+valleys and its written shares and overlaps give, and that the second test and the stabilities
+were run where the rules run them), and the classifier's p (the mark of sessions that differ is
+checked only against the written p). The tests' own gains are not recounted either (they could
+be, from each test's own fits of the units, without the simulations; a gain is required wherever
+its test was run), nor are the random fits and the blends of the intermediate-class check. An
+interval from resampling (of an AUC, of a held-out gain)
+and a p from shuffles are compared with the check's own resamples, within the range in which two
+such estimates differ: an interval of a level between about 89% and 98.5% passes as 95% for an AUC,
+between about 92% and 98% for a gain. An empty detection rate is accepted only while its
+calibration cell is unfinished (the check's own rate is then empty too; counted as pending), or in
+a frozen analysis and in each refitted fold of a frozen pool, which is never frozen itself but
+whose tables `replication.py` writes no more (counted as kept empty by the freeze); elsewhere an
+empty rate whose cell has finished fails, and the table is written again. Rule 11 keeps an empty
+rate only in an analysis frozen before its cell finished: `freeze.py` reads no rate, and it is run
+after `checks.py` has passed. Likewise a `no claim` that names a smaller
+calibrated size than today's is accepted if the fit had more than twice that many units: the
+calibration has gone on since. The facts of the chain table come from the recording files and are
+not recounted.
 
 ### Outside checks
 
 `class_outside.py` uses the classes chosen by BIC.
 
-- Three directions were stated before any fit: rate is higher in the narrowest class than in the
-  broadest in PFC and in CA3, and LvR is lower in the narrowest class in CA3. `met` needs a
-  one-sided p of 0.05 or less after the Holm correction over the three, read in the main version.
-  LvR in PFC has no stated direction.
+- Three directions were stated before any fit, but after the first session's unit table, narrow
+  shares, trough-to-peak histograms and rate–LvR figure had been seen: rate is higher in the
+  narrowest class than in the broadest in PFC and in CA3, and LvR is lower in the narrowest class
+  in CA3. `met` needs a one-sided p of 0.05 or less after the Holm correction over the three, read
+  in the main version. LvR in PFC has no stated direction. A pooled analysis that includes the
+  session the directions were stated after does not test them cleanly (rule 12).
 - The one-sided p of a stated direction is a Mann–Whitney test of the narrowest class against the
   broadest, whatever the number of classes. In a fit with three or more classes the classes
   between them are left out of it; `test` and `p` are then the Kruskal–Wallis test across all
@@ -502,7 +528,14 @@ only its first and its last session, so `freeze.py` refuses a model saved with o
 than the pool. It also refuses an analysis whose statements hold a reading that failed or a
 reading 2 whose intermediate-class check is pending, whose folds hold a row that ended in an
 error, one of whose tables is missing or went to `.unsaved.csv`, or whose statements were
-written after a table of its folds (`replication.py` is then run again).
+written after a table of its folds (`replication.py` is then run again). It does not read two
+conditions of rule 14's *Freezing* bullet, which are settled before it is run: a dated decision
+in `analysis_plan.md` on each row of the folds whose `sessions_differ` is true, and a dated note
+revisiting each re-check row that the pool's sessions reopened. Nor does it read the fits tables
+or the detection rates: by rule 4 an analysis that holds a fit marked as not converged is not
+frozen until a dated note settles it, and by rule 11 an empty rate is kept only by an analysis
+frozen before its calibration cell finished; `checks.py`, which is run first, fails such a fit in
+the pooled analysis and in each refitted fold, and an empty rate whose cell has finished.
 
 `replication.py` makes one fold per session of a pool of two or more sessions (rule 14):
 
@@ -533,15 +566,34 @@ session, analysis with statements and analysed area of the pool:
   classes of the training and the held-out units, with the p of their shares; the unmatched units
   and their p (the threshold depends on the seeded shuffle that splits the training units into its
   10 folds, so the p moves with that shuffle); the held-out gains of two classes over one and of
-  three over two; the classifier that tells the held-out units from the training units
-  (`sessions_differ` at a p of 0.05 or less); the agreement of the training model's and the pooled
+  three over two (the mean over the held-out units of the difference in log-density between the
+  training mixtures), each with its 95% interval and one-sided p from 9,999 resamples of the units,
+  and the share of the summed gain that the five units with the largest gains contribute
+  (`..._share_of_largest`: empty where the summed gain is not positive, above 1 where the other
+  units together lose); the classifier that tells the held-out units from the training units
+  (`sessions_differ` at a p of 0.05 or less; the pooled analysis is frozen only after a dated
+  decision on each such row, rule 14); the agreement of the training model's and the pooled
   analysis's labels of the training units with two and with three classes, each model's labels taken
-  in its own constants; the marks of a testable fold for two classes and for three; and the
-  detection rates at the calibrated size nearest the held-out session's.
+  in its own constants; the marks of a testable fold for two classes and for three
+  (`testable_three` is written on every tested row by the one definition, but only the
+  prospective fold's mark enters the verdict on more than two classes: a refitted fold's is
+  reported beside it and counts toward no third class); and the detection rates at the
+  calibrated size nearest the held-out session's.
 - Where two classes are eligible in the held-out session alone, the row also holds the session
-  fitted on its own: its readings under the training statements' setting, its numbers of
-  classes by BIC and by ICL, the numbers behind its readings, the seed of its fits, and the
-  Rand index of its two classes against the training two-class mixture.
+  fitted on its own: its readings under the training statements' setting, with the first
+  condition that failed where reading 2 is `a third component, not shown to be a class`
+  (`held_out_failed_condition`, as rule 10 names it); its numbers of classes by BIC and by ICL;
+  the numbers behind its readings, each computed where the conditions before it hold at the
+  loosest setting (a test level of 0.05 and a valley limit of 1.0), whatever the training
+  statements' setting, and empty elsewhere (the first test's p, data sets and gain, and the
+  two-class valley; where BIC chooses two or more and the first test rejects at 0.05, the
+  two-class share and overlap if that valley is below 1 and, with three classes eligible, the
+  second test's p, data sets and gain, with the gain between the fits of two and three classes
+  beside it; and, where BIC and ICL both choose three or more and the second test rejects at
+  0.05, the classes claimed with their largest valley ratio and, if that ratio is below 1, their
+  share and overlap), so that under a stricter setting some of them stand beside a reading they
+  do not enter, such as `no third component shown`; the seed of its fits; and the Rand index of
+  its two classes against the training two-class mixture.
 - Its verdict says whether the fold replicates the pooled two classes: `replicated`, `not
   replicated` with the first of rule 14's four conditions that failed, `refit not run`, or why
   it is not a testable fold.
@@ -552,7 +604,13 @@ folds and the replicated folds, written `m of k testable folds (of n)`; the verd
 pooled two classes (`replicated` when a fold is testable and every testable fold replicates
 them, `not replicated` once one does not, `not tested by leaving sessions out` when none is
 testable, `nothing to replicate` for another pooled reading); the verdict on more than two
-classes (`replicated in this animal` only on the prospective fold); each fold's verdict; and
+classes (`no third class to replicate` unless the pooled or the prospective fold's frozen
+reading 2 is a candidate; `not yet held out` without a prospective fold, or where its frozen
+reading 2 is not a candidate or it is not testable for three; `replicated in this animal`, only
+on the prospective fold, where the pooled reading 2 is a candidate too, the held-out gain of three
+classes over two has a p of 0.05 or less and the frozen and the pooled three-class labels of the
+training units agree at an adjusted Rand index of 0.8 or more; otherwise `not replicated`); each
+fold's verdict; and
 each tested fold's rates of calling two classes 3, 4 and 5 SD apart at the calibrated size
 nearest its own. Where the pooled reading 1 is `two classes`, a row that ended in an error
 leaves the two-class verdict waiting; where no row did, so does a fit of the same analysis and
@@ -563,7 +621,8 @@ then `not replicated`. The verdict on more than two waits while the pooled or th
 fold's frozen reading 2 has the intermediate-class check pending; where one of them is a
 candidate and neither is pending, a row that ended in an error, or such a fit of the pooled
 analysis, leaves it waiting too. The verdicts are printed with each fold's verdict, units,
-detection rates and unmatched units with their p, and with the sentence that the unmatched p
+detection rates, unmatched units with their p and, where a row is marked, `sessions differ` with
+the classifier's p, and with the sentence that the unmatched p
 moves with the shuffle behind its threshold and rule 14's sentences on what the folds share, on
 one animal and, for a pool of two, on the pooled readings not being tested out of sample.
 `outputs/class_replication_<pool>.png` draws, one panel per tested row, the held-out units over

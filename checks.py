@@ -15,8 +15,10 @@ import diptest
 import numpy as np
 import pandas as pd
 from scipy import optimize, special, stats
+from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import adjusted_rand_score
 from sklearn.mixture import GaussianMixture
+from sklearn.model_selection import RepeatedStratifiedKFold
 from threadpoolctl import threadpool_limits
 
 from features import FEATURES, waveform_features
@@ -143,8 +145,22 @@ GAIN_RESAMPLES = 9999  # resamples of the held-out units behind a held-out gain'
 LARGEST_GAINS = 5  # the share of the summed gain from this many units with the largest gains
 CLASSIFIER_SHUFFLES = 1999  # shuffles of the session labels behind the classifier's p
 CLASSIFIER_REPEATS = 10  # repeats of its stratified 10-fold cross-validation
+CLASSIFIER_FOLDS = 10  # the folds of that cross-validation
+REPLICATION_SEED = 500_000_000  # replication.py's base of a fold's seeds: added to the training sessions' seed of the fit
+CLASSIFIER_SEED_OFFSET = 200  # added to a fold's seed for its classifier
+REFIT_SEED_OFFSET = 1000  # added to a fold's seed for the held-out session fitted alone
+UNMATCHED_SEED_OFFSET = 5000  # added to a fit's seed for the ten folds behind its unmatched threshold
 # The columns of the fold table that say what a tested row's classifier and refit rest on
 REPLICATION_COUNTS = ["classifier_shuffles", "classifier_repeats", "held_out_drawn_one_two", "held_out_subsets", "refit_seed"]
+# The cells of a tested row that come from the held-out session fitted alone: empty where it was not
+REFIT_COLUMNS = [
+    "held_out_reading_1", "held_out_reading_2", "held_out_failed_condition", "held_out_bic_classes",
+    "held_out_icl_classes", "held_out_p_one_two", "held_out_drawn_one_two", "held_out_gain_one_two",
+    "held_out_two_valley", "held_out_two_share", "held_out_two_overlap", "held_out_p_two_three",
+    "held_out_drawn_two_three", "held_out_gain_two_three", "held_out_fits_gain_two_three", "held_out_claimed_classes",
+    "held_out_many_valley", "held_out_many_share", "held_out_many_overlap", "held_out_subsets", "refit_seed",
+    "rand_index",
+]
 TWO_COMPONENTS = "two components, not shown to be separate classes"
 THIRD_COMPONENT = "a third component, not shown to be a class"
 CANDIDATE = "more than two classes (candidate)"  # reading 2 of a third class (rule 10)
@@ -604,6 +620,17 @@ def analysed_areas(sessions):
                 if area not in areas:
                     areas.append(area)
     return areas
+
+
+def main_fit_seed(analysis, fit, sessions):
+    """The seed of the main version of one fit of these sessions, as classes.fit_seed gives it,
+    written out here: 10,000,000 x (the analysis's place in ANALYSIS_FEATURES + 1) + 100,000 x (the
+    fit's place among the sessions' fits, their analysed areas and then all areas, + 1). The main
+    version, the first of the six, adds nothing."""
+    analysis_place = list(ANALYSIS_FEATURES).index(analysis)
+    fits_listed = analysed_areas(sessions) + [ALL_AREAS_FIT]
+    fit_place = fits_listed.index(fit)
+    return 10_000_000 * (analysis_place + 1) + 100_000 * (fit_place + 1)
 
 
 def fit_members(units, fit):
@@ -1219,6 +1246,9 @@ def check_class_model(sessions, run_name):
             if "seed" not in saved["unmatched"]:
                 problems.append(f"{label}: the model does not give the seed of the unmatched threshold")
                 continue
+            if saved["unmatched"]["seed"] != main_fit_seed(analysis, fit, sessions) + UNMATCHED_SEED_OFFSET:
+                problems.append(f"{label}: the seed of the unmatched threshold is not the fit's seed plus {UNMATCHED_SEED_OFFSET}")
+                continue
             # the folds are of the units in the tables' order, in which the model was fitted
             fold_points = scaled_points(features.loc[main_keys], names, model["scaling"])
             recounted = threshold_recount(fold_points, classes, saved["unmatched"]["seed"], rank)
@@ -1338,6 +1368,16 @@ def planned_cells(features):
             cells.append((truth, LARGE_SIZE, LARGE_REPEATS))
         cells.append((FOUR_CLASS_TRUTH, FOUR_CLASS_FULL_SIZE, FOUR_CLASS_FULL_REPEATS))
     return cells
+
+
+def empty_rate_accepted(written, at_nearest_size, frozen):
+    """Whether a detection rate is rightly left empty in a table: its calibration cell is
+    unfinished now (this file's own rate at the nearest size is empty too), or `frozen` is true:
+    the analysis is frozen, or it is a refitted fold of a frozen pool, whose tables replication.py
+    writes no more. Rule 11 keeps an empty rate only in an analysis frozen before its cell
+    finished; freeze.py reads no rate, and step 6 runs checks.py, which fails an empty rate whose
+    cell has finished, before freeze.py. A written rate is never accepted here."""
+    return bool(pd.isna(written) and (pd.isna(at_nearest_size) or frozen))
 
 
 def detection_rate(calibration, features, truth, column, units):
@@ -1625,7 +1665,7 @@ def intermediate_readings(run_name):
     return readings
 
 
-def check_class_statements(sessions, run_name):
+def check_class_statements(sessions, run_name, frozen):
     """The statements, re-derived. The table holds the three tested versions of every analysis
     with statements in every area whose main version was fitted, and no other row. A fit that the
     reliability of a gated session or the calibrated size excludes reads "no claim" with that
@@ -1636,9 +1676,11 @@ def check_class_statements(sessions, run_name):
     no others; its valley ratios and the names of its extra classes follow from its saved
     mixtures; its readings follow from its numbers by rule 10 under the adopted setting, with the
     intermediate-class check's reading of its fit if that check's table exists; and each
-    detection rate that is written is the calibration's at the nearest planned size (a rate left
-    empty was pending when the statements were written; likewise a wait for a larger calibrated
-    size is accepted if the calibration has reached that size since). The fragile marks follow from the three
+    detection rate that is written is the calibration's at the nearest planned size (a rate may
+    be empty only while its calibration cell is unfinished, this file's own rate being empty too,
+    counted as pending, or where `frozen` is true, counted as kept empty by the freeze:
+    empty_rate_accepted; a wait for a larger calibrated size is accepted if the calibration has
+    reached that size since). The fragile marks follow from the three
     versions' readings and eligible classes. The p-values, the tests' own gains and the stability
     numbers are not recounted: that needs the simulations run again. The gain between the saved
     mixtures, written beside each test's gain, is. Skipped if there is no statements table."""
@@ -1663,6 +1705,7 @@ def check_class_statements(sessions, run_name):
     checked = intermediate_readings(run_name)
     problems = []
     pending = 0
+    kept = 0  # left empty when the analysis was frozen; their calibration cell has finished since
     waited = 0
     same_fits = set(zip(statements.analysis, statements.fit)) == set(expected)
     if not same_fits or len(statements) != len(TESTED_VERSIONS) * len(expected):
@@ -1720,8 +1763,11 @@ def check_class_statements(sessions, run_name):
             for truth_column, (truth, counted_column) in DETECTION_TRUTHS.items():
                 written = getattr(row, truth_column)
                 at_nearest_size = detection_rate(calibration, len(names), truth, counted_column, len(keys))
-                if pd.isna(written):
-                    pending += 1  # that cell of the calibration was unfinished when the statements were written
+                if empty_rate_accepted(written, at_nearest_size, frozen):
+                    if pd.isna(at_nearest_size):
+                        pending += 1
+                    else:
+                        kept += 1
                 elif not same_number(written, at_nearest_size, 1e-9):
                     problems.append(f"{label}: {truth_column}")
             if [mark(row.two_eligible), mark(row.three_eligible)] != list(flags[row.version]):
@@ -1750,7 +1796,7 @@ def check_class_statements(sessions, run_name):
             problems.append(f"{analysis} {fit}: fragile marks")
     detail = (
         f"{len(statements)} statements of {len(expected)} fits re-derived; {pending} detection rates pending; "
-        f"{waited} fits waited for a size calibrated since"
+        f"{kept} kept empty by the freeze; {waited} fits waited for a size calibrated since"
     )
     return problems_result(name, problems, detail)
 
@@ -2194,7 +2240,7 @@ def check_class_versions(sessions, run_name):
     name = "versions and agreement"
     path = OUTPUT_DIR / f"class_versions_{run_name}.csv"
     if not path.exists():
-        print(f"SKIP  {name}: no statements for {run_name}")
+        print(f"SKIP  {name}: no versions table for {run_name}")
         return True
     version_table = pd.read_csv(path)
     agreement = pd.read_csv(OUTPUT_DIR / f"class_agreement_{run_name}.csv")
@@ -2630,18 +2676,21 @@ def refit_recount(points, features, seed, training_two):
     classes by BIC and by ICL among the eligible ones (each the lowest score among the fits whose
     smallest class has 5 units), whether three classes are eligible, the adjusted Rand index of
     its own two-class labels against the training two-class mixture's labels of the same units,
-    the valley ratio of its two classes, and the largest valley ratio of the fit of the smaller of
-    the two choices where that is three classes or more (NaN otherwise). The fit of K classes
-    starts from the seed + K, as the rule code documents; the fits and the scores are this file's
-    own. Returns a dict."""
+    the valley ratio of its two classes, the largest valley ratio of the fit of the smaller of
+    the two choices where that is three classes or more (NaN otherwise), and the gain between its
+    fits of two and three classes, twice their difference in log-likelihood (NaN where three are
+    not eligible). The fit of K classes starts from the seed + K, as the rule code documents; the
+    fits and the scores are this file's own. Returns a dict."""
     best_bic = None  # (classes, score) of the lowest BIC among the fits whose smallest class has 5 units
     best_icl = None  # the same for ICL
     fits = {}
+    log_likelihoods = {}
     counts = eligible_counts(len(points), features)
     for classes in counts:
         numbers = fit_by_rule_4(points, classes, seed + classes)
         fits[classes] = numbers
         probabilities, distances, log_density = mixture_probabilities(points, numbers)
+        log_likelihoods[classes] = float(log_density.sum())
         labels = probabilities.argmax(axis=1)
         smallest = min(int((labels == k).sum()) for k in range(classes))
         bic = -2 * float(log_density.sum()) + free_parameters(classes, features) * np.log(len(points))
@@ -2663,10 +2712,13 @@ def refit_recount(points, features, seed, training_two):
         claimed_valley = largest_valley(fits[claimed])
     own_labels = mixture_probabilities(points, two)[0].argmax(axis=1)
     training_labels = mixture_probabilities(points, training_two)[0].argmax(axis=1)
+    fits_gain_two_three = np.nan
+    if 3 in counts:
+        fits_gain_two_three = 2 * (log_likelihoods[3] - log_likelihoods[2])
     return {
         "bic_classes": bic_classes, "icl_classes": icl_classes, "three_eligible": 3 in counts,
         "rand_index": float(adjusted_rand_score(training_labels, own_labels)), "two_valley": valley_between(two, 0, 1),
-        "claimed_valley": claimed_valley,
+        "claimed_valley": claimed_valley, "fits_gain_two_three": fits_gain_two_three,
     }
 
 
@@ -2676,20 +2728,23 @@ def held_out_refit_problems(row, recount, level, valley_limit):
     (recounted from the fits); that its first test drew 999 data sets, with its p on their grid
     and its gain there; that its second test was run exactly where the rules run it (BIC
     choosing two or more classes and the first test rejecting at the loosest setting's level,
-    with three classes eligible), with its p on the grid; that its stability rests on 200
-    subsets wherever the rules draw either stability (that of two classes: BIC choosing two or
-    more and the first test rejecting at the loosest setting's level, with a two-class valley
-    below the loosest setting's valley limit; that of the claimed classes: the first and the
-    second test rejecting there, BIC and ICL choosing three or more, and a valley between every
-    pair of the claimed fit's classes, its largest valley ratio below that limit) and on none
-    anywhere else; that the share and the overlap of the two-class stability are
-    there exactly where those subsets were drawn; and that its two readings are those rule 10
-    gives under the training statements' `level` and `valley_limit`, from its p, its recounted
-    numbers of classes and valleys, and its own share and overlap. Where, under that setting,
-    the first and the second test reject, BIC and ICL choose three or more and every pair of the
-    claimed fit's classes has a valley, reading 2 is either a third component not shown to be a
-    class or the candidate pending the intermediate-class check: the stability of the claimed
-    classes is not in the row."""
+    with three classes eligible), with 999 data sets, its p on their grid, its gain there and the
+    gain between the fits of two and three classes recounted, and none of these anywhere else;
+    that the classes claimed (the smaller of the choices by BIC and by ICL, where it is three or
+    more and the second test rejects at the loosest level) and their largest valley ratio
+    (recounted from the fits) are there exactly where a claim is made; that its stability rests
+    on 200 subsets wherever the rules draw either stability (that of two classes: BIC choosing
+    two or more and the first test rejecting at the loosest setting's level, with a two-class
+    valley below the loosest setting's valley limit; that of the claimed classes: a claim, with
+    a valley between every pair of the claimed fit's classes, its largest valley ratio below that
+    limit) and on none anywhere else; that the share and the overlap of each stability are there
+    exactly where its subsets were drawn, the share a count over 200 subsets and the overlap
+    between 0 and 1; and that its two readings, and the first condition that failed where
+    reading 2 is a third component not shown to be a class (rule 10; "" otherwise), are those
+    rule 10 gives under the training statements' `level` and `valley_limit`, from its p, its
+    recounted numbers of classes and valleys, and its own shares and overlaps. A claim that meets
+    every condition reads the candidate pending the intermediate-class check, which is not run
+    on a session alone."""
     wrong = []
     if row["held_out_bic_classes"] != recount["bic_classes"]:
         wrong.append("held_out_bic_classes")
@@ -2706,23 +2761,44 @@ def held_out_refit_problems(row, recount, level, valley_limit):
     first_level, first_limit = SETTINGS[0]
     rejects_loosest = bool(recount["bic_classes"] >= 2 and row["held_out_p_one_two"] <= first_level)
     second = row["held_out_p_two_three"]
-    if pd.isna(second) == (rejects_loosest and recount["three_eligible"]):
+    second_ran = bool(rejects_loosest and recount["three_eligible"])  # where the rules run the test of 2 against 3
+    second_numbers = [row["held_out_drawn_two_three"], row["held_out_gain_two_three"], row["held_out_fits_gain_two_three"]]
+    if pd.isna(second) == second_ran:
         wrong.append("the held-out session's test of 2 against 3: run where the rules do not run it, or not run where they do")
-    elif not pd.isna(second) and (not on_grid(second, TEST_DATA_SETS + 1) or second <= 0):
-        wrong.append("the held-out session's test of 2 against 3: p is not a count over the data sets drawn plus one")
+    elif second_ran:
+        for text in simulation_test_problems(second, row["held_out_drawn_two_three"]):
+            wrong.append(f"the held-out session's test of 2 against 3: {text}")
+        if pd.isna(row["held_out_gain_two_three"]):
+            wrong.append("held_out_gain_two_three")
+        if not same_number(row["held_out_fits_gain_two_three"], recount["fits_gain_two_three"], GAIN_TOLERANCE):
+            wrong.append("held_out_fits_gain_two_three")
+    elif not all(pd.isna(value) for value in second_numbers):
+        wrong.append("the held-out session's test of 2 against 3: numbers of a test that was not run")
     drawn = bool(rejects_loosest and recount["two_valley"] < first_limit)  # the two-class stability
     claimed = min(recount["bic_classes"], recount["icl_classes"])
-    many_drawn = bool(  # the stability of the claimed classes
-        rejects_loosest and claimed >= 3 and second <= first_level and recount["claimed_valley"] < first_limit
-    )
+    claimed_there = bool(second_ran and claimed >= 3 and second <= first_level)  # the classes a third-class claim is about
+    expected_claimed = np.nan
+    expected_many_valley = np.nan
+    if claimed_there:
+        expected_claimed = claimed
+        expected_many_valley = recount["claimed_valley"]
+    if not same_number(row["held_out_claimed_classes"], expected_claimed, 0):
+        wrong.append("held_out_claimed_classes")
+    if not same_number(row["held_out_many_valley"], expected_many_valley, CLASS_TOLERANCE):
+        wrong.append("held_out_many_valley")
+    many_drawn = bool(claimed_there and recount["claimed_valley"] < first_limit)  # the stability of the claimed classes
     if (drawn or many_drawn) and not row["held_out_subsets"] == STABILITY_SUBSETS:
         wrong.append(f"the held-out session's readings: not {STABILITY_SUBSETS} stability subsets")
     if not (drawn or many_drawn) and not is_empty(row["held_out_subsets"]):
         wrong.append("the held-out session's readings: a number of stability subsets where none was drawn")
-    share_there = not pd.isna(row["held_out_two_share"])
-    overlap_there = not pd.isna(row["held_out_two_overlap"])
-    if share_there != drawn or overlap_there != drawn:
-        wrong.append("the held-out session's two-class share and overlap do not go with the subsets drawn")
+    for which, expected in [("two", drawn), ("many", many_drawn)]:
+        share = row[f"held_out_{which}_share"]
+        overlap = row[f"held_out_{which}_overlap"]
+        if not expected:
+            if not (pd.isna(share) and pd.isna(overlap)):
+                wrong.append(f"the held-out session's {which}-class stability where its subsets were not drawn")
+        elif pd.isna(share) or pd.isna(overlap) or not on_grid(share, STABILITY_SUBSETS) or not 0 <= overlap <= 1:
+            wrong.append(f"the held-out session's {which}-class stability: not a share of {STABILITY_SUBSETS} subsets, or no overlap")
     first_rejects = bool(recount["bic_classes"] >= 2 and row["held_out_p_one_two"] <= level)
     stable = bool(row["held_out_two_share"] >= STABLE_SHARE and row["held_out_two_overlap"] >= STABLE_OVERLAP)
     if not first_rejects:
@@ -2731,17 +2807,28 @@ def held_out_refit_problems(row, recount, level, valley_limit):
         reading_1 = "two classes"
     else:
         reading_1 = TWO_COMPONENTS
+    failed = ""  # the first condition of a class that the third component does not meet (rule 10)
     if not first_rejects:
-        readings_2 = ["not run"]
+        reading_2 = "not run"
     elif not recount["three_eligible"]:
-        readings_2 = ["not testable"]
+        reading_2 = "not testable"
     elif not (recount["bic_classes"] >= 3 and second <= level):
-        readings_2 = ["no third component shown"]
-    elif recount["icl_classes"] < 3 or not recount["claimed_valley"] < valley_limit:
-        readings_2 = [THIRD_COMPONENT]
+        reading_2 = "no third component shown"
+    elif recount["icl_classes"] < 3:
+        reading_2 = THIRD_COMPONENT
+        failed = "ICL chooses fewer than three"
+    elif not recount["claimed_valley"] < valley_limit:
+        reading_2 = THIRD_COMPONENT
+        failed = "a pair of classes has no valley"
+    elif not (row["held_out_many_share"] >= STABLE_SHARE and row["held_out_many_overlap"] >= STABLE_OVERLAP):
+        reading_2 = THIRD_COMPONENT
+        failed = "not stable over subsets"
     else:
-        readings_2 = [THIRD_COMPONENT, PENDING]  # which of the two depends on a stability the row does not hold
-    if row["held_out_reading_1"] != reading_1 or row["held_out_reading_2"] not in readings_2:
+        reading_2 = PENDING  # the intermediate-class check is not run on a session alone
+    written_failed = row["held_out_failed_condition"]
+    if is_empty(written_failed):
+        written_failed = ""
+    if row["held_out_reading_1"] != reading_1 or row["held_out_reading_2"] != reading_2 or written_failed != failed:
         wrong.append("the held-out session's readings do not follow from its fits, its p and its stability")
     return wrong
 
@@ -2825,15 +2912,40 @@ def chain_row_blocks(fact, reference, new):
     return reference != new
 
 
-def held_out_row_problems(row, saved, analysis, training_points, held_out_points, calibration, level, valley_limit):
+def classifier_accuracy_recount(training_points, held_out_points, seed):
+    """The balanced accuracy of rule 14's classifier, run again on the same units in the same
+    order, the training units first: a logistic regression with balanced class weights fitted
+    on each fold of a stratified CLASSIFIER_FOLDS-fold cross-validation repeated
+    CLASSIFIER_REPEATS times from this seed, and the mean over the folds of the mean of its two
+    recalls. Its p is not recounted: that needs the shuffles run again."""
+    points = np.vstack([training_points, held_out_points])
+    labels = np.array([0] * len(training_points) + [1] * len(held_out_points))
+    folds = RepeatedStratifiedKFold(n_splits=CLASSIFIER_FOLDS, n_repeats=CLASSIFIER_REPEATS, random_state=seed)
+    scores = []
+    for train, test in folds.split(points, labels):
+        model = LogisticRegression(class_weight="balanced", max_iter=1000)
+        model.fit(points[train], labels[train])
+        predicted = model.predict(points[test])
+        recalls = []
+        for k in [0, 1]:
+            recalls.append(np.mean(predicted[labels[test] == k] == k))
+        scores.append(np.mean(recalls))
+    return float(np.mean(scores))
+
+
+def held_out_row_problems(row, saved, analysis, training_points, held_out_points, calibration, level, valley_limit, seed, frozen):
     """What is wrong in one tested row of the fold table, as a list of column names: the training
     classes' counts among the training and the held-out units, the p of their shares, the
-    unmatched units and their p, the held-out gains, the classifier's shuffles and repeats and
-    the mark that follows from its p, the cells of the held-out session fitted alone
-    (held_out_refit_problems, under the training statements' `level` and `valley_limit`), and the
-    detection rates. The classifier's accuracy and p, and the p, the gain and the stability
-    behind the held-out session's readings, are not recounted: that needs the classifier and the
-    simulations run again."""
+    unmatched units and their p, the held-out gains, the classifier's accuracy (run again from the
+    fold's `seed` plus CLASSIFIER_SEED_OFFSET), its shuffles and repeats and the mark that follows
+    from its p, the seed of the held-out session fitted alone (the fold's seed plus
+    REFIT_SEED_OFFSET) and the cells of that fit (held_out_refit_problems, under the training
+    statements' `level` and `valley_limit`), and the detection rates. A detection rate may be
+    empty only where its calibration cell is unfinished now (this file's own rate is then empty
+    too), or where the pool is `frozen` (empty_rate_accepted). Not recounted: the classifier's p
+    and the p and the stability behind the held-out session's readings, which need the shuffles
+    and the simulations run again, and its tests' own gains; the mark of sessions that differ is
+    checked only against the written p."""
     wrong = []
     classes = saved["chosen"]
     numbers = saved["numbers"][str(classes)]
@@ -2874,34 +2986,31 @@ def held_out_row_problems(row, saved, analysis, training_points, held_out_points
         )
         if not (same_gain and same_share and in_brackets and same_number(row[f"{name}_p"], gain["p"], gain["p_tolerance"])):
             wrong.append(name)
-    if not 0 <= row["classifier_accuracy"] <= 1 or not 0 < row["classifier_p"] <= 1:
-        wrong.append("classifier_accuracy or classifier_p")
+    if not 0 < row["classifier_p"] <= 1:
+        wrong.append("classifier_p")
     elif not on_grid(row["classifier_p"], CLASSIFIER_SHUFFLES + 1):
         wrong.append("classifier_p is not a count over the shuffles plus one")
+    accuracy = classifier_accuracy_recount(training_points, held_out_points, seed + CLASSIFIER_SEED_OFFSET)
+    if not same_number(row["classifier_accuracy"], accuracy, CLASS_TOLERANCE):
+        wrong.append("classifier_accuracy")
     if not (row["classifier_shuffles"] == CLASSIFIER_SHUFFLES and row["classifier_repeats"] == CLASSIFIER_REPEATS):
         wrong.append(f"not {CLASSIFIER_SHUFFLES} shuffles and {CLASSIFIER_REPEATS} repeats of the classifier")
     if mark(row["sessions_differ"]) != bool(row["classifier_p"] <= DIFFER_LEVEL):
         wrong.append("sessions_differ")
     features = len(ANALYSIS_FEATURES[analysis])
-    refit_columns = [
-        "held_out_reading_1", "held_out_reading_2", "held_out_bic_classes", "held_out_icl_classes",
-        "held_out_p_one_two", "held_out_drawn_one_two", "held_out_gain_one_two", "held_out_two_valley",
-        "held_out_two_share", "held_out_two_overlap", "held_out_p_two_three", "held_out_subsets", "refit_seed",
-        "rand_index",
-    ]
     if 2 in eligible_counts(len(held_out_points), features):
         if is_empty(row["refit_seed"]) or "2" not in saved["numbers"]:
             wrong.append("no seed, or no training two-class mixture, to recount the held-out session's fits from")
-        elif float(row["refit_seed"]) != int(row["refit_seed"]):
-            wrong.append("refit_seed is not a whole number")
+        elif row["refit_seed"] != seed + REFIT_SEED_OFFSET:
+            wrong.append(f"refit_seed is not {seed + REFIT_SEED_OFFSET}, the fold's seed plus {REFIT_SEED_OFFSET}")
         else:
             recount = refit_recount(held_out_points, features, int(row["refit_seed"]), saved["numbers"]["2"])
             wrong = wrong + held_out_refit_problems(row, recount, level, valley_limit)
-    elif not all(is_empty(row[column]) for column in refit_columns):
+    elif not all(is_empty(row[column]) for column in REFIT_COLUMNS):
         wrong.append("a reading of a refit that was not run")
     for column, (truth, counted_column) in DETECTION_TRUTHS.items():
         at_nearest_size = detection_rate(calibration, features, truth, counted_column, len(held_out_points))
-        if not pd.isna(row[column]) and not same_number(row[column], at_nearest_size, 1e-9):
+        if not empty_rate_accepted(row[column], at_nearest_size, frozen) and not same_number(row[column], at_nearest_size, 1e-9):
             wrong.append(column)
     return wrong
 
@@ -3049,12 +3158,14 @@ def check_leave_out(sessions):
     analysis with statements and analysed area of the pool, in that order (the held-out sessions
     in the pool's order, then the analyses, then the areas), each naming the training analysis
     that rule 14 gives the fold: the prospective fold's frozen one in models/, or the refitted
-    fold, all eight of whose tables must be in outputs/, as must the pooled analysis's model,
-    statements and fits table and the summary of the folds. A row not tested holds
+    fold, all eight of whose tables must be in outputs/, as must every table of the pooled
+    analysis (those eight and the two of the outside checks, which rule 14's order writes before
+    the folds) and the summary of the folds. A row not tested holds
     its reason and nothing else: the area not analysed in the training sessions, no training fit
     there, fewer than 10 main units, more than 5% of them lacking a feature, or no claim. A tested
     row holds the training classes and readings and the held-out units; its transfer, gains,
-    classifier counts, refit and detection rates (held_out_row_problems); its marks of a testable
+    classifier, refit with its seed and detection rates (held_out_row_problems, with the fold's
+    seed of the fit: REPLICATION_SEED plus the training sessions' main_fit_seed); its marks of a testable
     fold for two classes and for three; the adjusted Rand indices of the training and the pooled
     labels of the training units, each model on its own constants; and its verdict
     (fold_verdict_recount). A row that ended in an error fails. The summary has one row per
@@ -3070,20 +3181,24 @@ def check_leave_out(sessions):
         print(f"SKIP  {name}: no fold table for {pool_name}")
         return True
     table = pd.read_csv(rows_path)
-    absent = [column for column in REPLICATION_COUNTS if column not in table.columns]
+    absent = [column for column in REPLICATION_COUNTS + REFIT_COLUMNS if column not in table.columns]
     if len(absent) > 0:
         return print_result(name, False, f"the fold table has no column {absent[0]}: write it again")
-    empty_text(table, ["verdict", "training_units_classes", "held_out_classes", "held_out_reading_1", "held_out_reading_2"])
+    empty_text(table, [
+        "verdict", "training_units_classes", "held_out_classes", "held_out_reading_1", "held_out_reading_2",
+        "held_out_failed_condition",
+    ])
     others = []  # the cells of a row that holds only its reason
     for column in table.columns:
         if column not in FOLD_IDENTITY + ["verdict"]:
             others.append(column)
-    for file_name in [
-        f"class_model_{pool_name}.json", f"class_statements_{pool_name}.csv", f"class_fits_{pool_name}.csv",
-        f"class_replication_summary_{pool_name}.csv",
-    ]:
+    needed = []  # every table of the pooled analysis, which rule 14's order writes before the folds, and their summary
+    for pattern in FOLD_TABLES + ["class_outside_{}.csv", "class_outside_by_class_{}.csv", "class_replication_summary_{}.csv"]:
+        needed.append(pattern.format(pool_name))
+    for file_name in needed:
         if not (OUTPUT_DIR / file_name).exists():
             return print_result(name, False, f"outputs/{file_name} is missing")
+    frozen = frozen_analysis_named(sessions)  # a frozen pool keeps a detection rate that was empty when it was frozen
     with open(OUTPUT_DIR / f"class_model_{pool_name}.json", encoding="utf-8") as f:
         pooled_model = json.load(f)
     pooled_statements = pd.read_csv(OUTPUT_DIR / f"class_statements_{pool_name}.csv")
@@ -3184,7 +3299,10 @@ def check_leave_out(sessions):
                 held_out_points = scaled_points(held_out_features.loc[keys], names, model["scaling"])
                 level = float(training_main.level.iloc[0])  # the held-out session is read under the training setting
                 valley_limit = float(training_main.valley_limit.iloc[0])
-                wrong = held_out_row_problems(row, saved, analysis, training_points, held_out_points, calibration, level, valley_limit)
+                seed = REPLICATION_SEED + main_fit_seed(analysis, fit, training)  # the fold's seed of this fit
+                wrong = held_out_row_problems(
+                    row, saved, analysis, training_points, held_out_points, calibration, level, valley_limit, seed, frozen
+                )
                 for column in wrong:
                     problems.append(f"{label}: {column}")
                 claims = training_main.reading_1.iloc[0] != "no claim"
@@ -3544,12 +3662,13 @@ def main(sessions):
         results.append(check_report(session))
         results.append(check_reliability(session, analyzers))
     run_name = dataset_name(sessions)
+    frozen = frozen_analysis_named(sessions)  # a frozen analysis keeps a detection rate that was empty when it was frozen
     results.append(check_chain_tables(sessions))
     print(f"Class tables of {run_name}:")
     results.append(check_class_fits(sessions, run_name))
     results.append(check_class_units(sessions, run_name))
     results.append(check_class_model(sessions, run_name))
-    results.append(check_class_statements(sessions, run_name))
+    results.append(check_class_statements(sessions, run_name, frozen))
     results.append(check_class_versions(sessions, run_name))
     results.append(check_class_outside(sessions, run_name, analyzers_by_session))
     results.append(check_class_intermediate(sessions, run_name, analyzers_by_session))
@@ -3561,7 +3680,7 @@ def main(sessions):
         results.append(check_class_fits(training, fold))
         results.append(check_class_units(training, fold))
         results.append(check_class_model(training, fold))
-        results.append(check_class_statements(training, fold))
+        results.append(check_class_statements(training, fold, frozen))  # a fold's tables are written no more once the pool is frozen
         results.append(check_class_versions(training, fold))
         results.append(check_class_intermediate(training, fold, analyzers_by_session))
     print("The prospective fold, the folds of the pool and the calibration:")

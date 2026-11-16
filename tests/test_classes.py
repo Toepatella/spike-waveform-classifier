@@ -651,6 +651,39 @@ def test_classes_main_writes_under_the_name_given(tmp_path, monkeypatch):
         assert name == "made_up_fold"
 
 
+def test_the_score_panel_says_lower_scores_are_better(tmp_path, monkeypatch):
+    """The class map's panel of BIC and ICL has the number of classes on its x axis and says on its
+    y axis, the axis of the scores, that a lower score is better. Would catch the label of x
+    reading "number of classes (lower is better)", which reads as fewer classes being better."""
+    table = made_up_table(3, 20, 30)
+    outputs = tmp_path / "outputs"
+    outputs.mkdir()
+    (tmp_path / "models").mkdir()
+    monkeypatch.setattr(classes, "SESSIONS", {"first": {"probes": {"PFC": ["PFC"]}}})
+    monkeypatch.setattr(classes, "OUTPUT_DIR", outputs)
+    monkeypatch.setattr(classes, "PROJECT_DIR", tmp_path)
+    monkeypatch.setattr(classes, "pool_sessions", lambda: ["first"])
+    monkeypatch.setattr(classes, "adopted_settings", lambda: ({2: (0.05, 1.0)}, None))
+    monkeypatch.setattr(classes, "load_table", lambda sessions_listed: table)
+    monkeypatch.setattr(classes, "load_vectors", lambda sessions_listed, units: (np.zeros((len(units), 10)), np.arange(10)))
+    monkeypatch.setattr(classes, "plot_waveform_pca", lambda *arguments: None)
+    figures = []
+    close = classes.plt.close
+    monkeypatch.setattr(classes.plt, "close", lambda fig: figures.append(fig))  # keep each figure to read it
+    classes.main(["first"], "made_up_pool")
+    score_panels = []
+    for fig in figures:
+        for ax in fig.axes:
+            if ax.get_visible() and ax.get_legend_handles_labels()[1] == ["BIC", "ICL"]:
+                score_panels.append(ax)
+    for fig in figures:
+        close(fig)
+    assert len(score_panels) > 0
+    for ax in score_panels:
+        assert ax.get_xlabel() == "number of classes"
+        assert ax.get_ylabel() == "BIC and ICL (lower is better)"
+
+
 def made_up_pool_table():
     """Two made-up sessions whose values differ, "later" and "first": every feature of "later" is
     drawn 1.6 times as large, and only "later" analyses OFC. Every fifth unit is in OFC, the next
