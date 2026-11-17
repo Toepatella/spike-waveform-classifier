@@ -223,6 +223,62 @@ Rules:
    seed (two of the five tests of two against three in the first round: DG main, 17.9 against
    26.0, and CA3 strict, 14.3 against 20.7). The calibration of rule 11 measured the rules with
    these properties.
+
+   *Noted on 2026-11-16, from the review of the pooled analysis of 2026-07-21 and 2026-07-20 as
+   run on 2026-11-15 and 16, and from the checks of 2026-11-16, made before its freeze; nothing
+   was changed.*
+   - *The search of 2026-11-10.* That note searched with the rule's own start method (20-start
+     fits from other seeds) and by continuing the iterations. Searched that way, the pooled
+     analysis, unlike the first round, also has two-class fits exceeded: one from other seeds
+     (four-feature DG without the Bombcell units, by 1.62 log-likelihood units), and 21 by 0.010
+     to 0.091 when the iterations are continued. Two choices change by continuing the
+     iterations, both in versions without statements. No reading changes.
+   - *A search with other starting points.* The review of the pooled analysis also searched
+     each of the 65 fitted versions, for each number of classes, with 20 k-means, 100 k-means++
+     and 100 random-from-data fits from one start each (k-means++ and random-from-data are two
+     other ways scikit-learn's mixture can choose where a fit starts). It took the best of these
+     and the rule's own fit.
+     - It exceeds most fits, two-class fits included (31 of the 65 two-class fits by more than
+       0.01).
+     - With the highest fit found for each number of classes, the choice by BIC or ICL changes
+       in 7 versions:
+       - strict two-feature CA3 (BIC, two to three);
+       - the two-feature fit of all areas without the likely contaminated units (BIC, two to
+         three, by 0.13);
+       - the side check's ICL in DG main, SNR-only, without near white matter and without the
+         Bombcell units (two to three);
+       - the side check's ICL in PFC strict (two to one).
+     - The count is that search's; other searches in the same review found fewer. Only strict
+       two-feature CA3 has statements.
+     - Searched the same way on 2026-11-16, first-round two-class fits are exceeded too, in 9 of
+       the first round's 18 two-feature area versions. In CA3 main the excess is 1.69
+       log-likelihood units, with classes of 44 and 57 units against the rule's 31 and 70; the
+       pool's CA3 main fit hardly moves. With the highest fits found, the choice by BIC or ICL
+       changes in 3 of the first round's 24 two-feature versions (each by BIC), one of them a
+       version with statements, DG SNR-only (one search, not repeated).
+   - *Strict two-feature CA3.*
+     - The other starts reach a three-class fit 7.06 log-likelihood units above the rule's
+       (classes of 12, 31 and 70 units; mean trough-to-peak 0.24, 0.47 and 0.76 ms). With it,
+       BIC chooses three, as ICL already does with the rule's fits.
+     - No k-means start tried reaches it: 300 fits from one start each, and 20 other seeds of 20
+       starts, end at the rule's fit, a local maximum.
+     - With the other starts in the test's own fits too, the test of two against three would
+       reject (p 0.004), and reading 2 would be "a third component, not shown to be a class"
+       (classes 2 and 3 have no valley between them). That would make the main reading 2
+       fragile. With them in the 20-start fits only, the test keeps p 0.189 and no reading
+       changes.
+     - The fit gains its likelihood from a thin class: the 12 units lie almost on a line
+       (smallest variance 0.0025 in scaled units, against the 0.001 added to each variance).
+       With 0.005 added, BIC prefers two classes to three again, by about 5.8.
+   - *Two-feature CA3, main and SNR-only.* Both still choose two classes by BIC, but by 2.6 and
+     0.8 with the highest fits found (15.1 and 13.1 with the rule's). Their highest three-class
+     fits hold a thin class of 16 units of the same kind.
+   - *What this leaves.*
+     - No reading under this rule as written changes, and no verdict of rule 14.
+     - The numbers of starts and the tolerance stay as they are; here, more k-means starts or
+       iterations would not reach the better fit.
+     - The calibration of rule 11 measured the rules with the k-means starts and the 0.001.
+       Another start method or another amount added is a change of `mixture.py`.
 5. **Eligible numbers of classes.** K from 1 to 5, as long as the units number at least 3 times
    the free parameters of the mixture, (K − 1) + K·d + K·d(d + 1)/2 for d features. Two classes
    need 33 units with two features, 87 with four and 327 with nine; three classes need 51, 132 and
@@ -500,6 +556,10 @@ Rules:
       analysis of the sessions before it is frozen: its model, its statements table and, from two
       sessions on, the two tables of its folds (the rows below and their summary) are copied to
       `models/`, and the SHA-256 of each file's text (with Unix line endings) is recorded below.
+      (Added on 2026-11-16: a third session is also opened only after the parts of the blend and
+      injection re-checks that the note "Decided on 2026-11-16" under "Re-checks on the next
+      session" binds to it have run, and a part that note leaves waiting for hosts is run before
+      the first pooled analysis that has them is frozen.)
       An analysis is frozen only after a dated decision on each of its "sessions differ" rows,
       only after each re-check row that its sessions reopened has been revisited with a dated
       note ("Re-checks on the next session"), and only when no row of its folds ended in an error
@@ -556,6 +616,32 @@ Rules:
       10-fold, repeated 10 times) and its p from 1,999 shuffles of the session labels. It is a
       lower bound on session-to-session variation on one track. If p is 0.05 or less, the row
       marks "sessions differ" (see *Freezing*).
+    - Sessions differ, pooled_2026-07-21_to_2026-07-20, four_feature, CA3, 2026-07-20 held out:
+      decided on 2026-11-16, the student's decision, made with every output of the pooled
+      analysis and its folds, and their review, seen.
+      - The row is that of the prospective fold (2026-07-20 held out on round 1's frozen
+        analysis). It is round 2's test, kept in `reference/round_design_3a6df21/`, so this is
+        also the decision on round 2's row: balanced accuracy 0.591, p 0.016.
+      - The other five classifier rows of the two folds have p 0.13 to 0.67.
+      - The fold is not testable (77 held-out units; 87 needed), so no verdict rests on it.
+      - The chain check found no difference in any fact it compares.
+      - Counted after the run, outside these rules and descriptive:
+        - the difference sits mostly in pooled four-feature CA3's first class, which holds 25
+          of its 30 units of 2026-07-21 under 0.40 ms and 11 of its 28 of 2026-07-20; the broad
+          class's median half-width also differs (0.248 against 0.275 ms);
+        - classifiers on subsets of the features reach the full accuracy only with half-width
+          and peak/trough together, and do not need recovery slope;
+        - the CA3 main units of 2026-07-20 are smaller (median amplitude 36.5 against
+          56.8 µV), with no clear difference in SNR.
+      - *Decided.* The pooled analysis is frozen with the row as it stands. It is the analysis on
+        which the next session is tested.
+        - The difference is treated as variation between sessions on one track, of which the
+          classifier is a lower bound. Its cause is not known, and a later session can show
+          whether it recurs.
+        - The recording lab is asked about the hippocampal probe as it was on 2026-07-20. The
+          day it is asked, and its answer or that none had come, are recorded with the freeze.
+        - Wherever pooled four-feature CA3 is reported, its first class's members by session
+          and this row are given beside it.
     - *A testable fold* for two classes: the training analysis makes a claim in the area (two
       classes eligible, not stopped, no "no claim"), and the held-out session passes the gates
       of *Rows* and has two classes eligible on its own. In a testable fold the pooled two
@@ -590,10 +676,20 @@ Rules:
       design.
       A two-class verdict is still "not replicated" once a testable fold that rests on no such fit
       has failed.
-    - Printed with every verdict: the folds share training units and seeds, so their results are
-      not independent, and no correction is made across them; each added session adds a fold
-      whose own refit must read "two classes" at one session's size, so "not replicated" is weak
-      evidence that the classes are absent.
+    - Printed with the verdicts: the folds' results are not independent, and no correction is
+      made across them. (Corrected on 2026-11-16, after the review of the pooled analysis of
+      2026-07-21 and 2026-07-20: the text of 2026-11-14 read "Printed with every verdict: the
+      folds share training units and seeds", which is false for a pool of two, whose folds
+      share no training unit, and the code prints the sentence once, after the verdicts. Until
+      the code's next build, `replication.py` prints the text of 2026-11-14.)
+      - Every fold is compared with the same pooled analysis.
+      - The folds use the same seeds wherever their training sessions list the same analysed
+        areas in the same order, as in every pool so far: a fit's seed is set by its place in
+        that list.
+      - From three sessions on, any two folds also share training units. In a pool of two, each
+        fold's held-out units are the other fold's training units.
+      - Each added session adds a fold whose own refit must read "two classes" at one session's
+        size, so "not replicated" is weak evidence that the classes are absent.
     - *Reported in this order*: the prospective fold as run, and every earlier prospective fold as
       run (from the frozen tables of its analysis; the one of 2026-07-20 against round 1 is round
       2's test, kept in `reference/round_design_3a6df21/`); the pooled readings, each with its classes' members by session and the classifiers'
@@ -945,6 +1041,85 @@ objective).*
   before the freeze, and round 1's frozen files then test no further session (Objective 1, rule
   14). The prospective fold already run, round 2's test, then stays the fold of 2026-07-20, as
   run, in the verdicts of the two sessions, and 2026-07-20 also gets a refitted fold.
+
+*Revisited on 2026-11-16, before the pooled analysis of 2026-07-21 and 2026-07-20 was frozen
+(Objective 1, rule 14, Freezing); the student's decisions, made with both sessions' outputs and
+the review of their pooled analysis seen.*
+- "Peak time": the rule is kept.
+  - The counts, recounted with independent code: 7 of 152 broad units of 2026-07-21 (PFC 1 of
+    30, CA3 2 of 76, DG 4 of 46) and 11 of 111 of 2026-07-20 (PFC 0 of 16, CA3 4 of 66, DG 7 of
+    29) have a trough-to-peak that differs by 0.1 ms or more between the odd and even halves.
+    That is 18 of 263 together; Fisher p 0.14 between the sessions.
+  - 17 of the 18 movers have a wide or split top: the samples at 90% of the peak or more span a
+    median 0.305 ms (0.200 ms in the other broad units), and form two to four separate
+    stretches in 14 of them. The other, 2026-07-21 DG unit 828, has a single top of 0.193 ms.
+  - The top tenth of the peak is about as tall as the noise of a 250-spike half: a median 1.16
+    standard errors of a half's mean, against 1.69 in the other broad units. In each half the
+    top tenth is a tenth of that half's peak height in µV, and the standard error is the SD over
+    the half's spikes divided by the square root of 250, the median over the recording's 30 kHz
+    samples 0.1 to 1.5 ms after that half's trough; the ratio is averaged over the two halves.
+    In these two sessions no unit moves where it is 2.5 or more (0 of 70). Noise decides where
+    the top's centre falls.
+  - The plain maximum, the centre at 95% or more and the middle of the unbroken stretch around
+    the maximum move more units in both sessions.
+  - The centre at 80% or more moves fewer (6 and 4). Its split-half reliability is within 0.0032
+    of this rule's, higher in some areas and lower in others. It is not adopted, having been
+    found after both sessions were seen.
+  - Trough-to-peak's split-half reliability stays 0.98 or more in every area.
+  - Labelled by the pooled two-feature mixtures of two classes, 1 of the 18 movers takes a
+    different class in its two halves, against 10 of the 245 other broad units.
+  - The row stays as it is. Over both sessions 6.8% of broad units move, above its mark, so
+    later sessions will probably reopen it; each is revisited again.
+- "Bombcell non-somatic sensitivity": the row says "Drop the sensitivity".
+  - Counted the first session's way (every downward unit; white matter against grey matter more
+    than 200 µm from every area limit; the flag of the features table):
+    - 2026-07-21: white-matter units are flagged 3.18 times as often (6 of 58 against 15 of 461;
+      95% interval 1.30 to 7.50). The 3.7 in the table below came from the review's own feature
+      code.
+    - 2026-07-20: 0.92 times (3 of 71 against 19 of 414; 0.29 to 2.78).
+    - Over both sessions: 1.80 (0.89 to 3.56).
+  - White-matter units lie on the prefrontal probe only, and 16 of 2026-07-20's 19 grey-matter
+    flags are on the hippocampal probe. With the prefrontal probe's grey matter alone,
+    2026-07-20 gives 1.83.
+  - From 2026-11-16 the version "main without Bombcell non-somatic" is no longer a sensitivity:
+    no reading, and no results note or README section written from then on, reads its rows as
+    one; earlier notes stay as written. Rules 7 and 12 still compute them, as later pooled
+    analyses will, and a fit of the version that does not converge still counts in rule 4's
+    guard.
+  - That it is still computed departs from the row's word "Drop" in that one respect. Removing it
+    from the code would change each session's narrow-share table, and would set off what rule
+    14's Freezing bullet and the notes of 2026-11-14 fix for a rule that changes the per-session
+    tables.
+    Nothing that the frozen analysis or the next session is measured with changes.
+  - The version was not inert. Without its units the two-feature splits of CA3 and DG move
+    (adjusted Rand index against main 0.79 and 0.73), and its outside checks read "met" where
+    main's do not (two-feature PFC rate and two-feature CA3 LvR). "Met" is judged on main.
+  - The flag stays a column, counted by class (rule 12).
+  - The row is closed: later sessions do not count it. This reading of "Drop the sensitivity" is
+    for this row; the near-white-matter row is read when its test reopens it.
+
+*Decided on 2026-11-16, before the pooled analysis of 2026-07-21 and 2026-07-20 was frozen; the
+student's decision.*
+- The blend re-check, and the injection re-check in each area whose hosts the dated notes of the
+  next bullet allow, are run on 2026-07-21 and 2026-07-20 before a third session is opened.
+- Their tests are settled first by dated notes, written before they run:
+  - which pairs the blend re-check counts;
+  - for the injection re-check, which units are hosts, whether CA3 is injected (the row names PFC
+    and DG), and whether its errors are means, as the row says, or medians, as the review of
+    2026-11-05 used.
+- The host counts are known when these notes are written: over the two sessions PFC has 12 strict
+  and 28 main units firing at 2 Hz or more (the review of 2026-11-05 took strict units at 2 Hz or
+  more as its hosts), and the row asks for 20.
+- A part left waiting for more hosts (the injection re-check in an area whose hosts the dated
+  notes do not allow on 2026-07-21 and 2026-07-20) holds neither a freeze nor the opening of a
+  session while it waits. It runs on the first pooled analysis that has enough hosts there,
+  before that analysis is frozen; for such a part this replaces the sentence of 2026-11-14 above,
+  "They hold a freeze only once they have run and reopened a row".
+- If either re-check reopens a row and its revisit changes a rule that changes the per-session
+  tables, the pooled analysis is made again and frozen again before a third session is opened,
+  after dated notes on how the pool made again is named and where the changed rule is recorded.
+  Whether or not the main units change, rule 14's Freezing bullet decides the folds of
+  2026-07-20.
 
 | Threshold | Test on the new session | Reopened if | Then |
 |---|---|---|---|

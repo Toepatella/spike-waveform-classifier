@@ -76,7 +76,9 @@ The main analysis and two checks are columns in `outputs/good_cells_<session>.cs
 
 Each version keeps one piece of each split neuron. The main version was fixed before the
 waveform-feature analysis. Results are reported for every version, and for the main version
-without the likely-contaminated, near-white-matter or Bombcell-flagged units.
+without the likely-contaminated or near-white-matter units. The version without the
+Bombcell-flagged units is still computed but, since 2026-11-16, is no longer a sensitivity (see
+Narrow shares).
 
 Figure titles show two IDs. `unit` is SpikeInterface's unit ID and `Phy` is the cluster ID
 in the Phy files. They differ for about half the units.
@@ -165,6 +167,12 @@ check, the SNR-only check, and the main analysis without the units with `rp_cont
 above 0.20, without the `near_wm_limit` units, and without the `bombcell_non_somatic` units.
 Columns: `units`, `no_ttp` (units without a trough-to-peak), `narrow`, and `narrow_share` (narrow
 over units with a trough-to-peak).
+
+The version without the `bombcell_non_somatic` units is no longer a sensitivity (the re-check was
+revisited on 2026-11-16; see `analysis_plan.md`). It is still computed and its rows stay in the
+tables. No reading, statement or held-out test uses it, and its outside-check marks do not count
+("met" is judged on main), but a fit of it that does not converge still holds the freeze and the
+verdicts (rule 4).
 
 ## Classes by spike shape
 
@@ -275,10 +283,13 @@ check pending`. `checks.py` recounts the table except the random fits and the bl
   that such an analysis is not frozen until a dated note in `analysis_plan.md` settles it.
 - A fit is the best of 20 starts, and each start ends when a step gains less than 1e-5 per unit
   in log-likelihood. That is not always the highest fit that other seeds or other ways of
-  starting reach, and a start can end on a slow stretch below its maximum. In the first round
-  both happened only with three or more classes (rule 4 of `analysis_plan.md` has its numbers);
-  in the pooled analysis of two sessions they also happen with two classes, and some versions'
-  numbers of classes by BIC or by ICL change with the best fits found, though no reading does.
+  starting reach, and a start can end on a slow stretch below its maximum. With other seeds of
+  the same start method, and with the iterations continued, the first round's exceeded fits all
+  had three or more classes and no choice changed; in the pooled analysis of two sessions
+  two-class fits are exceeded that way too, and two choices change. Other ways of starting
+  exceed two-class fits in both and change the numbers of classes by BIC or by ICL in more
+  versions, though no reading under the rules changes (rule 4 of `analysis_plan.md` has the
+  numbers).
 - *BIC* scores a fit by its likelihood with a penalty per parameter; lower is better. The number
   of classes is the eligible one with the lowest BIC, among the fits whose smallest class has 5
   units or more. *ICL* is BIC with a further penalty for units that sit between classes.
@@ -536,6 +547,9 @@ or the detection rates: by rule 4 an analysis that holds a fit marked as not con
 frozen until a dated note settles it, and by rule 11 an empty rate is kept only by an analysis
 frozen before its calibration cell finished; `checks.py`, which is run first, fails such a fit in
 the pooled analysis and in each refitted fold, and an empty rate whose cell has finished.
+Since 2026-11-16 a third session also waits for the parts of the blend and injection re-checks
+that `analysis_plan.md` binds to it, and a part left waiting for hosts holds the freeze of the
+first pooled analysis that has them ("Re-checks on the next session"); no script checks either.
 
 `replication.py` makes one fold per session of a pool of two or more sessions (rule 14):
 
@@ -623,8 +637,9 @@ candidate and neither is pending, a row that ended in an error, or such a fit of
 analysis, leaves it waiting too. The verdicts are printed with each fold's verdict, units,
 detection rates, unmatched units with their p and, where a row is marked, `sessions differ` with
 the classifier's p, and with the sentence that the unmatched p
-moves with the shuffle behind its threshold and rule 14's sentences on what the folds share, on
-one animal and, for a pool of two, on the pooled readings not being tested out of sample.
+moves with the shuffle behind its threshold and rule 14's sentences on what the folds share (until
+the next build, in the wording of 2026-11-14, which rule 14 corrected on 2026-11-16), on one
+animal and, for a pool of two, on the pooled readings not being tested out of sample.
 `outputs/class_replication_<pool>.png` draws, one panel per tested row, the held-out units over
 the training classes.
 
