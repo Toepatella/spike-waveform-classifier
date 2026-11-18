@@ -1,30 +1,39 @@
-"""Run every step, in order, for one session."""
+"""Run every step, in order, for every session listed in sessions.py."""
 
 import features
 import firing
 import good_cells
 import plot_waveforms
 import provenance
+import reliability
 import report
-from sessions import session_from_command_line
+from sessions import SESSIONS
 
 
-def main(session):
-    """Run every step for one session, in order."""
-    print(f"--- Processing steps recorded for {session} ---")
+def run_session(session):
+    """Run every step of one session, in order."""
+    print(f"--- {session}: processing steps recorded ---")
     provenance.main(session)
-    print("--- Task 0: picking good cells ---")
+    print(f"--- {session}: picking good cells ---")
     good_cells.main(session)
-    print("--- Task 1: plotting waveforms ---")
+    print(f"--- {session}: plotting waveforms ---")
     plot_waveforms.main(session)
-    print("--- Task 2: waveform features ---")
+    print(f"--- {session}: waveform features ---")
     features.main(session)
-    print("--- Firing rate and LvR ---")
+    print(f"--- {session}: firing rate and LvR ---")
     firing.main(session)
-    print("--- Task 2: narrow shares ---")
+    print(f"--- {session}: narrow shares ---")
     report.main(session)
+    print(f"--- {session}: feature reliability ---")
+    reliability.main(session)
+
+
+def main():
+    """Run every listed session."""
+    for session in SESSIONS:
+        run_session(session)
     print("--- Done. Results are in outputs/ ---")
 
 
 if __name__ == "__main__":
-    main(session_from_command_line())
+    main()
