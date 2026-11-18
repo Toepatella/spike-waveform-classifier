@@ -77,7 +77,8 @@ DETECTION_TRUTHS = {
 }
 
 
-GAIN_RESAMPLES = 9999  # resamples of the held-out units behind a held-out gain's interval
+GAIN_RESAMPLES = 9999  # resamples of the left-out units behind a held-out gain's interval
+HELD_OUT_SEED = 500_000_102  # added to a fit's seed for those resamples
 
 
 def print_result(name, passed, detail):
@@ -1272,6 +1273,93 @@ def check_class_differences(sessions):
     return problems_result(name, problems, f"{checked} rows of rate, LvR and SNR recounted")
 
 
+def narrower_first(numbers, points, width):
+    """A two-class mixture with its classes in order of their members' mean trough-to-peak."""
+    labels = mixture_probabilities(points, numbers)[0].argmax(axis=1)
+    means = []
+    for k in range(2):
+        if (labels == k).any():
+            means.append(width[labels == k].mean())
+        else:
+            means.append(np.inf)
+    if means[1] < means[0]:
+        swapped = {}
+        for key, values in numbers.items():
+            swapped[key] = [values[1], values[0]]
+        return swapped
+    return numbers
+
+
+def held_out_expected(fitted_points, left_out_points, width, seed):
+    """What one row of the held-out table must hold, from this file's own fits, densities and
+    resamples: each class's share of the fitted and of the left-out units, the mean gain in
+    log-density of two classes over one on the left-out units, and its 95% interval."""
+    one_class = fit_by_rule_4(fitted_points, 1, seed + 1)
+    two_classes = narrower_first(fit_by_rule_4(fitted_points, 2, seed + 2), fitted_points, width)
+    fitted_labels = mixture_probabilities(fitted_points, two_classes)[0].argmax(axis=1)
+    two_probabilities, distances, two_density = mixture_probabilities(left_out_points, two_classes)
+    left_out_labels = two_probabilities.argmax(axis=1)
+    gains = two_density - mixture_probabilities(left_out_points, one_class)[2]
+    rng = np.random.default_rng(HELD_OUT_SEED + seed)
+    means = np.zeros(GAIN_RESAMPLES)
+    for resample in range(GAIN_RESAMPLES):
+        means[resample] = rng.choice(gains, size=len(gains)).mean()
+    return {
+        "fitted_units": len(fitted_points), "left_out_units": len(left_out_points),
+        "fitted_share_class_1": float((fitted_labels == 0).mean()), "fitted_share_class_2": float((fitted_labels == 1).mean()),
+        "left_out_share_class_1": float((left_out_labels == 0).mean()),
+        "left_out_share_class_2": float((left_out_labels == 1).mean()),
+        "gain": float(gains.mean()), "gain_low": float(np.percentile(means, 2.5)),
+        "gain_high": float(np.percentile(means, 97.5)),
+    }
+
+
+def check_held_out(sessions):
+    """The held-out table, recounted with this file's own fits. It holds a row for each listed
+    session, analysis and area of the other sessions where those sessions have enough main units
+    for two classes and the left-out session has main units with every feature, and no other row.
+    Each row's unit counts, class shares, mean gain and interval are recounted."""
+    name = "held-out check"
+    table = pd.read_csv(OUTPUT_DIR / "held_out.csv")
+    problems = []
+    checked = 0
+    for left_out in sessions:
+        others = [session for session in sessions if session != left_out]
+        if len(others) == 0:
+            continue
+        fitted = load_tables(others)
+        left_out_tables = load_tables([left_out])
+        scaling = scaling_recount(fitted[0], fitted[1], fitted[3])
+        areas = analysed_areas(others)
+        for analysis_place, (analysis, names) in enumerate(ANALYSIS_FEATURES.items()):
+            for area_place, area in enumerate(areas):
+                label = f"{analysis} {area} without {left_out}"
+                rows = table[
+                    (table.analysis == analysis) & (table.area == area) & (table.left_out_session == left_out)
+                ]
+                fitted_keys = version_keys(fitted[0], fitted[1], fitted[3], analysis, area, "main")
+                left_out_keys = version_keys(left_out_tables[0], left_out_tables[1], left_out_tables[3], analysis, area, "main")
+                if 2 not in eligible_counts(len(fitted_keys), len(names)) or len(left_out_keys) == 0:
+                    if len(rows) != 0:
+                        problems.append(f"{label}: a row where none is due")
+                    continue
+                if len(rows) != 1:
+                    problems.append(f"{label}: {len(rows)} rows")
+                    continue
+                checked += 1
+                seed = 10_000_000 * (analysis_place + 1) + 100_000 * (area_place + 1)
+                expected = held_out_expected(
+                    scaled_points(fitted[1].loc[fitted_keys], names, scaling),
+                    scaled_points(left_out_tables[1].loc[left_out_keys], names, scaling),
+                    fitted[1].trough_to_peak_ms[fitted_keys].to_numpy(dtype=float), seed,
+                )
+                for column in differing_cells(rows.iloc[0].to_dict(), expected, CLASS_TOLERANCE):
+                    problems.append(f"{label}: {column}")
+    if len(table) != checked:
+        problems.append("the table holds other rows than those recounted")
+    return problems_result(name, problems, f"{checked} rows recounted")
+
+
 def check_chain_tables(sessions):
     """Every later session of the pool has a chain table against the first session (chain_check.py;
     rule 14), and no row of it makes the later session a different chain. Skipped for a single
@@ -1412,6 +1500,7 @@ def main(sessions):
     results.append(run_check(check_class_model, sessions))
     results.append(run_check(check_class_readings, sessions))
     results.append(run_check(check_class_differences, sessions))
+    results.append(run_check(check_held_out, sessions))
     results.append(run_check(check_calibration))
     failed = results.count(False)
     print(f"{len(results) - failed} of {len(results)} checks passed or were skipped")

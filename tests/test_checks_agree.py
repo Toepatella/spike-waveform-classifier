@@ -16,6 +16,7 @@ import class_outside
 import class_rules
 import classes
 import good_cells
+import held_out
 import mixture
 from report import versions
 from tests.made_up import (
@@ -45,7 +46,7 @@ def red_and_blue(tmp_path, monkeypatch):
     from there and the made-up calibration adopted. Returns the outputs folder."""
     outputs = tmp_path / "outputs"
     outputs.mkdir()
-    for module in [classes, class_outside, checks]:
+    for module in [classes, class_outside, held_out, checks]:
         monkeypatch.setattr(module, "OUTPUT_DIR", outputs)
     for module in [checks, class_calibration]:
         monkeypatch.setattr(module, "PROJECT_DIR", tmp_path)
@@ -419,3 +420,27 @@ def test_the_class_checks_pass_what_the_class_scripts_write(tmp_path, monkeypatc
     model["fits"]["two_feature"]["PFC"]["numbers"]["2"]["weights"] = [0.3, 0.7]
     model_path.write_text(json.dumps(model), encoding="utf-8")
     assert not checks.check_class_model(pool)
+
+
+def test_the_held_out_check_passes_what_the_script_writes(tmp_path, monkeypatch):
+    """check_held_out passes the table that held_out.main writes for the made-up sessions, and fails
+    with a share, the gain or an end of its interval changed, or with a row left out."""
+    outputs = red_and_blue(tmp_path, monkeypatch)
+    pool = list(RED_AND_BLUE)
+    for module in [held_out, checks]:
+        monkeypatch.setattr(module, "GAIN_RESAMPLES", 199)
+    held_out.main(pool)
+    assert checks.check_held_out(pool)
+    path = outputs / "held_out.csv"
+    written = path.read_bytes()
+    table = pd.read_csv(path)
+    assert len(table) == 4
+    for column in ["left_out_share_class_1", "gain", "gain_low", "gain_high"]:
+        changed = table.copy()
+        changed.loc[0, column] = changed.loc[0, column] + 0.01
+        changed.to_csv(path, index=False)
+        assert not checks.check_held_out(pool), column
+    table.iloc[1:].to_csv(path, index=False)
+    assert not checks.check_held_out(pool)
+    path.write_bytes(written)
+    assert checks.check_held_out(pool)

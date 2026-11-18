@@ -325,7 +325,7 @@ def test_the_scripts_that_fit_run_on_one_thread():
     """A fit gives the same numbers in every process only on one thread. Each script that fits
     starts main by limiting its process to one thread, and each script that starts processes sets
     OMP_NUM_THREADS to 1 before it starts them, in the same function."""
-    for script in ["classes.py", "checks.py", "class_calibration.py"]:
+    for script in ["classes.py", "held_out.py", "checks.py", "class_calibration.py"]:
         text = (PROJECT_DIR / script).read_text(encoding="utf-8")
         after_docstring = text.split("\ndef main(")[1].split('"""')[2]
         assert after_docstring.startswith("\n    threadpool_limits(1)"), script
