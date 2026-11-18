@@ -8,7 +8,8 @@ import pytest
 import class_statements
 import classes
 from report import versions
-from tests.test_classes import made_up_table, model_of
+from tests.made_up import made_up_table
+from tests.test_classes import model_of
 
 # The rule's numbers as analysis_plan.md states them, written out here rather than imported
 QUARTER = 0.25

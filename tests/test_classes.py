@@ -10,46 +10,14 @@ import chain_check
 import class_outside
 import class_statements
 import classes
-import intermediate_check
 import sessions
 from load_data import PROJECT_DIR
 from mixture import fit_mixture, hard_labels, log_likelihood, sample_mixture
 from report import versions
+from tests.made_up import NARROW, made_up_table
 
 # The rule's number as analysis_plan.md states it, written out here rather than imported
 UNCERTAIN_BELOW = 0.9
-
-# Centres of the made-up narrow and broad groups, feature by feature
-NARROW = {
-    "trough_to_peak_ms": 0.25, "half_width_ms": 0.12, "peak_trough_ratio": 0.35, "recovery_slope": -2.2,
-    "peak_decay_ms": 0.15, "falling_phase_ms": 0.07, "rising_phase_ms": 0.12, "fall_slope": -22.0,
-    "rise_slope": 12.0,
-}
-BROAD = {
-    "trough_to_peak_ms": 0.70, "half_width_ms": 0.25, "peak_trough_ratio": 0.25, "recovery_slope": -0.9,
-    "peak_decay_ms": 0.35, "falling_phase_ms": 0.13, "rising_phase_ms": 0.30, "fall_slope": -11.0,
-    "rise_slope": 5.0,
-}
-
-
-def made_up_table(seed, narrow_units, broad_units):
-    """A unit table of one area ("PFC") of a made-up session, "first", with a narrow and a broad
-    group: each feature is its group's centre times 10 to a Gaussian of SD 0.05. Every unit is in
-    the main and SNR-only versions; the first two thirds are in the strict version."""
-    rng = np.random.default_rng(seed)
-    units = narrow_units + broad_units
-    table = pd.DataFrame({
-        "session": "first", "probe": "PFC", "unit_id": np.arange(units),
-        "phy_cluster_id": np.arange(units) + 1000, "area": "PFC", "analysed": True,
-        "main_analysis": True, "main_analysis_snr_only": True,
-        "main_analysis_strict": np.arange(units) % 3 != 2,
-        "rp_contamination_lower": 0.0, "near_wm_limit": False, "bombcell_non_somatic": False,
-        "rate_hz": rng.uniform(0.5, 10, units), "lvr": rng.uniform(0.6, 1.5, units),
-    })
-    for name in NARROW:
-        centres = np.array([NARROW[name]] * narrow_units + [BROAD[name]] * broad_units)
-        table[name] = centres * 10 ** rng.normal(0, 0.05, units)
-    return table
 
 
 def model_of(table, masks, settings):
@@ -424,7 +392,7 @@ def test_nothing_is_written_under_a_frozen_name(tmp_path, monkeypatch):
     (tmp_path / "models").mkdir()
     (tmp_path / "models" / "class_model_first.json").write_text("{}", encoding="utf-8")
     classes.refuse_frozen_name("pooled_first_to_second_without_second")
-    for script_main in [classes.main, intermediate_check.main, class_statements.main]:
+    for script_main in [classes.main, class_statements.main]:
         with pytest.raises(SystemExit, match="is frozen in models/"):
             script_main(["first"], "first")
     with pytest.raises(SystemExit, match="is frozen in models/"):
@@ -563,55 +531,11 @@ def test_the_scripts_that_fit_run_on_one_thread():
     """A fit gives the same numbers in every process only on one thread. Each script that fits
     starts main by limiting its process to one thread, and each script that starts processes sets
     OMP_NUM_THREADS to 1 before it starts them, in the same function."""
-    for script in [
-        "classes.py", "intermediate_check.py", "class_statements.py", "replication.py", "checks.py",
-        "class_calibration.py",
-    ]:
+    for script in ["classes.py", "class_statements.py", "checks.py", "class_calibration.py"]:
         text = (PROJECT_DIR / script).read_text(encoding="utf-8")
         after_docstring = text.split("\ndef main(")[1].split('"""')[2]
         assert after_docstring.startswith("\n    threadpool_limits(1)"), script
-    for script in ["class_calibration.py", "class_statements.py", "replication.py"]:
+    for script in ["class_calibration.py", "class_statements.py"]:
         text = (PROJECT_DIR / script).read_text(encoding="utf-8")
         before_the_start = text.split("ProcessPoolExecutor(max_workers=")[0].split("\ndef ")[-1]
         assert '\n    os.environ["OMP_NUM_THREADS"] = "1"' in before_the_start, script
-
-
-# Stand-ins for a pool of processes, which tests/test_replication.py and
-# tests/test_checks_agree.py import
-
-
-class FinishedTask:
-    """A stand-in for the future that ProcessPoolExecutor.submit returns, of a task already run:
-    its value, or the exception it raised."""
-
-    def __init__(self, value, failure):
-        self.value = value
-        self.failure = failure
-
-    def exception(self):
-        """The exception the task raised, or None."""
-        return self.failure
-
-    def result(self):
-        """The task's value; its exception, raised again, if it raised one."""
-        if self.failure is not None:
-            raise self.failure
-        return self.value
-
-
-class InProcessWorkers:
-    """A stand-in for ProcessPoolExecutor that runs each task at once, in this process."""
-
-    def __init__(self, max_workers):
-        """Takes the number of processes asked for; none is started."""
-
-    def submit(self, function, *arguments):
-        """Run the task now, keeping an exception it raises for the caller, as a future does."""
-        try:
-            return FinishedTask(function(*arguments), None)
-        except Exception as failure:
-            return FinishedTask(None, failure)
-
-    def shutdown(self, cancel_futures):
-        """Nothing is left to stop."""
-        return None

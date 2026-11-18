@@ -10,7 +10,8 @@ from scipy import stats
 import class_outside
 import classes
 from report import versions
-from tests.test_classes import made_up_table, model_of
+from tests.made_up import made_up_table
+from tests.test_classes import model_of
 
 
 def one_column_template(amplitudes):
