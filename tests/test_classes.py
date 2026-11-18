@@ -6,33 +6,26 @@ import numpy as np
 import pandas as pd
 import pytest
 
-import chain_check
-import class_outside
-import class_statements
+import class_rules
 import classes
-import sessions
+import mixture
 from load_data import PROJECT_DIR
-from mixture import fit_mixture, hard_labels, log_likelihood, sample_mixture
+from mixture import hard_labels, log_likelihood, sample_mixture
 from report import versions
-from tests.made_up import NARROW, made_up_table
+from tests.made_up import NARROW, InProcessWorkers, made_up_adopted, made_up_table
 
-# The rule's number as analysis_plan.md states it, written out here rather than imported
+# The rule's number, written out here rather than imported
 UNCERTAIN_BELOW = 0.9
 
 
-def model_of(table, masks, settings):
-    """The model that classes.py would save for a made-up table, as read back from its file:
-    every analysis that can be fitted in the area "PFC" under the adopted settings."""
-    scaling = classes.fit_scaling(table, masks["main"])
-    model = {"sessions": ["first"], "scaling": scaling, "fits": {}}
-    for analysis in classes.ANALYSES:
-        model["fits"][analysis] = {}
-        inputs = classes.version_inputs(table, masks, analysis, "PFC", scaling, ["PFC", classes.ALL_AREAS])
-        waiting = classes.waits_for_calibration(analysis, settings)
-        rows, fitted = classes.fit_versions(analysis, "PFC", inputs, waiting)
-        if "main" in fitted:
-            model["fits"][analysis]["PFC"] = classes.saved_fit(analysis, fitted, None)
-    return json.loads(json.dumps(model))
+def quick_fits(monkeypatch):
+    """Fewer starts, simulated data sets and subsets: the same computations, sooner."""
+    monkeypatch.setattr(classes, "TEST_REPEATS", 19)
+    monkeypatch.setattr(classes, "SUBSETS", 5)
+    monkeypatch.setattr(classes, "N_INIT", 5)
+    monkeypatch.setattr(class_rules, "N_INIT", 5)
+    monkeypatch.setattr(class_rules, "TEST_STARTS", 1)
+    monkeypatch.setattr(mixture, "TEST_STARTS", 1)
 
 
 def two_group_numbers():
@@ -63,6 +56,7 @@ def test_scaling_gives_z_scores_on_the_units_it_comes_from():
     """On the units the scaling comes from, every feature of every analysis has mean 0 and SD 1."""
     table = made_up_table(0, 30, 45)
     scaling = classes.fit_scaling(table, table.main_analysis)
+    assert list(scaling) == classes.features_used()
     for analysis in classes.ANALYSES:
         points = classes.to_points(table, analysis, scaling)
         assert points.shape == (75, len(classes.ANALYSES[analysis]))
@@ -104,123 +98,97 @@ def test_number_by_width():
     assert np.mean(width_ms[labels == 0]) < np.mean(width_ms[labels == 1])
 
 
-def test_threshold_rank():
-    """The rank is the smallest whole number at or above 0.95 x (units + 1): the 50th of 51 units,
-    the 19th of 19, and none for 18."""
-    assert classes.threshold_rank(51) == 50
-    assert classes.threshold_rank(19) == 19
-    assert classes.threshold_rank(18) is None
-    assert classes.threshold_rank(100) == 96
-
-
-def test_unmatched_rate_on_fresh_units():
-    """A threshold from 200 units lets about 95% of fresh units of the same kind through, and it
-    is not below the threshold scored in-sample by more than chance allows."""
-    truth = two_group_numbers()
-    points = sample_mixture(truth, 200, np.random.default_rng(2))
-    numbers = fit_mixture(points, 2, 20, 0)
-    result = classes.unmatched_threshold(points, numbers, 0)
-    fresh = sample_mixture(truth, 20000, np.random.default_rng(3))
-    unmatched = classes.assign(numbers, fresh, result["threshold"])["unmatched"]
-    assert result["units"] == 200
-    assert result["rank"] == 191
-    assert 0.02 < unmatched.mean() < 0.09
-    assert result["threshold"] > 0.9 * result["in_sample_threshold"]
-
-
-def test_no_threshold_with_too_few_units():
-    """With fewer than 19 units there is no 95% threshold, and no unit is called unmatched."""
-    points = sample_mixture(two_group_numbers(), 18, np.random.default_rng(4))
-    numbers = fit_mixture(points, 1, 20, 0)
-    result = classes.unmatched_threshold(points, numbers, 0)
-    assert result["threshold"] is None
-    assert not classes.assign(numbers, points, result["threshold"])["unmatched"].any()
-
-
 def test_assign():
-    """Classes count from 1 in the mixture's order; probabilities sum to 1; the columns of classes
-    the mixture does not have are empty; a unit between the classes is uncertain; a unit far from
-    both is unmatched."""
-    numbers = two_group_numbers()
-    points = np.array([[0.0, 0.0], [6.0, 0.5], [3.0, 0.0], [20.0, 0.0]])
-    assigned = classes.assign(numbers, points, 3.0)
-    assert list(assigned["class"]) == [1, 2, 1, 2] or list(assigned["class"]) == [1, 2, 2, 2]
-    assert np.allclose(assigned.probability_1 + assigned.probability_2, 1.0)
-    assert assigned.probability_3.isna().all()
-    assert assigned.distance_5.isna().all()
-    assert assigned.distance_1[0] == pytest.approx(0.0)
-    assert assigned.distance_2[3] == pytest.approx(14.0)
-    assert list(assigned.uncertain) == [False, False, True, False]
-    assert list(assigned.unmatched) == [False, False, False, True]
-    assert assigned.probability_1[2] < UNCERTAIN_BELOW and assigned.probability_2[2] < UNCERTAIN_BELOW
+    """Classes count from 1 in the mixture's order; the probability is that of the class given; a
+    unit between the classes is uncertain."""
+    points = np.array([[0.0, 0.0], [6.0, 0.5], [3.0, 0.0]])
+    assigned = classes.assign(two_group_numbers(), points)
+    assert list(assigned["class"]) == [1, 2, 2]  # the point between them goes to the heavier class
+    assert assigned.probability[0] > 0.99
+    assert assigned.probability[2] == pytest.approx(0.6)
+    assert assigned.probability[2] < UNCERTAIN_BELOW
+    assert list(assigned.uncertain) == [False, False, True]
 
 
-def test_model_round_trip():
-    """A mixture written to JSON and read back assigns the same classes and probabilities."""
-    points = sample_mixture(two_group_numbers(), 100, np.random.default_rng(5))
-    numbers = fit_mixture(points, 2, 20, 0)
-    saved = json.loads(json.dumps(classes.plain(numbers)))
-    before = classes.assign(numbers, points, 2.5)
-    after = classes.assign(classes.from_plain(saved), points, 2.5)
-    assert before.equals(after)
-
-
-def test_version_counts():
-    """The main version's eligible counts are reused for the "main without" versions, even with
-    fewer units; the strict and SNR-only versions decide their own."""
-    points = {
-        "main": np.zeros((51, 2)), "strict check": np.zeros((34, 2)), "SNR-only check": np.zeros((51, 2)),
-        "main without likely contaminated": np.zeros((50, 2)),
-    }
-    counts = classes.version_counts(points, 2)
-    assert counts["main"] == [1, 2, 3]
-    assert counts["main without likely contaminated"] == [1, 2, 3]
-    assert counts["strict check"] == [1, 2]
-    assert counts["SNR-only check"] == [1, 2, 3]
-
-
-def test_fit_analysis_on_two_groups():
+def test_a_narrow_and_a_broad_group_read_as_two_classes(monkeypatch):
     """A narrow and a broad group of 30 and 45 units: the two-feature analysis finds two classes,
-    numbered narrow first; the four-feature analysis has not started with 75 units (it needs 87);
-    a unit without a feature is left out and counted."""
+    numbered narrow first; a unit without a feature is left out and counted; the strict version
+    has its own eligible numbers of classes; four features need 87 units."""
+    quick_fits(monkeypatch)
     table = made_up_table(1, 30, 45)
     table.loc[74, "peak_decay_ms"] = np.nan
     masks = versions(table)
-    fits_listed = ["PFC", classes.ALL_AREAS]
     scaling = classes.fit_scaling(table, masks["main"])
-    inputs = classes.version_inputs(table, masks, "two_feature", "PFC", scaling, fits_listed)
-    rows, fitted = classes.fit_versions("two_feature", "PFC", inputs, False)
-    assert len(fitted) == 6
-    main = fitted["main"]
-    assert main["chosen"] == 2
-    assert main["counts"] == [1, 2, 3, 4]  # 74 units: four classes need 69, five need 87
-    assert len(main["units"]) == 74
-    numbers = main["fits"][2]
-    assigned = classes.assign(numbers, main["points"], None)
-    truth = np.where(main["units"].unit_id < 30, 1, 2)
+    entry = classes.version_input(table, masks, "two_feature", "PFC", "main", scaling, ["PFC"])
+    assert entry["counts"] == [1, 2, 3, 4]  # 74 units: four classes need 69, five need 87
+    assert len(entry["units"]) == 74
+    assert entry["no_features"] == 1
+    width_ms = entry["units"].trough_to_peak_ms.to_numpy()
+    reading, rows, fits = classes.fit_and_read(entry["points"], width_ms, entry["counts"], entry["seed"], 0.05, 1.0)
+    assert reading["bic_classes"] == 2
+    assert reading["reading_1"] == "two classes"
+    assert reading["settings_two_classes"] == 3  # 19 simulated data sets: p is 0.05 at best, so level 0.05 only
+    assert reading["dip_p"] < 0.05  # two groups of trough-to-peak, far apart
+    assert [row["classes"] for row in rows] == [1, 2, 3, 4]
+    assert [row["chosen"] for row in rows] == [False, True, False, False]
+    assert [row["chosen_by_icl"] for row in rows] == [False, True, False, False]
+    assigned = classes.assign(fits[2], entry["points"])
+    truth = np.where(entry["units"].unit_id < 30, 1, 2)
     assert (assigned["class"].to_numpy() == truth).mean() > 0.97
-    main_rows = [row for row in rows if row["version"] == "main"]
-    assert [row["classes"] for row in main_rows] == [1, 2, 3, 4]
-    assert main_rows[0]["no_features"] == 1
-    assert [row["chosen"] for row in main_rows] == [False, True, False, False]
-    assert [row["chosen_by_icl"] for row in main_rows] == [False, True, False, False]
-    assert main_rows[0]["dip"] == main_rows[3]["dip"]  # the dip test is of the version's units, not of a fit
-    assert main_rows[0]["dip_p"] < 0.05  # two groups of trough-to-peak, far apart
-    strict_rows = [row for row in rows if row["version"] == "strict check"]
-    assert [row["classes"] for row in strict_rows] == [1, 2]  # 50 strict units: three classes need 51
-    assert len({row["version"] for row in rows}) == 6
-    assert fitted["strict check"]["counts"] == [1, 2]
-    assert fitted["main without near white matter"]["counts"] == main["counts"]
-    summary = classes.class_summary("two_feature", "PFC", main["units"], assigned, ["first"])
+    summary = classes.class_summary("two_feature", "PFC", entry["units"], assigned, ["first"])
     assert [row["by_session"] for row in summary] == [f"first {row['units']}" for row in summary]
     assert [row["class"] for row in summary] == [1, 2]
     assert summary[0]["trough_to_peak_max_ms"] < summary[1]["trough_to_peak_min_ms"]
     assert summary[0]["units"] + summary[1]["units"] == 74
-    inputs = classes.version_inputs(table, masks, "four_feature", "PFC", scaling, fits_listed)
-    rows, fitted = classes.fit_versions("four_feature", "PFC", inputs, False)
-    assert fitted == {}
-    assert {row["status"] for row in rows} == {"not yet estimable"}
-    assert len(rows) == 6
+    strict = classes.version_input(table, masks, "two_feature", "PFC", "strict check", scaling, ["PFC"])
+    assert strict["counts"] == [1, 2]  # 50 strict units (one lacks a feature): three classes need 51
+    four = classes.version_input(table, masks, "four_feature", "PFC", "main", scaling, ["PFC"])
+    assert 2 not in four["counts"]
+
+
+def test_settings_that_give_two_classes():
+    """A setting gives two classes if the test rejects at its level and the valley is under its
+    limit; the rules' other numbers are the same under every setting."""
+    numbers = {
+        "two_eligible": True, "three_eligible": False, "bic_classes": 2, "icl_classes": 2, "p_one_two": 0.001,
+        "two_valley": 0.5, "two_share": 1.0, "two_overlap": 1.0,
+    }
+    assert classes.settings_two_classes(numbers) == 5
+    assert classes.settings_two_classes(dict(numbers, two_valley=0.85)) == 2  # limits 1.0 and 0.9
+    assert classes.settings_two_classes(dict(numbers, two_valley=0.95)) == 1
+    assert classes.settings_two_classes(dict(numbers, p_one_two=0.03)) == 3  # the three settings at level 0.05
+    assert classes.settings_two_classes(dict(numbers, two_share=0.5)) == 0
+
+
+def test_a_version_without_two_classes_eligible_reads_not_testable():
+    """Its row names the version and its units, reads "not testable" twice and holds no number."""
+    table = made_up_table(1, 30, 45)
+    masks = versions(table)
+    scaling = classes.fit_scaling(table, masks["main"])
+    entry = classes.version_input(table, masks, "four_feature", "PFC", "main", scaling, ["PFC"])
+    row = classes.reading_row(entry, None, 0.05, 1.0, made_up_adopted())
+    assert (row["reading_1"], row["reading_2"], row["failed_condition"]) == ("not testable", "not testable", "")
+    assert row["units"] == 75
+    assert row["two_eligible"] is False
+    assert "bic_classes" not in row
+    assert set(row) <= set(classes.READING_COLUMNS)
+
+
+def test_every_column_of_a_reading_is_written(monkeypatch):
+    """A version that was read fills every column of the readings table, and no other."""
+    quick_fits(monkeypatch)
+    table = made_up_table(1, 30, 45)
+    masks = versions(table)
+    scaling = classes.fit_scaling(table, masks["main"])
+    entry = classes.version_input(table, masks, "two_feature", "PFC", "main", scaling, ["PFC"])
+    width_ms = entry["units"].trough_to_peak_ms.to_numpy()
+    reading, rows, fits = classes.fit_and_read(entry["points"], width_ms, entry["counts"], entry["seed"], 0.05, 1.0)
+    row = classes.reading_row(entry, reading, 0.05, 1.0, made_up_adopted())
+    assert set(row) == set(classes.READING_COLUMNS)
+    assert row["detect_two_at_4_sd"] == pytest.approx(84 / 300)  # 75 units: the nearest planned size is 51
+    assert row["calibrated_units_two"] == 51
+    assert row["calibrated_units_third"] == 51
+    assert np.isnan(row["detect_20_percent_third_at_4_sd"])  # that cell is not among the made-up rows
 
 
 def test_the_summary_counts_each_class_by_session_in_the_order_given():
@@ -235,219 +203,30 @@ def test_the_summary_counts_each_class_by_session_in_the_order_given():
     assert [row["by_session"] for row in summary] == ["second 30; first 0", "second 0; first 45"]
 
 
-def test_seeds_differ_between_fits():
-    """Every analysis, fit and version has its own seed, 10,000 or more from any other."""
-    table = made_up_table(1, 30, 45)
-    masks = versions(table)
-    scaling = classes.fit_scaling(table, masks["main"])
-    seeds = []
-    for analysis in classes.ANALYSES:
-        for fit in ["PFC", classes.ALL_AREAS]:
-            inputs = classes.version_inputs(table, masks, analysis, fit, scaling, ["PFC", classes.ALL_AREAS])
-            for version in inputs:
-                seeds.append(inputs[version]["seed"])
-    seeds.sort()
-    assert len(seeds) == 4 * 2 * 6
-    for i in range(1, len(seeds)):
-        assert seeds[i] - seeds[i - 1] >= 10000
+def test_the_seed_of_a_fit():
+    """The seed follows the places of the analysis, the area and the version in their lists."""
+    assert classes.fit_seed("two_feature", "PFC", "main", ["PFC", "CA3"]) == 10_100_000
+    assert classes.fit_seed("four_feature", "CA3", "strict check", ["PFC", "CA3"]) == 20_210_000
 
 
-def test_too_many_units_without_a_feature():
-    """More than 5% of an area's main units lacking a feature stops that analysis in that fit:
-    6 of 75 lack peak decay, so the two-feature analysis is not fitted. The side check, which
-    does not use peak decay, goes on; and 3 of 75 (4%) do not stop the analysis."""
-    table = made_up_table(2, 30, 45)
-    table.loc[0:5, "peak_decay_ms"] = np.nan
-    masks = versions(table)
-    scaling = classes.fit_scaling(table, masks["main"])
-    fits_listed = ["PFC", classes.ALL_AREAS]
-    inputs = classes.version_inputs(table, masks, "two_feature", "PFC", scaling, fits_listed)
-    assert classes.too_many_lack_a_feature(inputs)
-    rows, fitted = classes.fit_versions("two_feature", "PFC", inputs, False)
-    assert fitted == {}
-    assert {row["status"] for row in rows} == {"stopped: units lack a feature"}
-    assert rows[0]["no_features"] == 6
-    inputs = classes.version_inputs(table, masks, "width", "PFC", scaling, fits_listed)
-    rows, fitted = classes.fit_versions("width", "PFC", inputs, False)
-    assert "main" in fitted
-    table = made_up_table(2, 30, 45)
-    table.loc[0:2, "peak_decay_ms"] = np.nan
-    inputs = classes.version_inputs(table, versions(table), "two_feature", "PFC", scaling, fits_listed)
-    assert not classes.too_many_lack_a_feature(inputs)
-
-
-def test_an_analysis_waits_for_its_calibration():
-    """An analysis with statements is not fitted while no setting is adopted for its number of
-    features: its rows say that it waits. The other analyses and the side check go on."""
-    assert not classes.waits_for_calibration("two_feature", {2: (0.05, 1.0)})
-    assert classes.waits_for_calibration("four_feature", {2: (0.05, 1.0)})
-    assert classes.waits_for_calibration("nine_feature", {2: (0.05, 1.0), 4: (0.05, 0.9)})
-    assert not classes.waits_for_calibration("width", {})
-    table = made_up_table(2, 30, 45)
-    masks = versions(table)
-    scaling = classes.fit_scaling(table, masks["main"])
-    inputs = classes.version_inputs(table, masks, "two_feature", "PFC", scaling, ["PFC", classes.ALL_AREAS])
-    rows, fitted = classes.fit_versions("two_feature", "PFC", inputs, True)
-    assert fitted == {}
-    assert [row["status"] for row in rows] == ["waiting: no calibration setting"] * 6
-    # four features need 87 units for two classes: with 75 the analysis is not yet estimable, waiting or not
-    inputs = classes.version_inputs(table, masks, "four_feature", "PFC", scaling, ["PFC", classes.ALL_AREAS])
-    rows, fitted = classes.fit_versions("four_feature", "PFC", inputs, True)
-    assert {row["status"] for row in rows} == {"not yet estimable"}
-
-
-def test_stopped_comes_before_not_yet_estimable():
-    """An analysis that lacks a feature in more than 5% of the fit's main units is stopped there,
-    also when the units that are left are too few for two classes."""
-    table = made_up_table(2, 15, 25)
-    table.loc[0:9, "peak_decay_ms"] = np.nan  # 10 of 40: 30 units are left, and two classes need 33
-    masks = versions(table)
-    scaling = classes.fit_scaling(table, masks["main"])
-    inputs = classes.version_inputs(table, masks, "two_feature", "PFC", scaling, ["PFC", classes.ALL_AREAS])
-    assert not classes.has_started(inputs, "main")
-    rows, fitted = classes.fit_versions("two_feature", "PFC", inputs, False)
-    assert {row["status"] for row in rows} == {"stopped: units lack a feature"}
-
-
-def test_an_area_is_fitted_to_the_sessions_that_analyse_it():
-    """A unit is in an area's fit, and in the fit of all areas, only if its own session analyses
-    that area."""
+def test_an_area_holds_the_units_of_the_sessions_that_analyse_it():
+    """A unit is in an area only if its own session analyses that area."""
     table = pd.DataFrame({
         "session": ["first", "first", "second", "second"],
         "area": ["PFC", "OFC", "PFC", "OFC"],
         "analysed": [True, False, True, True],  # only the second session analyses OFC
     })
-    assert list(classes.in_fit(table, "PFC")) == [True, False, True, False]
-    assert list(classes.in_fit(table, "OFC")) == [False, False, False, True]
-    assert list(classes.in_fit(table, classes.ALL_AREAS)) == [True, False, True, True]
+    assert list(classes.in_area(table, "PFC")) == [True, False, True, False]
+    assert list(classes.in_area(table, "OFC")) == [False, False, False, True]
 
 
-def test_fitted_versions_are_read_back_from_the_model():
-    """The model's entry for a fit, written to JSON and read back, gives every fitted version's
-    chosen number of classes and the same class for every unit. A model fitted to another number
-    of units than the table holds, or to other features than the analysis has, stops the run."""
-    table = made_up_table(1, 30, 45)
-    masks = versions(table)
-    scaling = classes.fit_scaling(table, masks["main"])
-    fits_listed = ["PFC", classes.ALL_AREAS]
-    inputs = classes.version_inputs(table, masks, "two_feature", "PFC", scaling, fits_listed)
-    rows, fitted = classes.fit_versions("two_feature", "PFC", inputs, False)
-    saved = json.loads(json.dumps(classes.saved_fit("two_feature", fitted, None)))
-    assert saved["features"] == classes.ANALYSES["two_feature"]
-    assert list(saved["other_versions"]) == [version for version in fitted if version != "main"]
-    read_back = classes.load_fitted("two_feature", saved, inputs)
-    assert list(read_back) == list(fitted)
-    for version in fitted:
-        assert read_back[version]["chosen"] == fitted[version]["chosen"]
-        assert sorted(read_back[version]["fits"]) == sorted(fitted[version]["fits"])
-        for class_count in fitted[version]["fits"]:
-            before = hard_labels(fitted[version]["points"], fitted[version]["fits"][class_count])
-            after = hard_labels(read_back[version]["points"], read_back[version]["fits"][class_count])
-            assert (before == after).all()
-    fewer = made_up_table(1, 30, 44)
-    other_inputs = classes.version_inputs(fewer, versions(fewer), "two_feature", "PFC", scaling, fits_listed)
-    with pytest.raises(SystemExit):
-        classes.load_fitted("two_feature", saved, other_inputs)
-    renamed = dict(saved)
-    renamed["features"] = ["trough_to_peak_ms", "half_width_ms"]  # fitted when the analysis had another feature
-    with pytest.raises(SystemExit):
-        classes.load_fitted("two_feature", renamed, inputs)
-
-
-def test_a_session_is_fitted_only_with_the_chain_of_the_first(tmp_path, monkeypatch):
-    """Every session given must be in the pool and, unless it is the pool's first session, have a
-    chain table against that first session without a blocking row. A fold's training sessions
-    are checked the same way, and a table made against another session is not read."""
-    made_up = {"first": {}, "second": {}, "third": {}, "fourth": {"different_chain": True}}
-    monkeypatch.setattr(sessions, "SESSIONS", made_up)
-    monkeypatch.setattr(chain_check, "OUTPUT_DIR", tmp_path)
-    header = "probe,fact,reference,new,blocking\n"
-    classes.require_same_chain(["first"])
-    with pytest.raises(SystemExit, match="no chain table"):
-        classes.require_same_chain(["first", "second"])
-    (tmp_path / "class_chain_second_against_first.csv").write_text(header + "PFC,probe,NP1015,NP1016,False\n", encoding="utf-8")
-    classes.require_same_chain(["first", "second"])
-    classes.require_same_chain(["second"])  # a fold that leaves out the first session
-    (tmp_path / "class_chain_third_against_second.csv").write_text(header, encoding="utf-8")
-    with pytest.raises(SystemExit, match="no chain table"):
-        classes.require_same_chain(["first", "third"])  # its table is against another session
-    (tmp_path / "class_chain_third_against_first.csv").write_text(header, encoding="utf-8")
-    classes.require_same_chain(["first", "second", "third"])
-    (tmp_path / "class_chain_third_against_first.csv").write_text(
-        header + "PFC,HighpassFilterRecording freq_min,300,150,True\n", encoding="utf-8"
-    )
-    with pytest.raises(SystemExit, match="different chain"):
-        classes.require_same_chain(["second", "third"])
-    # marked as a different chain: refused although its table holds no blocking row
-    (tmp_path / "class_chain_fourth_against_first.csv").write_text(header, encoding="utf-8")
-    with pytest.raises(SystemExit, match="not in the pool"):
-        classes.require_same_chain(["first", "fourth"])
-
-
-def test_nothing_is_written_under_a_frozen_name(tmp_path, monkeypatch):
-    """A name whose model is frozen in models/ stops each class script before it reads or writes
-    anything; any other name is not refused."""
-    monkeypatch.setattr(classes, "PROJECT_DIR", tmp_path)
-    classes.refuse_frozen_name("first")  # nothing is frozen yet
-    (tmp_path / "models").mkdir()
-    (tmp_path / "models" / "class_model_first.json").write_text("{}", encoding="utf-8")
-    classes.refuse_frozen_name("pooled_first_to_second_without_second")
-    for script_main in [classes.main, class_statements.main]:
-        with pytest.raises(SystemExit, match="is frozen in models/"):
-            script_main(["first"], "first")
-    with pytest.raises(SystemExit, match="is frozen in models/"):
-        class_outside.main(["first"])
-
-
-def test_a_version_with_fewer_units_than_classes_is_not_fitted():
-    """A "main without" version takes the main version's eligible numbers of classes. Left with
-    fewer units than the largest of them, it is not fitted; the other versions are."""
-    table = made_up_table(1, 30, 45)
-    table["near_wm_limit"] = True
-    table.loc[0:1, "near_wm_limit"] = False  # two units are left in "main without near white matter"
-    masks = versions(table)
-    scaling = classes.fit_scaling(table, masks["main"])
-    inputs = classes.version_inputs(table, masks, "two_feature", "PFC", scaling, ["PFC", classes.ALL_AREAS])
-    assert len(inputs["main without near white matter"]["points"]) == 2
-    rows, fitted = classes.fit_versions("two_feature", "PFC", inputs, False)
-    assert "main without near white matter" not in fitted
-    assert "main" in fitted
-    statuses = {row["version"]: row["status"] for row in rows}
-    assert statuses["main without near white matter"] == "not yet estimable"
-    assert statuses["main"] == "fitted"
-
-
-def test_width_boundary():
-    """The side check's boundary lies between the two groups' trough-to-peak centres."""
-    table = made_up_table(3, 30, 45)
-    masks = versions(table)
-    scaling = classes.fit_scaling(table, masks["main"])
-    inputs = classes.version_inputs(table, masks, "width", "PFC", scaling, ["PFC", classes.ALL_AREAS])
-    rows, fitted = classes.fit_versions("width", "PFC", inputs, False)
-    main = fitted["main"]
-    assert main["chosen"] == 2
-    boundaries = classes.width_boundaries(main["fits"][2], scaling)
-    assert len(boundaries) == 1
-    assert 0.30 < boundaries[0] < 0.60
-
-
-def test_classes_main_checks_the_chain_before_it_fits(tmp_path, monkeypatch):
-    """classes.main stops at a session without a chain table, before anything is fitted."""
-    monkeypatch.setattr(classes, "PROJECT_DIR", tmp_path)
-    monkeypatch.setattr(classes, "pool_sessions", lambda: ["first", "second"])
-    monkeypatch.setattr(chain_check, "OUTPUT_DIR", tmp_path)
-    monkeypatch.setattr(classes, "adopted_settings", lambda: pytest.fail("the chain was not checked first"))
-    with pytest.raises(SystemExit, match="no chain table"):
-        classes.main(["first", "second"], "pooled_first_to_second")
-
-
-def made_up_pool_table():
+def made_up_two_sessions():
     """Two made-up sessions whose values differ, "later" and "first": every feature of "later" is
     drawn 1.6 times as large, and only "later" analyses OFC. Every fifth unit is in OFC, the next
     is an analysed unit outside the main analysis, and the next a main unit near the white-matter
-    limit, so the PFC fit holds fewer units (15) than the scaling (18)."""
-    first = made_up_table(3, 5, 8)
-    later = made_up_table(4, 5, 8)
+    limit."""
+    first = made_up_table(3, 15, 25)
+    later = made_up_table(4, 15, 25)
     later["session"] = "later"
     for name in NARROW:
         later[name] = later[name] * 1.6
@@ -459,83 +238,98 @@ def made_up_pool_table():
     return table
 
 
-def stand_in_for_class_inputs(monkeypatch, tmp_path, table):
-    """Point classes.main at a made-up table of the sessions "first" and "later" (only "later"
-    analyses OFC), with a setting adopted for two features and the chain check, the waveform
-    vectors and the figures stood in for. Returns the folder the outputs are written to."""
-    outputs = tmp_path / "outputs"
-    outputs.mkdir()
-    made_up = {"first": {"probes": {"PFC": ["PFC"]}}, "later": {"probes": {"PFC": ["PFC", "OFC"]}}}
-    monkeypatch.setattr(classes, "SESSIONS", made_up)
-    monkeypatch.setattr(classes, "OUTPUT_DIR", outputs)
-    monkeypatch.setattr(classes, "PROJECT_DIR", tmp_path)
-    monkeypatch.setattr(classes, "require_same_chain", lambda sessions_listed: None)
-    monkeypatch.setattr(classes, "adopted_settings", lambda: ({2: (0.05, 1.0)}, None))
-    monkeypatch.setattr(classes, "load_table", lambda sessions_listed: table)
-    monkeypatch.setattr(classes, "load_vectors", lambda sessions_listed, units: (np.zeros((len(units), 10)), np.arange(10)))
+def test_main_fits_every_area_of_the_sessions_given(tmp_path, monkeypatch):
+    """classes.main saves the sessions it is given, in that order, and the scaling of the main units
+    of their analysed areas, and scales every fit's points with it. The saved mixtures give the fits
+    table's likelihoods; the readings hold both analyses in both areas and both versions."""
+    quick_fits(monkeypatch)
+    table = made_up_two_sessions()
+    made_up_sessions = {"first": {"probes": {"PFC": ["PFC"]}}, "later": {"probes": {"PFC": ["PFC", "OFC"]}}}
+    monkeypatch.setattr(classes, "SESSIONS", made_up_sessions)
+    monkeypatch.setattr(classes, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(classes, "adopted_settings", lambda: ({2: (0.05, 1.0), 4: (0.05, 1.0)}, made_up_adopted()))
+    monkeypatch.setattr(classes, "load_table", lambda sessions: table)
+    monkeypatch.setattr(classes, "ProcessPoolExecutor", InProcessWorkers)
+    monkeypatch.setattr(classes, "load_vectors", lambda sessions, units: (np.zeros((len(units), 10)), np.arange(10)))
     monkeypatch.setattr(classes, "plot_map", lambda *arguments: None)
     monkeypatch.setattr(classes, "plot_waveform_pca", lambda *arguments: None)
-    return outputs
-
-
-def test_classes_main_takes_the_scaling_over_every_session_given(tmp_path, monkeypatch):
-    """classes.main saves the sessions it is given, in that order, and the scaling of the main
-    units of their analysed areas, and scales every fit's points with it. With 18 units only the
-    width side check is fitted."""
-    table = made_up_pool_table()
-    outputs = stand_in_for_class_inputs(monkeypatch, tmp_path, table)
-    classes.main(["later", "first"], "made_up_pool")
-    with open(outputs / "class_model_made_up_pool.json", encoding="utf-8") as f:
+    monkeypatch.setenv("OMP_NUM_THREADS", "1")  # classes.main sets it; put back after the test
+    classes.main(["later", "first"])
+    with open(tmp_path / "class_model.json", encoding="utf-8") as f:
         model = json.load(f)
-    assert list(model["fits"]["width"]) == ["PFC", classes.ALL_AREAS]
+    assert list(model["fits"]["two_feature"]) == ["PFC"]
     assert model["sessions"] == ["later", "first"]
     assert model["scaling"] == classes.fit_scaling(table, table.main_analysis & table.analysed)
     later_alone = classes.fit_scaling(table, table.main_analysis & table.analysed & (table.session == "later"))
     assert abs(model["scaling"]["trough_to_peak_ms"]["mean"] - later_alone["trough_to_peak_ms"]["mean"]) > 0.05
-    # the saved PFC mixtures give the fits table's likelihoods on its units in the saved constants
-    fits_table = pd.read_csv(outputs / "class_fits_made_up_pool.csv")
+    readings = pd.read_csv(tmp_path / "class_readings.csv")
+    assert len(readings) == 2 * 2 * 2
+    assert list(readings.area[readings.analysis == "four_feature"].unique()) == ["PFC", "OFC"]
+    assert set(readings.reading_1[readings.analysis == "four_feature"]) == {"not testable"}
+    fits_table = pd.read_csv(tmp_path / "class_fits.csv")
     pfc = table[table.main_analysis & table.analysed & (table.area == "PFC")]
-    constants = model["scaling"]["trough_to_peak_ms"]
-    logs = np.log10(pfc.trough_to_peak_ms.to_numpy())
-    points = ((logs - constants["mean"]) / constants["sd"]).reshape(len(logs), 1)
-    for count, numbers in model["fits"]["width"]["PFC"]["numbers"].items():
+    points = classes.to_points(pfc, "two_feature", model["scaling"])
+    saved = model["fits"]["two_feature"]["PFC"]
+    for count, numbers in saved["numbers"].items():
         row = fits_table[
-            (fits_table.analysis == "width") & (fits_table.fit == "PFC") & (fits_table.version == "main")
-            & (fits_table.classes == int(count))
+            (fits_table.analysis == "two_feature") & (fits_table.area == "PFC") & (fits_table.version == "main")
+            & (fits_table["classes"] == int(count))
         ]
-        expected = row.log_likelihood.iloc[0]
-        assert log_likelihood(points, classes.from_plain(numbers)) == pytest.approx(expected, abs=1e-9), count
+        arrays = {key: np.array(value) for key, value in numbers.items()}
+        assert log_likelihood(points, arrays) == pytest.approx(row.log_likelihood.iloc[0], abs=1e-9), count
+    units = pd.read_csv(tmp_path / "class_units.csv")
+    assert len(units) == len(pfc)
+    assert list(units.columns) == classes.UNIT_COLUMNS
 
 
-def test_a_fold_has_no_seed_of_its_own(tmp_path, monkeypatch):
-    """classes.main writes the same tables and model for the same sessions under a fold's name as
-    under their own (rule 14). The 50 main PFC units are enough for the two-feature analysis."""
-    first = made_up_table(3, 10, 15)
-    later = made_up_table(4, 10, 15)
-    later["session"] = "later"
-    table = pd.concat([later, first], ignore_index=True)
-    outputs = stand_in_for_class_inputs(monkeypatch, tmp_path, table)
-    own_name = "pooled_later_to_first"
-    fold_name = "pooled_later_to_third_without_third"
-    classes.main(["later", "first"], own_name)
-    classes.main(["later", "first"], fold_name)
-    for pattern in ["class_fits_{}.csv", "class_units_{}.csv", "class_summary_{}.csv", "class_model_{}.json"]:
-        own = (outputs / pattern.format(own_name)).read_bytes()
-        assert own == (outputs / pattern.format(fold_name)).read_bytes(), pattern
-    with open(outputs / f"class_model_{own_name}.json", encoding="utf-8") as f:
-        model = json.load(f)
-    assert "PFC" in model["fits"]["two_feature"]
+def test_detection_rates():
+    """Rates come from the size nearest to the fit's among those the calibration runs that truth
+    at, for its number of features; a truth whose cell at that size has not been run, or has not
+    finished its repeats, gives NaN, whatever its other sizes have."""
+    adopted = pd.DataFrame({
+        "dimensions": [2, 2, 2, 4, 2],
+        "truth": ["two_classes", "two_classes", "two_at_5.0", "two_classes", "third_20_at_3"],
+        "units": [51, 100, 51, 100, 51],
+        "two_classes": [75, 70, 300, 10, 20],
+        "more_than_two": [0, 0, 0, 0, 3],
+        "repeats_done": [300, 100, 300, 100, 40],
+        "repeats_planned": [300, 100, 300, 100, 100],
+    })
+    rates = classes.detection_rates(adopted, 2, 60)
+    assert rates["detect_two_at_4_sd"] == pytest.approx(0.25)
+    assert rates["detect_two_at_5_sd"] == pytest.approx(1.0)
+    assert np.isnan(rates["detect_two_at_3_sd"])
+    assert np.isnan(rates["detect_20_percent_third_at_3_sd"])  # 40 of its 100 repeats done
+    assert classes.detection_rates(adopted, 2, 90)["detect_two_at_4_sd"] == pytest.approx(0.70)
+    # at 90 units the nearest size is 100: the truth at 5 SD has finished at 51 only, so it has no rate yet
+    assert np.isnan(classes.detection_rates(adopted, 2, 90)["detect_two_at_5_sd"])
+    assert classes.detection_rates(adopted, 4, 90)["detect_two_at_4_sd"] == pytest.approx(0.10)
+
+
+def test_write_table(tmp_path):
+    """A table is written with its named columns, also without rows; if its file cannot be
+    replaced it goes to a file beside it."""
+    path = tmp_path / "table.csv"
+    assert classes.write_table([], ["a", "b"], path) == path
+    assert list(pd.read_csv(path).columns) == ["a", "b"]
+    assert classes.write_table([{"a": 1, "b": 2}], ["a", "b"], path) == path
+    assert pd.read_csv(path).b[0] == 2
+    blocked = tmp_path / "folder.csv"
+    blocked.mkdir()  # a folder of that name: the file cannot be written
+    written = classes.write_table([{"a": 1, "b": 2}], ["a", "b"], blocked)
+    assert written == tmp_path / "folder.unsaved.csv"
+    assert pd.read_csv(written).a[0] == 1
 
 
 def test_the_scripts_that_fit_run_on_one_thread():
     """A fit gives the same numbers in every process only on one thread. Each script that fits
     starts main by limiting its process to one thread, and each script that starts processes sets
     OMP_NUM_THREADS to 1 before it starts them, in the same function."""
-    for script in ["classes.py", "class_statements.py", "checks.py", "class_calibration.py"]:
+    for script in ["classes.py", "checks.py", "class_calibration.py"]:
         text = (PROJECT_DIR / script).read_text(encoding="utf-8")
         after_docstring = text.split("\ndef main(")[1].split('"""')[2]
         assert after_docstring.startswith("\n    threadpool_limits(1)"), script
-    for script in ["class_calibration.py", "class_statements.py"]:
+    for script in ["class_calibration.py", "classes.py"]:
         text = (PROJECT_DIR / script).read_text(encoding="utf-8")
         before_the_start = text.split("ProcessPoolExecutor(max_workers=")[0].split("\ndef ")[-1]
         assert '\n    os.environ["OMP_NUM_THREADS"] = "1"' in before_the_start, script

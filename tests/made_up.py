@@ -46,6 +46,7 @@ def made_up_table(seed, narrow_units, broad_units):
     for name in NARROW:
         centres = np.array([NARROW[name]] * narrow_units + [BROAD[name]] * broad_units)
         table[name] = centres * 10 ** rng.normal(0, 0.05, units)
+    table["snr"] = rng.uniform(3, 9, units)
     return table
 
 
@@ -67,7 +68,7 @@ def write_red_and_blue(folder):
         table["phy_cluster_id"] = np.arange(len(table)) + 1000
         unit_columns = [
             "session", "probe", "unit_id", "phy_cluster_id", "area", "main_analysis", "main_analysis_strict",
-            "main_analysis_snr_only", "rp_contamination_lower", "near_wm_limit",
+            "main_analysis_snr_only", "rp_contamination_lower", "near_wm_limit", "snr",
         ]
         table[unit_columns].to_csv(folder / f"good_cells_{session}.csv", index=False)
         feature_columns = ["session", "probe", "unit_id", "phy_cluster_id", "area", "bombcell_non_somatic"] + list(NARROW)
@@ -85,21 +86,23 @@ def write_red_and_blue(folder):
 
 
 def made_up_adopted():
-    """Adopted calibration rows for two features: every truth without an extra class finished at
-    51 and 100 units, and two classes 4 SD apart called in 84 of 300 runs at 51 units and in 213 at
-    100."""
+    """Adopted calibration rows for two and four features: every truth without an extra class
+    finished at 51 and 100 units, and with two features two classes 4 SD apart called in 84 of 300
+    runs at 51 units and in 213 at 100."""
     rows = []
-    for units in [51, 100]:
-        for truth in ["one_class", "one_skewed", "one_scatter", "two_classes", "two_skewed", "two_scatter"]:
-            called = 0
-            if truth == "two_classes" and units == 51:
-                called = 84
-            if truth == "two_classes" and units == 100:
-                called = 213
-            rows.append({
-                "dimensions": 2, "truth": truth, "units": units, "level": 0.05, "valley_limit": 1.0, "adopted": True,
-                "repeats_done": 300, "repeats_planned": 300, "two_classes": called, "more_than_two": 0,
-            })
+    for dimensions in [2, 4]:
+        for units in [51, 100]:
+            for truth in ["one_class", "one_skewed", "one_scatter", "two_classes", "two_skewed", "two_scatter"]:
+                called = 0
+                if dimensions == 2 and truth == "two_classes" and units == 51:
+                    called = 84
+                if dimensions == 2 and truth == "two_classes" and units == 100:
+                    called = 213
+                rows.append({
+                    "dimensions": dimensions, "truth": truth, "units": units, "level": 0.05, "valley_limit": 1.0,
+                    "adopted": True, "repeats_done": 300, "repeats_planned": 300, "two_classes": called,
+                    "more_than_two": 0,
+                })
     return pd.DataFrame(rows)
 
 

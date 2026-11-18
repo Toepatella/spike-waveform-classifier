@@ -1,8 +1,12 @@
-"""Objective 1's fits: the analyses and their features, the scaling, the fit of every analysis,
-area and version, each unit's class, the saved model and the figures. The rules are in
-analysis_plan.md under "Objective 1: classes"."""
+"""Objective 1's classes, an exploratory analysis described in methods.md. For the sessions listed
+in sessions.py, each analysis is fitted in each analysed area, on the main units and on the strict
+units, and each fit is read by the rules of class_rules.py under the setting the calibration
+adopted. Writes the fits, the readings, each main unit's class, a summary of the classes, the
+fitted mixtures and the figures."""
 
 import json
+import os
+from concurrent.futures import ProcessPoolExecutor
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -12,38 +16,51 @@ from scipy import stats
 from sklearn.decomposition import PCA
 from threadpoolctl import threadpool_limits
 
-from chain_check import chain_table_path
-from class_calibration import adopted_settings
+from class_calibration import SETTINGS, adopted_settings, planned_sizes
+from class_rules import decide, statement
 from features import NARROW_TTP_MS
-from load_data import OUTPUT_DIR, PROJECT_DIR
-from mixture import (
-    N_INIT, choose_class_count, class_distances, dip_test, eligible_class_counts, fit_mixture, hard_labels,
-    lowest_score, responsibilities,
-)
+from load_data import OUTPUT_DIR
+from mixture import N_INIT, choose_class_count, dip_test, eligible_class_counts, hard_labels, responsibilities
 from report import versions
-from sessions import SESSIONS, dataset_name, pool_from_command_line, pool_sessions
+from sessions import SESSIONS
 
-# The features of each analysis (rule 2). "width" is the side check: it gets no statement.
+# The features of each analysis
 ANALYSES = {
     "two_feature": ["trough_to_peak_ms", "peak_decay_ms"],
     "four_feature": ["trough_to_peak_ms", "half_width_ms", "peak_trough_ratio", "recovery_slope"],
-    "nine_feature": [
-        "trough_to_peak_ms", "half_width_ms", "peak_trough_ratio", "recovery_slope", "peak_decay_ms",
-        "falling_phase_ms", "rising_phase_ms", "fall_slope", "rise_slope",
-    ],
-    "width": ["trough_to_peak_ms"],
 }
-STATEMENT_ANALYSES = ["two_feature", "four_feature", "nine_feature"]
 NEGATIVE_FEATURES = ["fall_slope", "recovery_slope"]  # downward slopes: the log is taken of their size
-ALL_AREAS = "all_areas"  # the descriptive fit of every analysed area together
 MAIN = "main"
-OWN_ELIGIBILITY = ["strict check", "SNR-only check"]  # versions that decide their own eligible class counts
-MAX_COLUMNS = 5  # probability_1 .. _5 and distance_1 .. _5 in the unit table
+STRICT = "strict check"
+VERSIONS = [MAIN, STRICT]  # the versions of report.py that are fitted
 UNCERTAIN_BELOW = 0.9  # a unit is uncertain if its probability of its class is under this
-UNMATCHED_SHARE = 0.95  # the unmatched threshold lets this share of the model's own units through
-FOLDS = 10
-MAX_MISSING_SHARE = 0.05  # stop if more than this share of an area's main units lack a feature
+TEST_REPEATS = 999  # simulated data sets per test
+SUBSETS = 200  # stability subsets
+PROCESSES = 6  # versions fitted at the same time
 CLASS_COLOURS = ["tab:blue", "tab:orange", "tab:green", "tab:red", "tab:purple"]
+# The calibration truths whose detection rates stand beside the readings: column -> (truth, the
+# calibration column that counts its detections)
+DETECTION_COLUMNS = {
+    "detect_two_at_3_sd": ("two_at_3.0", "two_classes"),
+    "detect_two_at_4_sd": ("two_classes", "two_classes"),
+    "detect_two_at_5_sd": ("two_at_5.0", "two_classes"),
+    "detect_20_percent_third_at_3_sd": ("third_20_at_3", "more_than_two"),
+    "detect_20_percent_third_at_4_sd": ("third_20_at_4", "more_than_two"),
+}
+FIT_COLUMNS = [
+    "analysis", "area", "version", "units", "no_features", "classes", "parameters", "log_likelihood", "bic", "icl",
+    "smallest_class", "converged", "chosen", "chosen_by_icl",
+]
+READING_COLUMNS = [
+    "analysis", "area", "version", "level", "valley_limit", "units", "no_features", "eligible", "reading_1",
+    "reading_2", "failed_condition", "settings_two_classes", "bic_classes", "icl_classes", "two_eligible",
+    "three_eligible", "gain_one_two", "p_one_two", "drawn_one_two", "two_valley", "two_share", "two_overlap",
+    "gain_two_three", "p_two_three", "drawn_two_three", "claimed_classes", "many_valley", "many_share",
+    "many_overlap", "dip", "dip_p",
+] + list(DETECTION_COLUMNS) + ["calibrated_units_two", "calibrated_units_third"]
+UNIT_COLUMNS = [
+    "analysis", "session", "probe", "unit_id", "phy_cluster_id", "area", "class", "probability", "uncertain",
+]
 
 
 def load_table(sessions):
@@ -77,18 +94,19 @@ def analysed_areas(sessions):
     return areas
 
 
-def fit_names(sessions):
-    """The fits: one per analysed area, then all areas together."""
-    return analysed_areas(sessions) + [ALL_AREAS]
+def in_area(table, area):
+    """True for each unit of an area, where its own session analyses that area."""
+    return table.analysed & (table.area == area)
 
 
-def in_fit(table, fit):
-    """True for each unit in the area of a fit (any area for the all-areas fit), where its own
-    session analyses that area. An area that only some sessions analyse is fitted to those
-    sessions' units."""
-    if fit == ALL_AREAS:
-        return table.analysed
-    return table.analysed & (table.area == fit)
+def features_used():
+    """The features of the analyses, each once, in the order they first appear."""
+    names = []
+    for features in ANALYSES.values():
+        for name in features:
+            if name not in names:
+                names.append(name)
+    return names
 
 
 def log_features(table, names):
@@ -104,56 +122,22 @@ def log_features(table, names):
 
 
 def fit_scaling(table, members):
-    """The mean and SD (divisor n) of each feature's log10 over the units marked in `members`,
-    each feature's missing values left out: {feature: {"mean": ..., "sd": ...}}. Rule 3 takes
-    them over the main units of the analysed areas of the sessions fitted together. Raises
-    ValueError if no unit is marked."""
+    """The mean and SD (divisor n) of each feature's log10 over the units marked in `members`, each
+    feature's missing values left out: {feature: {"mean": ..., "sd": ...}}. Raises ValueError if no
+    unit is marked."""
     chosen = table[members]
     if len(chosen) == 0:
         raise ValueError("no units to take the scaling from")
-    logs = log_features(chosen, ANALYSES["nine_feature"])
+    logs = log_features(chosen, features_used())
     scaling = {}
     for name in logs.columns:
         scaling[name] = {"mean": float(logs[name].mean()), "sd": float(logs[name].std(ddof=0))}
     return scaling
 
 
-def waits_for_calibration(analysis, settings):
-    """Whether an analysis is not fitted yet because it gets statements and the calibration has
-    adopted no setting for its number of features (rule 11). `settings` is {features: the adopted
-    setting}. The width side check gets no statement and never waits."""
-    return analysis in STATEMENT_ANALYSES and len(ANALYSES[analysis]) not in settings
-
-
-def require_same_chain(sessions):
-    """Stop the run unless every session given is in the pool and, other than the first session of
-    the pool, has a chain table against that first session (chain_check.py) with no difference
-    that makes it a different chain (rule 14). Sessions that leave out some of the pool, as a
-    fold's training sessions do, are checked the same way."""
-    pool = pool_sessions()
-    first = pool[0]
-    for session in sessions:
-        if session not in pool:
-            raise SystemExit(f"{session} is not in the pool: it is marked as a different chain or unknown")
-        if session == first:
-            continue
-        path = chain_table_path(session, first)
-        if not path.exists():
-            raise SystemExit(f"{session} has no chain table against {first}: run chain_check.py on the pool first")
-        if pd.read_csv(path).blocking.any():
-            raise SystemExit(f'{session} is a different chain: mark it in sessions.py with "different_chain": True')
-
-
-def refuse_frozen_name(name):
-    """Stop the run before anything is written under the name of an analysis frozen in models/:
-    its outputs are records and are not written again."""
-    if (PROJECT_DIR / "models" / f"class_model_{name}.json").exists():
-        raise SystemExit(f"{name} is frozen in models/: its outputs are not written again")
-
-
 def to_points(table, analysis, scaling):
     """The scaled points of one analysis: units x features, each feature's log10 as a z-score with
-    the saved means and SDs. A unit missing a feature has NaN in its row."""
+    the means and SDs given. A unit missing a feature has NaN in its row."""
     logs = log_features(table, ANALYSES[analysis])
     columns = []
     for name in ANALYSES[analysis]:
@@ -161,13 +145,13 @@ def to_points(table, analysis, scaling):
     return np.column_stack(columns)
 
 
-def fit_seed(analysis, fit, version, fits_listed, versions_listed):
-    """The seed of one fit, fixed by the places of its analysis, fit and version in their lists and
-    far enough from every other fit's for the seeds derived from it."""
+def fit_seed(analysis, area, version, areas):
+    """The seed of one fit, fixed by the places of its analysis, area and version in their lists
+    and far enough from every other fit's for the seeds derived from it."""
     analysis_place = list(ANALYSES).index(analysis)
-    fit_place = fits_listed.index(fit)
-    version_place = versions_listed.index(version)
-    return 10_000_000 * (analysis_place + 1) + 100_000 * (fit_place + 1) + 10_000 * version_place
+    area_place = areas.index(area)
+    version_place = VERSIONS.index(version)
+    return 10_000_000 * (analysis_place + 1) + 100_000 * (area_place + 1) + 10_000 * version_place
 
 
 def number_by_width(numbers, points, width_ms):
@@ -189,65 +173,139 @@ def number_by_width(numbers, points, width_ms):
     }
 
 
-def nearest_distances(points, numbers):
-    """Each point's distance to its nearest class."""
-    return class_distances(points, numbers).min(axis=1)
+def version_input(table, masks, analysis, area, version, scaling, areas):
+    """What one version of an analysis is fitted to in one area: its name, the rows and scaled
+    points of its units that have every feature, the number of its units lacking a feature, its
+    eligible numbers of classes and its seed."""
+    points = to_points(table, analysis, scaling)
+    measured = ~np.isnan(points).any(axis=1)
+    members = masks[version].to_numpy() & in_area(table, area).to_numpy()
+    positions = np.flatnonzero(members & measured)
+    return {
+        "analysis": analysis, "area": area, "version": version,
+        "units": table.iloc[positions].reset_index(drop=True),
+        "points": points[positions],
+        "no_features": int(np.sum(members & ~measured)),
+        "counts": eligible_class_counts(len(positions), points.shape[1]),
+        "seed": fit_seed(analysis, area, version, areas),
+    }
 
 
-def threshold_rank(units):
-    """Which of the sorted distances is the unmatched threshold: the smallest whole number at or
-    above UNMATCHED_SHARE x (units + 1). None when that is more than the units there are."""
-    rank = int(np.ceil(UNMATCHED_SHARE * (units + 1)))
-    if rank > units:
-        return None
-    return rank
+def settings_two_classes(numbers):
+    """How many of the calibration's settings give the reading "two classes" for these numbers."""
+    count = 0
+    for level, valley_limit in SETTINGS:
+        if statement(numbers, level, valley_limit, "pending")["reading_1"] == "two classes":
+            count += 1
+    return count
 
 
-def unmatched_threshold(points, numbers, seed):
-    """The distance beyond which a unit is unmatched: the k-th smallest of the model's own units'
-    distances to their nearest class, each unit scored by a mixture fitted without its fold (10
-    folds, the model's number of classes). Returns a dict: threshold, units, rank (k), the same
-    rank's distance scored in-sample, for comparison, and the seed. The folds are every tenth
-    unit of a seeded shuffle, and fold f is fitted with the seed + 1 + f. The thresholds are None
-    with too few units for the rank."""
-    units = len(points)
-    rank = threshold_rank(units)
-    result = {"threshold": None, "units": units, "rank": rank, "in_sample_threshold": None, "seed": seed}
-    if rank is None:
-        return result
-    classes = len(numbers["weights"])
-    order = np.random.default_rng(seed).permutation(units)
-    scores = np.zeros(units)
-    for fold in range(FOLDS):
-        held_out = order[fold::FOLDS]
-        kept = np.setdiff1d(order, held_out)
-        fold_fit = fit_mixture(points[kept], classes, N_INIT, seed + 1 + fold)
-        scores[held_out] = nearest_distances(points[held_out], fold_fit)
-    result["threshold"] = float(np.sort(scores)[rank - 1])
-    result["in_sample_threshold"] = float(np.sort(nearest_distances(points, numbers))[rank - 1])
-    return result
+def fit_and_read(points, width_ms, counts, seed, level, valley_limit):
+    """Fit one version and read it under a setting. Returns (reading, score rows, fits): the
+    numbers of class_rules.decide with the two readings, the failed condition, the count of
+    settings giving two classes and the dip test on trough-to-peak; one row per number of classes
+    with its scores and whether BIC and ICL choose it; and the fitted mixtures by number of
+    classes, their classes in width order. A claimed third class reads as waiting for the
+    intermediate-class check."""
+    chosen, score_rows, fits = choose_class_count(points, counts, N_INIT, seed)
+    numbers = decide(points, counts, seed, TEST_REPEATS, SUBSETS, None)[0]
+    reading = dict(numbers)
+    reading.update(statement(numbers, level, valley_limit, "pending"))
+    reading["settings_two_classes"] = settings_two_classes(numbers)
+    reading["dip"], reading["dip_p"] = dip_test(width_ms)
+    rows = []
+    for score_row in score_rows:
+        row = dict(score_row)
+        row["chosen"] = row["classes"] == chosen
+        row["chosen_by_icl"] = row["classes"] == numbers["icl_classes"]
+        rows.append(row)
+    ordered = {}
+    for classes, mixture in fits.items():
+        ordered[classes] = number_by_width(mixture, points, width_ms)
+    return reading, rows, ordered
 
 
-def assign(numbers, points, threshold):
-    """Each point's class under a mixture whose classes are in width order: a table with class
-    (1 for the narrowest), probability_1 .. and distance_1 .. for each class, uncertain (its
-    probability of its class is under UNCERTAIN_BELOW) and unmatched (its distance to the nearest
-    class is above the threshold; False when there is no threshold)."""
+def fit_every_version(inputs, settings):
+    """fit_and_read for every version in which two classes are eligible, PROCESSES at a time, each
+    in a process of its own on one thread. Returns one result per input, None where two classes
+    are not eligible."""
+    os.environ["OMP_NUM_THREADS"] = "1"  # read by the processes started below
+    workers = ProcessPoolExecutor(max_workers=PROCESSES)
+    try:
+        tasks = []
+        for entry in inputs:
+            task = None
+            if 2 in entry["counts"]:
+                level, valley_limit = settings[len(ANALYSES[entry["analysis"]])]
+                width_ms = entry["units"].trough_to_peak_ms.to_numpy()
+                task = workers.submit(
+                    fit_and_read, entry["points"], width_ms, entry["counts"], entry["seed"], level, valley_limit
+                )
+            tasks.append(task)
+        results = []
+        for task in tasks:
+            if task is None:
+                results.append(None)
+            else:
+                results.append(task.result())
+    finally:
+        workers.shutdown(cancel_futures=True)  # after an interrupt: drops the fits that no process has taken yet
+    return results
+
+
+def nearest_size(truth, dimensions, units):
+    """The size nearest to `units` among those at which the calibration runs a truth with this
+    number of features (the smaller of two equally near)."""
+    sizes = planned_sizes(truth, dimensions)
+    return sizes[int(np.argmin(np.abs(np.array(sizes) - units)))]
+
+
+def detection_rates(adopted, dimensions, units):
+    """The calibration's detection rates for a fit of this many features and units: {column: rate}.
+    Each is taken at the size nearest to the fit's among the sizes at which the calibration runs
+    that truth. NaN while that cell has not finished its repeats, whatever other sizes have."""
+    rates = {}
+    for column, (truth, counted) in DETECTION_COLUMNS.items():
+        rates[column] = np.nan
+        nearest = nearest_size(truth, dimensions, units)
+        cell = adopted[(adopted.dimensions == dimensions) & (adopted.truth == truth) & (adopted.units == nearest)]
+        if len(cell) == 1 and cell.repeats_done.iloc[0] == cell.repeats_planned.iloc[0]:
+            rates[column] = float(cell[counted].iloc[0] / cell.repeats_done.iloc[0])
+    return rates
+
+
+def reading_row(entry, reading, level, valley_limit, adopted):
+    """One version's row of the readings table. `reading` is None where two classes are not
+    eligible: the row then says that the version is not testable, and holds no number."""
+    dimensions = len(ANALYSES[entry["analysis"]])
+    units = len(entry["points"])
+    row = {
+        "analysis": entry["analysis"], "area": entry["area"], "version": entry["version"],
+        "level": level, "valley_limit": valley_limit, "units": units, "no_features": entry["no_features"],
+        "eligible": " ".join(str(count) for count in entry["counts"]),
+    }
+    if reading is None:
+        row["two_eligible"] = False
+        row["three_eligible"] = False
+        row.update(statement({"two_eligible": False}, level, valley_limit, "pending"))
+        return row
+    row.update(reading)
+    row.update(detection_rates(adopted, dimensions, units))
+    row["calibrated_units_two"] = nearest_size("two_classes", dimensions, units)
+    row["calibrated_units_third"] = nearest_size("third_20_at_4", dimensions, units)
+    return row
+
+
+def assign(numbers, points):
+    """Each point's class under a mixture whose classes are in width order: a table with class (1
+    for the narrowest), the probability of that class, and uncertain (that probability is under
+    UNCERTAIN_BELOW)."""
     probabilities = responsibilities(points, numbers)
-    distances = class_distances(points, numbers)
-    assigned = pd.DataFrame({"class": probabilities.argmax(axis=1) + 1})
-    for k in range(MAX_COLUMNS):
-        if k < probabilities.shape[1]:
-            assigned[f"probability_{k + 1}"] = probabilities[:, k]
-            assigned[f"distance_{k + 1}"] = distances[:, k]
-        else:
-            assigned[f"probability_{k + 1}"] = np.nan
-            assigned[f"distance_{k + 1}"] = np.nan
-    assigned["uncertain"] = probabilities.max(axis=1) < UNCERTAIN_BELOW
-    if threshold is None:
-        assigned["unmatched"] = False
-    else:
-        assigned["unmatched"] = distances.min(axis=1) > threshold
+    assigned = pd.DataFrame({
+        "class": probabilities.argmax(axis=1) + 1,
+        "probability": probabilities.max(axis=1),
+    })
+    assigned["uncertain"] = assigned.probability < UNCERTAIN_BELOW
     return assigned
 
 
@@ -260,179 +318,13 @@ def plain(numbers):
     }
 
 
-def from_plain(saved):
-    """The arrays of a mixture read back from the model file."""
-    return {
-        "weights": np.array(saved["weights"]),
-        "means": np.array(saved["means"]),
-        "covariances": np.array(saved["covariances"]),
-    }
-
-
-def saved_version(version_fit):
-    """What the model file keeps of one fitted version: its units, its eligible numbers of
-    classes, the number chosen by BIC, and the mixture of every eligible number of classes."""
+def saved_version(entry, fits, chosen):
+    """What the model file keeps of one fitted version: its units, its eligible numbers of classes,
+    the number chosen by BIC, and the mixture of every eligible number of classes."""
     numbers = {}
-    for class_count, class_numbers in version_fit["fits"].items():
-        numbers[str(class_count)] = plain(class_numbers)
-    return {
-        "units": len(version_fit["points"]), "eligible": version_fit["counts"],
-        "chosen": version_fit["chosen"], "numbers": numbers,
-    }
-
-
-def saved_fit(analysis, fitted, unmatched):
-    """The model file's entry for one analysis in one fit: the analysis's features; the main
-    version's units, eligible numbers of classes, chosen number and mixtures; its unmatched
-    threshold; and the same four things of every other fitted version."""
-    saved = {"features": ANALYSES[analysis]}
-    saved.update(saved_version(fitted[MAIN]))
-    saved["unmatched"] = unmatched
-    saved["other_versions"] = {}
-    for version, version_fit in fitted.items():
-        if version != MAIN:
-            saved["other_versions"][version] = saved_version(version_fit)
-    return saved
-
-
-def load_model(name):
-    """The model file that classes.py wrote under `name`. Stops the run if there is none."""
-    path = OUTPUT_DIR / f"class_model_{name}.json"
-    if not path.exists():
-        raise SystemExit(f"outputs/{path.name} is missing: run classes.py first")
-    with open(path, encoding="utf-8") as f:
-        return json.load(f)
-
-
-def load_fitted(analysis, saved, inputs):
-    """The fitted versions of one analysis in one fit, read back from the model file: {version:
-    its inputs with the chosen class count and the fitted mixtures}, as fit_versions returns them.
-    `saved` is the model's entry for that analysis and fit, and `inputs` what version_inputs
-    gives now. Stops the run if the model was fitted to other features than the analysis has
-    now, or to another number of units in a version than the tables hold now. (checks.py
-    compares every saved mixture with the units themselves.)"""
-    if saved["features"] != ANALYSES[analysis]:
-        raise SystemExit(f"The model file was fitted to other features of {analysis} than it has now: run classes.py again")
-    saved_versions = {MAIN: saved}
-    saved_versions.update(saved["other_versions"])
-    fitted = {}
-    for version, entry in saved_versions.items():
-        if entry["units"] != len(inputs[version]["points"]):
-            raise SystemExit("The model file was fitted to other units than the tables hold now: run classes.py again")
-        fitted[version] = dict(inputs[version])
-        fitted[version]["chosen"] = entry["chosen"]
-        fitted[version]["fits"] = {}
-        for class_count, class_numbers in entry["numbers"].items():
-            fitted[version]["fits"][int(class_count)] = from_plain(class_numbers)
-    return fitted
-
-
-def version_counts(points_by_version, dimensions):
-    """The eligible class counts of each version of one fit (rule 5): decided on the main version
-    and reused for the three "main without" versions; the strict and SNR-only versions decide
-    their own."""
-    main_counts = eligible_class_counts(len(points_by_version[MAIN]), dimensions)
-    counts = {}
-    for version, points in points_by_version.items():
-        if version in OWN_ELIGIBILITY:
-            counts[version] = eligible_class_counts(len(points), dimensions)
-        else:
-            counts[version] = main_counts
-    return counts
-
-
-def version_inputs(table, masks, analysis, fit, scaling, fits_listed):
-    """What each version of one analysis in one fit is fitted to: {version: a dict} with the
-    table positions of its units that have every feature, their table rows and points, the number
-    of its units lacking a feature, its eligible class counts (rule 5) and its seed."""
-    points_all = to_points(table, analysis, scaling)
-    measured = ~np.isnan(points_all).any(axis=1)
-    area_members = in_fit(table, fit).to_numpy()
-    versions_listed = list(masks)  # the six reporting versions, in report.py's order
-    points_by_version = {}
-    inputs = {}
-    for version in versions_listed:
-        members = masks[version].to_numpy() & area_members
-        positions = np.flatnonzero(members & measured)
-        points_by_version[version] = points_all[positions]
-        inputs[version] = {
-            "positions": positions,
-            "units": table.iloc[positions].reset_index(drop=True),
-            "points": points_all[positions],
-            "no_features": int(np.sum(members & ~measured)),
-            "seed": fit_seed(analysis, fit, version, fits_listed, versions_listed),
-        }
-    counts = version_counts(points_by_version, points_all.shape[1])
-    for version in versions_listed:
-        inputs[version]["counts"] = counts[version]
-    return inputs
-
-
-def has_started(inputs, version):
-    """Whether a version of an analysis is fitted in a fit: two classes must be eligible in the
-    main version and in the version itself."""
-    return 2 in inputs[MAIN]["counts"] and 2 in inputs[version]["counts"]
-
-
-def too_many_lack_a_feature(inputs):
-    """Whether an analysis stops in a fit (rule 1): more than MAX_MISSING_SHARE of the fit's main
-    units lack one of its features."""
-    main_units = len(inputs[MAIN]["points"]) + inputs[MAIN]["no_features"]
-    return main_units > 0 and inputs[MAIN]["no_features"] / main_units > MAX_MISSING_SHARE
-
-
-def fit_versions(analysis, fit, inputs, waiting):
-    """Fit every version of one analysis in one fit that has enough units.
-
-    Returns (rows, fitted): one row per version and class count for the fits table, and for each
-    fitted version its inputs with the chosen class count and the fitted mixtures, their classes
-    in width order. A version that is not fitted gets a single row whose status says why, the
-    first of these that holds: "stopped: units lack a feature" (more than 5% of the fit's main
-    units, rule 1), "not yet estimable" (two classes are not eligible, rule 5; or a "main
-    without" version, which takes the main version's eligible numbers, is left with fewer units
-    than the largest of them), or "waiting: no calibration setting" (`waiting` is True: the
-    calibration has adopted no setting for the analysis's number of features, rule 11).
-    """
-    rows = []
-    fitted = {}
-    for version, version_input in inputs.items():
-        base = {
-            "analysis": analysis, "fit": fit, "version": version, "units": len(version_input["points"]),
-            "no_features": version_input["no_features"],
-        }
-        status = "fitted"
-        if too_many_lack_a_feature(inputs):
-            status = "stopped: units lack a feature"
-        elif not has_started(inputs, version) or len(version_input["points"]) < max(version_input["counts"]):
-            status = "not yet estimable"
-        elif waiting:
-            status = "waiting: no calibration setting"
-        if status != "fitted":
-            row = dict(base)
-            row["status"] = status
-            rows.append(row)
-            continue
-        points = version_input["points"]
-        width_ms = version_input["units"].trough_to_peak_ms.to_numpy()
-        dip, dip_p = dip_test(width_ms)
-        chosen, fit_rows, fits = choose_class_count(points, version_input["counts"], N_INIT, version_input["seed"])
-        chosen_by_icl = lowest_score(fit_rows, "icl")
-        for fit_row in fit_rows:
-            row = dict(base)
-            row["status"] = "fitted"
-            row.update(fit_row)
-            row["chosen"] = fit_row["classes"] == chosen
-            row["chosen_by_icl"] = fit_row["classes"] == chosen_by_icl
-            row["dip"] = dip  # Hartigan's dip test on the version's trough-to-peak (ms)
-            row["dip_p"] = dip_p
-            rows.append(row)
-        ordered = {}
-        for classes, numbers in fits.items():
-            ordered[classes] = number_by_width(numbers, points, width_ms)
-        fitted[version] = dict(version_input)
-        fitted[version]["chosen"] = chosen
-        fitted[version]["fits"] = ordered
-    return rows, fitted
+    for classes, mixture in fits.items():
+        numbers[str(classes)] = plain(mixture)
+    return {"units": len(entry["points"]), "eligible": entry["counts"], "chosen": chosen, "numbers": numbers}
 
 
 def session_counts(members, sessions):
@@ -444,43 +336,44 @@ def session_counts(members, sessions):
     return "; ".join(parts)
 
 
-def class_summary(analysis, fit, units, assigned, sessions):
-    """One row per class of a fit's main version: its units and share with an exact 95% interval,
-    its members' trough-to-peak range and each feature's median, the medians of rate and LvR, and
-    its members by area and by session (session_counts over the sessions fitted)."""
+def class_summary(analysis, area, units, assigned, sessions):
+    """One row per class of an area's main fit: its units and share with an exact 95% interval, its
+    members' trough-to-peak range, the medians of each feature, of rate, LvR and SNR, and its
+    members by session (session_counts over the sessions fitted)."""
     rows = []
     for label in sorted(assigned["class"].unique()):
-        members = units[(assigned["class"] == label).to_numpy()]
+        chosen = (assigned["class"] == label).to_numpy()
+        members = units[chosen]
         interval = stats.binomtest(len(members), len(units)).proportion_ci(method="exact")
         row = {
-            "analysis": analysis, "fit": fit, "class": int(label), "units": len(members),
+            "analysis": analysis, "area": area, "class": int(label), "units": len(members),
             "share": len(members) / len(units), "share_low": float(interval.low), "share_high": float(interval.high),
             "trough_to_peak_min_ms": float(members.trough_to_peak_ms.min()),
             "trough_to_peak_max_ms": float(members.trough_to_peak_ms.max()),
-            "uncertain_units": int(assigned["uncertain"][(assigned["class"] == label).to_numpy()].sum()),
+            "uncertain_units": int(assigned["uncertain"][chosen].sum()),
         }
-        for name in ANALYSES["nine_feature"]:
+        for name in features_used():
             row[f"median_{name}"] = float(members[name].median())
         row["median_rate_hz"] = float(members.rate_hz.median())
         row["median_lvr"] = float(members.lvr.median())
-        row["by_area"] = "; ".join(f"{area} {count}" for area, count in members.area.value_counts().items())
+        row["median_snr"] = float(members.snr.median())
         row["by_session"] = session_counts(members, sessions)
         rows.append(row)
     return rows
 
 
-def width_boundaries(numbers, scaling):
-    """For the width side check: the trough-to-peak (ms) at which the most probable class changes,
-    scanned from the narrowest class's centre to the broadest's on a fine grid of log10 ms."""
-    centres = np.asarray(numbers["means"])[:, 0]
-    grid = np.linspace(centres.min(), centres.max(), 2001).reshape(-1, 1)
-    labels = hard_labels(grid, numbers)
-    boundaries = []
-    for i in range(1, len(grid)):
-        if labels[i] != labels[i - 1]:
-            log_ms = (grid[i, 0] + grid[i - 1, 0]) / 2 * scaling["trough_to_peak_ms"]["sd"]
-            boundaries.append(float(10 ** (log_ms + scaling["trough_to_peak_ms"]["mean"])))
-    return boundaries
+def write_table(rows, columns, path):
+    """Write rows as a CSV table with the named columns, and return the path written. If the file
+    cannot be written (it is open in another program, say), the table goes to a file beside it
+    whose name ends in .unsaved.csv, so that the fits behind it are not lost."""
+    table = pd.DataFrame(rows, columns=columns)
+    try:
+        table.to_csv(path, index=False)
+    except OSError as error:
+        print(f"NOT SAVED {path.name}: {error!r}", flush=True)
+        path = path.with_name(path.stem + ".unsaved.csv")
+        table.to_csv(path, index=False)
+    return path
 
 
 def load_vectors(sessions, units):
@@ -518,15 +411,15 @@ def draw_class_ellipse(ax, numbers, k, first, second, scaling, names, colour):
     ))
 
 
-def plot_map(name, analysis, fit, main, assigned, fit_rows, scaling, vectors, times_ms, boundaries):
-    """One figure per analysis and fit: trough-to-peak against each other feature with the classes
-    and their 2 SD ellipses; the trough-to-peak histogram by class with the 0.40 ms cut and,
-    beside it, the boundaries that the width side check fitted in the same fit (`boundaries`, in
-    ms; none if it chose one class); BIC and ICL against the number of classes; and each class's
-    mean waveform over its units' traces."""
+def plot_map(entry, chosen, numbers, assigned, score_rows, scaling, vectors, times_ms):
+    """One figure per analysis and area: trough-to-peak against each other feature with the classes
+    of the main fit and their 2 SD ellipses; the trough-to-peak histogram by class with the 0.40 ms
+    cut; BIC and ICL against the number of classes; and each class's mean waveform over its units'
+    traces."""
+    analysis = entry["analysis"]
+    area = entry["area"]
     names = ANALYSES[analysis]
-    units = main["units"]
-    numbers = main["fits"][main["chosen"]]
+    units = entry["units"]
     labels = assigned["class"].to_numpy()
     logs = log_features(units, names)
     others = len(names) - 1
@@ -539,9 +432,9 @@ def plot_map(name, analysis, fit, main, assigned, fit_rows, scaling, vectors, ti
         ax = axes[(other - 1) // columns][(other - 1) % columns]
         ax.set_visible(True)
         for label in sorted(np.unique(labels)):
-            chosen = labels == label
+            members = labels == label
             colour = CLASS_COLOURS[label - 1]
-            ax.scatter(logs[names[0]][chosen], logs[names[other]][chosen], s=14, color=colour, label=f"class {label}")
+            ax.scatter(logs[names[0]][members], logs[names[other]][members], s=14, color=colour, label=f"class {label}")
             draw_class_ellipse(ax, numbers, label - 1, 0, other, scaling, names, colour)
         ax.set_xlabel(f"log10 {names[0]}")
         if names[other] in NEGATIVE_FEATURES:
@@ -561,45 +454,37 @@ def plot_map(name, analysis, fit, main, assigned, fit_rows, scaling, vectors, ti
         colours.append(CLASS_COLOURS[label - 1])
     bottom[0].hist(stacked, bins=bins, stacked=True, color=colours)
     bottom[0].axvline(NARROW_TTP_MS, color="gray", linestyle="--")
-    label = "trough-to-peak (ms); dashed: the 0.40 ms cut"
-    if len(boundaries) > 0:
-        for boundary in boundaries:
-            bottom[0].axvline(boundary, color="black", linestyle=":")
-        fitted_at = " and ".join(f"{boundary:.3f}" for boundary in boundaries)
-        label = label + f";\ndotted: fitted on trough-to-peak alone ({fitted_at} ms)"
-    bottom[0].set_xlabel(label)
+    bottom[0].set_xlabel("trough-to-peak (ms); dashed: the 0.40 ms cut")
     bottom[0].set_ylabel("units")
-    main_rows = [row for row in fit_rows if row["version"] == MAIN and row["status"] == "fitted"]
-    counts = [row["classes"] for row in main_rows]
-    bottom[1].plot(counts, [row["bic"] for row in main_rows], marker="o", label="BIC")
-    bottom[1].plot(counts, [row["icl"] for row in main_rows], marker="s", label="ICL")
+    counts = [row["classes"] for row in score_rows]
+    bottom[1].plot(counts, [row["bic"] for row in score_rows], marker="o", label="BIC")
+    bottom[1].plot(counts, [row["icl"] for row in score_rows], marker="s", label="ICL")
     bottom[1].set_xticks(counts)
     bottom[1].set_xlabel("number of classes")
     bottom[1].set_ylabel("BIC and ICL (lower is better)")
     bottom[1].legend(fontsize=7)
     for label in sorted(np.unique(labels)):
-        chosen = labels == label
+        members = labels == label
         colour = CLASS_COLOURS[label - 1]
-        for vector in vectors[chosen]:
+        for vector in vectors[members]:
             bottom[2].plot(times_ms, vector, color=colour, linewidth=0.3, alpha=0.3)
-        bottom[2].plot(times_ms, vectors[chosen].mean(axis=0), color=colour, linewidth=2.2)
+        bottom[2].plot(times_ms, vectors[members].mean(axis=0), color=colour, linewidth=2.2)
     bottom[2].set_xlabel("time from the trough (ms)")
     bottom[2].set_ylabel("scaled trace")
     fig.suptitle(
-        f"{analysis}, {fit}: {len(units)} main units, number of classes by BIC: {main['chosen']} "
-        f"(eligible: {main['counts']})"
+        f"{analysis}, {area}: {len(units)} main units, number of classes by BIC: {chosen} "
+        f"(eligible: {entry['counts']})"
     )
     fig.tight_layout()
-    fig.savefig(OUTPUT_DIR / f"class_map_{name}_{analysis}_{fit}.png", dpi=110)
+    fig.savefig(OUTPUT_DIR / f"class_map_{analysis}_{area}.png", dpi=110)
     plt.close(fig)
 
 
-def plot_waveform_pca(name, units, vectors, class_labels):
-    """The first two principal components of the main units' waveform vectors, coloured by area,
-    by session and by class. `class_labels` names each unit's area and its class in the
-    two-feature fit of that area: the class numbers of two areas are not the same classes. A unit
-    without a vector (its trough was not found) is left out. A picture only: no fit uses these
-    components."""
+def plot_waveform_pca(units, vectors, class_labels):
+    """The first two principal components of the main units' waveform vectors, coloured by area, by
+    session and by class. `class_labels` names each unit's area and its class in the two-feature
+    fit of that area: the class numbers of two areas are not the same classes. A unit without a
+    vector (its trough was not found) is left out. A picture only: no fit uses these components."""
     stored = ~np.isnan(vectors).any(axis=1)
     units = units[stored]
     vectors = vectors[stored]
@@ -620,113 +505,109 @@ def plot_waveform_pca(name, units, vectors, class_labels):
         ax.set_ylabel("waveform component 2")
         ax.legend(fontsize=7)
     fig.tight_layout()
-    fig.savefig(OUTPUT_DIR / f"waveform_pca_{name}.png", dpi=110)
+    fig.savefig(OUTPUT_DIR / "waveform_pca.png", dpi=110)
     plt.close(fig)
 
 
-def print_fits(fits_table):
-    """Print the classes chosen in the main version, and the fits that were not made, by reason."""
-    main_rows = fits_table[fits_table.version == MAIN]
-    fitted = main_rows[main_rows.status == "fitted"]
-    chosen = fitted[fitted.chosen == True]  # noqa: E712 (the column also holds empty cells)
-    chosen = chosen.astype({"classes": int, "smallest_class": int})  # whole numbers, read as decimals beside empty cells
-    print("Classes chosen by BIC, main version:")
-    print(chosen[["analysis", "fit", "units", "classes", "smallest_class"]].to_string(index=False))
-    reasons = {
-        "not yet estimable": "Not yet estimable (two classes need 3 units per parameter):",
-        "stopped: units lack a feature": "Stopped (more than 5% of the main units lack a feature):",
-        "waiting: no calibration setting": "Waiting (the calibration has adopted no setting for the number of features):",
-    }
-    for status, heading in reasons.items():
-        rows = main_rows[main_rows.status == status]
-        if len(rows) > 0:
-            print(heading)
-            print(rows[["analysis", "fit", "units", "no_features"]].to_string(index=False))
-    all_fitted = fits_table[fits_table.status == "fitted"]
-    unfinished = all_fitted[all_fitted.converged == False]  # noqa: E712
-    if len(unfinished) > 0:
-        print("Fits that did not converge in the iterations allowed:")
-        print(unfinished[["analysis", "fit", "version", "classes"]].to_string(index=False))
+def pca_labels(main_units, unit_table):
+    """What each main unit is called in the waveform figure: its area and its class in the
+    two-feature fit of that area, or "not fitted"."""
+    two_feature = unit_table[unit_table.analysis == "two_feature"]
+    keyed = main_units.merge(two_feature[["session", "probe", "unit_id", "class"]], on=["session", "probe", "unit_id"], how="left")
+    labels = []
+    for area, class_number in zip(keyed.area, keyed["class"]):
+        if pd.isna(class_number):
+            labels.append(f"{area}, not fitted")
+        else:
+            labels.append(f"{area} class {int(class_number)}")
+    return np.array(labels)
 
 
-def main(sessions, name):
-    """Fit every analysis in every fit and version of the listed sessions, and write under `name`
-    the fits table, each main unit's class, the class summary, the model file and the figures.
-    The sessions are the pool, or some of its sessions, as a fold's training sessions; the
-    scaling is taken over the main units of their analysed areas (rule 3). An analysis that gets
-    statements is fitted only once the calibration has adopted a setting for its number of
-    features; until then its rows in the fits table say that it waits. Nothing is fitted, the
-    side check included, before some number of features has an adopted setting."""
+def main(sessions):
+    """Fit and read both analyses in every analysed area of the listed sessions, on the main and
+    the strict units, with the scaling taken over the main units of those areas. Writes the tables
+    and the model file first and the figures after them. Stops, after the figures, if a table had
+    to be written under another name."""
     threadpool_limits(1)  # one thread, so that a fit gives the same numbers in every process
-    refuse_frozen_name(name)
-    require_same_chain(sessions)
-    settings, calibration_rows = adopted_settings()
-    if len(settings) == 0:
-        raise SystemExit("The calibration has adopted no setting yet: no class is fitted, the side check included")
+    settings, adopted = adopted_settings()
     table = load_table(sessions)
     masks = versions(table)
-    fits_listed = fit_names(sessions)
+    areas = analysed_areas(sessions)
     scaling = fit_scaling(table, masks[MAIN] & table.analysed)
+    inputs = []
+    for analysis in ANALYSES:
+        for area in areas:
+            for version in VERSIONS:
+                inputs.append(version_input(table, masks, analysis, area, version, scaling, areas))
+    results = fit_every_version(inputs, settings)
     fit_rows = []
+    reading_rows = []
     unit_tables = []
     summary_rows = []
-    maps = []  # what each class map shows, drawn once the side check's boundaries are known
-    side_check_boundaries = {}  # fit -> the boundaries (ms) of the width side check
+    maps = []
     model = {"sessions": sessions, "scaling": scaling, "fits": {}}
     for analysis in ANALYSES:
         model["fits"][analysis] = {}
-        for fit in fits_listed:
-            inputs = version_inputs(table, masks, analysis, fit, scaling, fits_listed)
-            rows, fitted = fit_versions(analysis, fit, inputs, waits_for_calibration(analysis, settings))
-            fit_rows = fit_rows + rows
-            if MAIN not in fitted:
-                continue
-            main_fit = fitted[MAIN]
-            numbers = main_fit["fits"][main_fit["chosen"]]
-            unmatched = unmatched_threshold(main_fit["points"], numbers, main_fit["seed"] + 5000)
-            assigned = assign(numbers, main_fit["points"], unmatched["threshold"])
-            units = main_fit["units"]
-            identity = units[["session", "probe", "unit_id", "phy_cluster_id", "area"]].copy()
-            identity.insert(0, "fit", fit)
-            identity.insert(0, "analysis", analysis)
-            unit_tables.append(pd.concat([identity, assigned], axis=1))
-            summary = class_summary(analysis, fit, units, assigned, sessions)
-            if analysis == "width":
-                boundaries = width_boundaries(numbers, scaling)
-                side_check_boundaries[fit] = boundaries
-                for row in summary:
-                    row["width_boundaries_ms"] = "; ".join(f"{value:.3f}" for value in boundaries)
-            summary_rows = summary_rows + summary
-            model["fits"][analysis][fit] = saved_fit(analysis, fitted, unmatched)
-            if analysis in STATEMENT_ANALYSES:
-                maps.append((analysis, fit, main_fit, assigned, rows))
-    for analysis, fit, main_fit, assigned, rows in maps:
-        vectors, times_ms = load_vectors(sessions, main_fit["units"])
-        boundaries = side_check_boundaries.get(fit, [])  # the fitted boundary beside the 0.40 ms cut (rule 15)
-        plot_map(name, analysis, fit, main_fit, assigned, rows, scaling, vectors, times_ms, boundaries)
-    fits_table = pd.DataFrame(fit_rows)
-    fits_table.to_csv(OUTPUT_DIR / f"class_fits_{name}.csv", index=False)
-    if len(unit_tables) == 0:
-        raise SystemExit("No analysis could be fitted in any fit: only the fits table was written")
-    unit_table = pd.concat(unit_tables, ignore_index=True)
-    unit_table.to_csv(OUTPUT_DIR / f"class_units_{name}.csv", index=False)
-    pd.DataFrame(summary_rows).to_csv(OUTPUT_DIR / f"class_summary_{name}.csv", index=False)
-    with open(OUTPUT_DIR / f"class_model_{name}.json", "w", encoding="utf-8") as f:
+    for entry, result in zip(inputs, results):
+        analysis = entry["analysis"]
+        area = entry["area"]
+        version = entry["version"]
+        level, valley_limit = settings[len(ANALYSES[analysis])]
+        if result is None:
+            reading_rows.append(reading_row(entry, None, level, valley_limit, adopted))
+            continue
+        reading, score_rows, fits = result
+        reading_rows.append(reading_row(entry, reading, level, valley_limit, adopted))
+        for score_row in score_rows:
+            row = {
+                "analysis": analysis, "area": area, "version": version, "units": len(entry["points"]),
+                "no_features": entry["no_features"],
+            }
+            row.update(score_row)
+            fit_rows.append(row)
+        chosen = reading["bic_classes"]
+        saved = saved_version(entry, fits, chosen)
+        if version == STRICT:
+            if area in model["fits"][analysis]:
+                model["fits"][analysis][area]["other_versions"][STRICT] = saved
+            continue
+        model["fits"][analysis][area] = {"features": ANALYSES[analysis], **saved, "other_versions": {}}
+        assigned = assign(fits[chosen], entry["points"])
+        identity = entry["units"][["session", "probe", "unit_id", "phy_cluster_id", "area"]].copy()
+        identity.insert(0, "analysis", analysis)
+        unit_tables.append(pd.concat([identity, assigned], axis=1))
+        summary_rows = summary_rows + class_summary(analysis, area, entry["units"], assigned, sessions)
+        maps.append((entry, chosen, fits[chosen], assigned, score_rows))
+    unit_table = pd.DataFrame(columns=UNIT_COLUMNS)
+    if len(unit_tables) > 0:
+        unit_table = pd.concat(unit_tables, ignore_index=True)
+    summary_columns = None
+    if len(summary_rows) > 0:
+        summary_columns = list(summary_rows[0])
+    written = [
+        (write_table(fit_rows, FIT_COLUMNS, OUTPUT_DIR / "class_fits.csv"), "class_fits.csv"),
+        (write_table(reading_rows, READING_COLUMNS, OUTPUT_DIR / "class_readings.csv"), "class_readings.csv"),
+        (write_table(unit_table, UNIT_COLUMNS, OUTPUT_DIR / "class_units.csv"), "class_units.csv"),
+        (write_table(summary_rows, summary_columns, OUTPUT_DIR / "class_summary.csv"), "class_summary.csv"),
+    ]
+    with open(OUTPUT_DIR / "class_model.json", "w", encoding="utf-8") as f:
         json.dump(model, f, indent=1)
+    for entry, chosen, numbers, assigned, score_rows in maps:
+        vectors, times_ms = load_vectors(sessions, entry["units"])
+        plot_map(entry, chosen, numbers, assigned, score_rows, scaling, vectors, times_ms)
     main_units = table[masks[MAIN] & table.analysed].reset_index(drop=True)
     vectors, times_ms = load_vectors(sessions, main_units)
-    own_area = unit_table[(unit_table.analysis == "two_feature") & (unit_table.fit == unit_table.area)]
-    keyed = main_units.merge(own_area[["session", "probe", "unit_id", "class"]], on=["session", "probe", "unit_id"], how="left")
-    class_labels = []
-    for area, class_number in zip(keyed.area, keyed["class"]):
-        if pd.isna(class_number):
-            class_labels.append(f"{area}, not fitted")
-        else:
-            class_labels.append(f"{area} class {int(class_number)}")
-    plot_waveform_pca(name, main_units, vectors, np.array(class_labels))
-    print_fits(fits_table)
+    plot_waveform_pca(main_units, vectors, pca_labels(main_units, unit_table))
+    shown = pd.DataFrame(reading_rows, columns=READING_COLUMNS)
+    pd.set_option("display.width", 200)
+    print(shown[["analysis", "area", "version", "units", "bic_classes", "reading_1", "reading_2"]].to_string(index=False))
+    unsaved = []
+    for path, name in written:
+        if path.name != name:
+            unsaved.append(path.name)
+    if len(unsaved) > 0:
+        raise SystemExit(f"Written under another name, because the file could not be replaced: {', '.join(unsaved)}")
 
 
 if __name__ == "__main__":
-    sessions = pool_from_command_line()
-    main(sessions, dataset_name(sessions))
+    main(list(SESSIONS))

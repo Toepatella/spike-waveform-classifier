@@ -14,7 +14,6 @@ import checks
 import class_calibration
 import class_outside
 import class_rules
-import class_statements
 import classes
 import good_cells
 import mixture
@@ -23,15 +22,14 @@ from tests.made_up import (
     BROAD, NARROW, RED_AND_BLUE, InProcessWorkers, made_up_adopted, made_up_table, write_red_and_blue,
 )
 
-CANDIDATE = "more than two classes (candidate)"  # reading 2 of a third class, as class_rules writes it
 PENDING = "more than two classes (candidate), intermediate-class check pending"
 
 
 def quick_readings(monkeypatch):
     """Fewer simulated data sets, subsets and starts in the tests behind a reading: the same
     computations, sooner."""
-    monkeypatch.setattr(class_statements, "TEST_REPEATS", 19)
-    monkeypatch.setattr(class_statements, "SUBSETS", 5)
+    monkeypatch.setattr(classes, "TEST_REPEATS", 19)
+    monkeypatch.setattr(classes, "SUBSETS", 5)
     monkeypatch.setattr(class_rules, "TEST_STARTS", 1)
     monkeypatch.setattr(mixture, "TEST_STARTS", 1)
 
@@ -44,28 +42,27 @@ def quick_fits(monkeypatch):
 
 def red_and_blue(tmp_path, monkeypatch):
     """The two made-up sessions of write_red_and_blue in tmp_path/outputs, with every script reading
-    from there and the made-up calibration adopted for two features. Returns the outputs folder."""
+    from there and the made-up calibration adopted. Returns the outputs folder."""
     outputs = tmp_path / "outputs"
     outputs.mkdir()
-    for module in [classes, class_statements, class_outside, checks]:
+    for module in [classes, class_outside, checks]:
         monkeypatch.setattr(module, "OUTPUT_DIR", outputs)
-    for module in [classes, checks, class_calibration]:
+    for module in [checks, class_calibration]:
         monkeypatch.setattr(module, "PROJECT_DIR", tmp_path)
     for module in [classes, checks]:
         monkeypatch.setattr(module, "SESSIONS", RED_AND_BLUE)
     write_red_and_blue(outputs)
     adopted = made_up_adopted()
-    for module in [classes, class_statements]:
-        monkeypatch.setattr(module, "adopted_settings", lambda: ({2: (0.05, 1.0)}, adopted))
+    monkeypatch.setattr(classes, "adopted_settings", lambda: ({2: (0.05, 1.0), 4: (0.05, 1.0)}, adopted))
     monkeypatch.setattr(checks, "adopted_rows", lambda: adopted)
-    monkeypatch.setattr(classes, "require_same_chain", lambda sessions: None)
     monkeypatch.setenv("OMP_NUM_THREADS", "1")  # the scripts set it; put back after the test
     return outputs
 
 
 def test_readings_agree_with_the_rule_code():
     """checks.expected_readings and class_rules.statement give the same two readings and the same
-    failed condition for every combination of numbers, setting and intermediate-class reading."""
+    failed condition for every combination of numbers and setting, with and without a third class
+    waiting for the intermediate-class check."""
     for two_eligible in [True, False]:
         for three_eligible in [True, False]:
             for bic_classes in [1, 2, 3, 4]:
@@ -83,29 +80,12 @@ def test_readings_agree_with_the_rule_code():
                                     }
                                     row = SimpleNamespace(**numbers)
                                     for level, valley_limit in [(0.05, 1.0), (0.05, 0.9), (0.02, 0.8)]:
-                                        for check in ["", "pending", "passes", "unstable", "possibly contaminated"]:
+                                        for check in ["", "pending"]:
                                             by_rule = class_rules.statement(numbers, level, valley_limit, check)
                                             by_check = checks.expected_readings(row, level, valley_limit, check)
                                             assert by_check == (
                                                 by_rule["reading_1"], by_rule["reading_2"], by_rule["failed_condition"]
                                             ), (numbers, level, valley_limit, check)
-
-
-def test_holm_agrees():
-    """The two Holm corrections agree on random p-values with ties and with tests that were not
-    run."""
-    rng = np.random.default_rng(0)
-    for trial in range(3000):
-        p_values = [float(p) for p in np.round(rng.random(3) ** 3, 2)]  # many small and tied values
-        missing = rng.random(3) < 0.2
-        for place in range(3):
-            if missing[place]:
-                p_values[place] = np.nan
-        by_code = class_outside.holm_adjusted(p_values)
-        by_check = checks.holm_three([None if np.isnan(p) else p for p in p_values])
-        for place in range(3):
-            if not missing[place]:
-                assert abs(by_code[place] - by_check[place]) <= 1e-12, p_values
 
 
 def test_auc_agrees():
@@ -115,17 +95,6 @@ def test_auc_agrees():
         first = np.round(rng.normal(0.3, 1.0, rng.integers(3, 40)), 1)
         second = np.round(rng.normal(0.0, 1.0, rng.integers(3, 40)), 1)
         assert abs(class_outside.auc(first, second) - checks.pair_share(first, second)) <= 1e-12
-
-
-def test_extra_class_names_agree():
-    """The classes between the narrowest and the broadest get the same names from both."""
-    rng = np.random.default_rng(4)
-    for trial in range(300):
-        class_count = int(rng.integers(3, 6))
-        centres = np.sort(rng.uniform(0.15, 0.9, class_count))
-        labels = np.repeat(np.arange(class_count), 6)
-        width = centres[labels] + rng.normal(0, 0.005, len(labels))
-        assert class_statements.extra_class_names(width, labels) == checks.extra_class_names(width, labels + 1)
 
 
 def plain_numbers(fit):
@@ -151,14 +120,14 @@ def test_valleys_agree():
         assert abs(checks.largest_valley(saved) - class_rules.largest_valley_ratio(fit)) <= 1e-9
     made_up_pairs = [(0.5, 0.5, 1.0), (1.9, 0.5, 1.0), (2.1, 0.5, 1.0), (4.0, 0.35, 1.0), (6.0, 0.1, 2.5), (3.0, 0.9, 0.3)]
     for distance, weight, spread in made_up_pairs:
-        made_up = {
+        pair = {
             "weights": np.array([weight, 1 - weight]),
             "means": np.array([[0.0, 0.0], [distance, 0.4]]),
             "covariances": np.array([np.eye(2), [[spread ** 2, 0.2 * spread], [0.2 * spread, 1.0]]]),
         }
-        by_code = mixture.ridgeline_valley(made_up, 0, 1)
-        assert abs(checks.valley_between(plain_numbers(made_up), 0, 1) - by_code) <= 1e-9
-    assert checks.valley_between(plain_numbers(made_up), 0, 1) < 1.0  # 3 SD apart with a narrow class: a valley
+        by_code = mixture.ridgeline_valley(pair, 0, 1)
+        assert abs(checks.valley_between(plain_numbers(pair), 0, 1) - by_code) <= 1e-9
+    assert checks.valley_between(plain_numbers(pair), 0, 1) < 1.0  # 3 SD apart with a narrow class: a valley
 
 
 def test_the_kept_piece_of_a_split_neuron_agrees():
@@ -206,9 +175,9 @@ def varied_red_and_blue(tmp_path, monkeypatch):
     return outputs
 
 
-def test_the_units_of_each_fit_and_version_agree(tmp_path, monkeypatch):
-    """The units of each fit and reporting version are the same from the checks as from the
-    scripts: a fit holds a unit only if its own session analyses that area on its probe, and a
+def test_the_units_of_each_area_and_version_agree(tmp_path, monkeypatch):
+    """The units of each area and reporting version are the same from the checks as from the
+    scripts: an area holds a unit only if its own session analyses that area on its probe, and a
     unit without a lower bound counts as not contaminated."""
     varied_red_and_blue(tmp_path, monkeypatch)
     sessions = list(RED_AND_BLUE)
@@ -216,8 +185,8 @@ def test_the_units_of_each_fit_and_version_agree(tmp_path, monkeypatch):
     units, features, firing, masks = checks.load_tables(sessions)
     assert list(checks.unit_keys(table)) == list(units.index)
     assert checks.analysed_areas(sessions) == classes.analysed_areas(sessions)
-    for fit in classes.fit_names(sessions):
-        assert list(checks.fit_members(units, fit)) == list(classes.in_fit(table, fit)), fit
+    for area in classes.analysed_areas(sessions):
+        assert list(checks.fit_members(units, area)) == list(classes.in_area(table, area)), area
     in_ofc = checks.fit_members(units, "OFC")
     assert in_ofc[units.session == "red"].any() and not in_ofc[units.session == "blue"].any()
     assert not checks.fit_members(units, "PFC")[units.probe == "HPC"].any()
@@ -228,59 +197,9 @@ def test_the_units_of_each_fit_and_version_agree(tmp_path, monkeypatch):
     assert masks["main without likely contaminated"].iloc[3]  # red's unit without a lower bound
 
 
-def test_no_claim_reason_agrees():
-    """The reason an analysis makes no claim, in the statements' own words, is the same from the
-    checks' rule as from class_statements.py: over sessions with and without enough main units,
-    reliabilities that are low, empty or missing, and fits of every size."""
-    rng = np.random.default_rng(9)
-    sessions = ["first", "second", "third"]
-    reasons = set()
-    for trial in range(300):
-        rows = []
-        tables = {}
-        columns = ["session", "area", "feature", "units", "halves_correlation", "reliability"]
-        for session in sessions:
-            main_units = int(rng.choice([0, 9, 10, 30]))
-            for unit in range(main_units + 3):
-                rows.append({"session": session, "area": "PFC", "analysed": True, "main_analysis": unit < main_units})
-            reliability_rows = []
-            for feature in classes.ANALYSES["four_feature"]:
-                correlation = float(rng.choice([0.98, 0.82, 0.67, 0.65, 0.33, np.nan]))
-                if rng.random() < 0.9:
-                    reliability_rows.append({
-                        "session": session, "area": "PFC", "feature": feature, "units": int(rng.integers(0, main_units + 1)),
-                        "halves_correlation": correlation, "reliability": 2 * correlation / (1 + correlation),
-                    })
-            tables[session] = pd.DataFrame(reliability_rows, columns=columns)
-            if rng.random() < 0.1:
-                tables[session] = None
-        units = pd.DataFrame(rows)
-        masks = {"main": units.main_analysis}
-        sizes = [int(size) for size in rng.choice([100, 217, 450], size=int(rng.integers(0, 3)), replace=False)]
-        adopted_rows = []
-        for size in sizes:
-            for truth in class_calibration.ONE_CLASS_TRUTHS + class_calibration.TWO_CLASS_TRUTHS:
-                adopted_rows.append({"dimensions": 4, "truth": truth, "units": size, "repeats_done": 300, "repeats_planned": 300})
-        adopted = pd.DataFrame(adopted_rows, columns=["dimensions", "truth", "units", "repeats_done", "repeats_planned"])
-        fit_units = int(rng.choice([40, 200, 201, 434, 435, 901]))
-        written = [pd.DataFrame(columns=columns)]
-        for table in tables.values():
-            if table is not None:
-                written.append(table)
-        together = pd.concat(written, ignore_index=True)
-        gated_by_code = class_statements.gated_sessions(units, masks, "PFC", sessions)
-        gated_by_check = checks.gated_sessions_recount(units, masks, "PFC", sessions)
-        assert gated_by_check == gated_by_code
-        by_code = class_statements.no_claim_reason("four_feature", "PFC", fit_units, gated_by_code, together, adopted)
-        by_check = checks.no_claim_reason_recount("four_feature", "PFC", fit_units, gated_by_check, tables, adopted)
-        assert by_check == by_code
-        reasons.add(by_code.split(" of ")[0].split(" is ")[0][:14])
-    assert len(reasons) >= 5  # no reason, no gated session, no reliability, a low one and a fit too large all occurred
-
-
 def test_detection_rates_agree():
     """A detection rate is taken at the nearest planned size and is empty while that cell is
-    unfinished, the same from the checks as from the scripts."""
+    unfinished, the same from the checks as from the scripts; so is the nearest size itself."""
     rng = np.random.default_rng(10)
     for trial in range(15):
         rows = []
@@ -300,10 +219,11 @@ def test_detection_rates_agree():
         adopted = pd.DataFrame(rows)
         for dimensions in [2, 4]:
             for units in [20, 51, 75, 76, 100, 158, 159, 217, 333, 334, 450, 675, 2000]:
-                by_code = class_statements.detection_rates(adopted, dimensions, units)
-                for column, (truth, counted) in class_statements.DETECTION_COLUMNS.items():
+                by_code = classes.detection_rates(adopted, dimensions, units)
+                for column, (truth, counted) in classes.DETECTION_COLUMNS.items():
                     by_check = checks.detection_rate(adopted, dimensions, truth, counted, units)
                     assert checks.same_number(by_check, by_code[column], 1e-12)
+                    assert checks.nearest_planned_size(dimensions, truth, units) == classes.nearest_size(truth, dimensions, units)
 
 
 def test_calibration_counts_agree():
@@ -336,45 +256,27 @@ def three_group_table():
     return table
 
 
-def statement_agrees(written, entry, points, width, check_reading):
-    """Whether a row that class_statements.read_version wrote under the first setting holds the
-    numbers and the readings that the checks expect of it."""
-    row = SimpleNamespace(**written)
-    readings = (written["reading_1"], written["reading_2"], written["failed_condition"])
-    if checks.statement_number_problems(row, entry, points, width) != []:
-        return False
-    return checks.expected_readings(row, 0.05, 1.0, check_reading) == readings
-
-
-def test_statement_numbers_follow_the_rule(monkeypatch):
-    """The numbers and readings that class_statements.read_version writes are those the checks
-    expect, for one, two and three groups of made-up units; the three groups' second reading
-    follows the intermediate-class check's reading of the fit."""
+def test_reading_numbers_follow_the_rule(monkeypatch):
+    """The numbers and readings that classes.fit_and_read gives are those the checks expect, for one,
+    two and three groups of made-up units; a third class waits for the intermediate-class check."""
     quick_readings(monkeypatch)
     quick_fits(monkeypatch)
     chosen = []
     for table in [made_up_table(1, 0, 40), made_up_table(1, 20, 30), three_group_table()]:
         masks = versions(table)
         scaling = classes.fit_scaling(table, masks["main"])
-        inputs = classes.version_inputs(table, masks, "two_feature", "PFC", scaling, ["PFC", classes.ALL_AREAS])
-        rows, fitted = classes.fit_versions("two_feature", "PFC", inputs, False)
-        entry = json.loads(json.dumps(classes.saved_version(fitted["main"])))
-        points = fitted["main"]["points"]
-        width = fitted["main"]["units"].trough_to_peak_ms.to_numpy(dtype=float)
-        written = class_statements.read_version(fitted["main"], 0.05, 1.0, None)
-        assert statement_agrees(written, entry, points, width, "pending")
+        entry = classes.version_input(table, masks, "two_feature", "PFC", "main", scaling, ["PFC"])
+        width_ms = entry["units"].trough_to_peak_ms.to_numpy()
+        written, score_rows, fits = classes.fit_and_read(entry["points"], width_ms, entry["counts"], entry["seed"], 0.05, 1.0)
+        saved = json.loads(json.dumps(classes.saved_version(entry, fits, written["bic_classes"])))
+        row = SimpleNamespace(**written)
+        assert checks.statement_number_problems(row, saved) == []
+        assert checks.expected_readings(row, 0.05, 1.0, "pending") == (
+            written["reading_1"], written["reading_2"], written["failed_condition"]
+        )
         chosen.append(written["bic_classes"])
     assert chosen == [1, 2, 3]
-    assert written["extra_classes"] == "class 2: intermediate-width"
     assert written["reading_2"] == PENDING
-    blocked = class_statements.read_version(fitted["main"], 0.05, 1.0, (3, "unstable"))
-    assert statement_agrees(blocked, entry, points, width, "unstable")
-    assert blocked["failed_condition"] == "intermediate-class check: unstable"
-    passed = class_statements.read_version(fitted["main"], 0.05, 1.0, (3, ""))
-    assert statement_agrees(passed, entry, points, width, "")
-    assert passed["reading_2"] == CANDIDATE
-    with pytest.raises(ValueError):  # a check made on another number of classes
-        class_statements.read_version(fitted["main"], 0.05, 1.0, (4, "unstable"))
 
 
 # probe, unit, spikes, rp_contamination, SNR, median amplitude (uV), review verdict, polarity, the
@@ -471,49 +373,49 @@ def test_the_chain_tables_check(tmp_path, monkeypatch):
 
 
 def test_the_class_checks_pass_what_the_class_scripts_write(tmp_path, monkeypatch):
-    """check_class_fits, check_class_model, check_class_statements and check_class_outside pass the
-    tables that the class scripts write for the varied made-up sessions together, and each fails
-    with one number or reading of what it recounts changed."""
+    """check_class_fits, check_class_model, check_class_readings and check_class_differences pass
+    the tables that the class scripts write for the varied made-up sessions together, and each
+    fails with one number or reading of what it recounts changed."""
     outputs = varied_red_and_blue(tmp_path, monkeypatch)
     pool = list(RED_AND_BLUE)
-    name = "pooled_red_to_blue"
     quick_readings(monkeypatch)
     quick_fits(monkeypatch)
     monkeypatch.setattr(classes, "load_vectors", lambda sessions, units: (np.zeros((len(units), 10)), np.arange(10)))
     monkeypatch.setattr(classes, "plot_map", lambda *arguments: None)
     monkeypatch.setattr(classes, "plot_waveform_pca", lambda *arguments: None)
-    monkeypatch.setattr(class_statements, "ProcessPoolExecutor", InProcessWorkers)
+    monkeypatch.setattr(classes, "ProcessPoolExecutor", InProcessWorkers)
     monkeypatch.setattr(class_outside, "BOOTSTRAP_RESAMPLES", 20)
-    monkeypatch.setattr(class_outside, "RELIABLE_FEATURES", classes.ANALYSES["nine_feature"])  # the made-up units' features
-    monkeypatch.setattr(class_outside, "profile_rows", lambda *arguments: [])  # it reads columns they do not have
     monkeypatch.setattr(class_outside, "footprint_column", lambda table: np.full(len(table), np.nan))
     monkeypatch.setattr(class_outside, "plot_rate_and_lvr", lambda *arguments: None)
-    classes.main(pool, name)
-    class_statements.main(pool, name)
+    classes.main(pool)
     class_outside.main(pool)
-    for check in [checks.check_class_fits, checks.check_class_model, checks.check_class_statements, checks.check_class_outside]:
-        assert check(pool, name), check.__name__
+    for check in [checks.check_class_fits, checks.check_class_model, checks.check_class_readings, checks.check_class_differences]:
+        assert check(pool), check.__name__
 
     def fails_with_cell(table_name, column, value, check):
-        """Whether a check fails with one cell changed in the first row of the two-feature main
-        version of PFC in one of the class tables; the file is put back."""
-        path = outputs / f"class_{table_name}_{name}.csv"
+        """Whether a check fails with one cell changed in the first two-feature row of PFC (of the
+        main version, where the table has versions); the file is put back."""
+        path = outputs / f"class_{table_name}.csv"
         written = path.read_bytes()
         table = pd.read_csv(path)
-        first = table.index[(table.analysis == "two_feature") & (table.fit == "PFC") & (table.version == "main")][0]
+        chosen = (table.analysis == "two_feature") & (table.area == "PFC")
+        if "version" in table.columns:
+            chosen = chosen & (table.version == "main")
+        first = table.index[chosen][0]
         table[column] = table[column].astype(object)  # an empty column reads back as numbers
         table.loc[first, column] = value
         table.to_csv(path, index=False)
-        passed = check(pool, name)
+        passed = check(pool)
         path.write_bytes(written)
         return not passed
 
     assert fails_with_cell("fits", "parameters", 0, checks.check_class_fits)
     assert fails_with_cell("fits", "converged", False, checks.check_class_fits)
-    assert fails_with_cell("statements", "failed_condition", "not stable over subsets", checks.check_class_statements)
-    assert fails_with_cell("outside", "auc", 0.0, checks.check_class_outside)
-    model_path = outputs / f"class_model_{name}.json"
+    assert fails_with_cell("readings", "failed_condition", "not stable over subsets", checks.check_class_readings)
+    assert fails_with_cell("readings", "settings_two_classes", 0, checks.check_class_readings)
+    assert fails_with_cell("differences", "auc", 0.0, checks.check_class_differences)
+    model_path = outputs / "class_model.json"
     model = json.loads(model_path.read_text(encoding="utf-8"))
     model["fits"]["two_feature"]["PFC"]["numbers"]["2"]["weights"] = [0.3, 0.7]
     model_path.write_text(json.dumps(model), encoding="utf-8")
-    assert not checks.check_class_model(pool, name)
+    assert not checks.check_class_model(pool)
