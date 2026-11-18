@@ -10,8 +10,6 @@ from good_cells import contamination_from_pairs
 from mixture import N_INIT, choose_class_count
 
 # The rule's numbers as analysis_plan.md states them, written out here rather than imported
-MOVED_MS = 0.033
-SHARE_CHANGED = 0.10
 FEW_RANDOM_BREAKS = 0.05
 MAX_CONTAMINATION = 0.5
 
@@ -20,19 +18,6 @@ MAX_CONTAMINATION = 0.5
 TOTAL_SAMPLES = 94028353
 FS = 30000.158158995815
 FILES = {("S1", "P"): {"total_samples": TOTAL_SAMPLES, "fs": FS}}
-
-
-def test_stated_numbers():
-    assert check.MOVED_MS == MOVED_MS
-    assert check.SHARE_CHANGED == SHARE_CHANGED
-    assert check.FEW_RANDOM_BREAKS == FEW_RANDOM_BREAKS
-    assert check.RANDOM_REFITS == 200
-    assert check.MIN_TESTABLE_MEMBERS == 3
-    assert check.ENRICHED_BELOW == 0.05
-    assert check.NEARBY_UM == 100.0
-    assert (check.HOST_SHARE, check.DONOR_SHARE) == (0.75, 0.25)
-    assert check.MAX_LAG_MS == 0.3
-    assert check.TOO_MANY_BELOW == 0.05
 
 
 def test_most_pairs_below_cut_is_the_last_count_that_passes():

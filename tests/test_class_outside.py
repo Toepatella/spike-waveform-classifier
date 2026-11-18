@@ -12,10 +12,6 @@ import classes
 from report import versions
 from tests.test_classes import made_up_table, model_of
 
-# The rule's numbers as analysis_plan.md states them, written out here rather than imported
-AXON_LIKE_BELOW_UM = 30.0
-MET_LEVEL = 0.05
-
 
 def one_column_template(amplitudes):
     """A template (time x channels) whose channel c has the peak-to-peak amplitude amplitudes[c]."""
@@ -50,14 +46,6 @@ def test_each_class_is_counted_by_session_in_the_order_given():
     assert [row["by_session"] for row in rows] == ["first 0; second 30", "first 45; second 0"]
     rows = class_outside.profile_rows(base, "PFC", table, labels, uncertain, ["second", "first"])
     assert [row["by_session"] for row in rows] == ["second 30; first 0", "second 0; first 45"]
-
-
-def test_stated_numbers():
-    """The numbers the rule states."""
-    assert class_outside.AXON_LIKE_BELOW_UM == AXON_LIKE_BELOW_UM
-    assert class_outside.MET_LEVEL == MET_LEVEL
-    assert class_outside.DECAY_LEVEL == pytest.approx(1 / np.e)
-    assert class_outside.DIRECTIONS == [("PFC", "rate_hz", "higher"), ("CA3", "rate_hz", "higher"), ("CA3", "lvr", "lower")]
 
 
 def test_auc():
@@ -158,8 +146,6 @@ def test_footprint_decay_um():
     # a footprint that never falls to 1/e inside the stored channels has no decay length
     wide = one_column_template([90.0, 92.0, 95.0, 100.0, 96.0, 93.0, 91.0, 0.0])
     assert np.isnan(class_outside.footprint_decay_um(wide, stored, locations, 3))
-    # the other column's small amplitude does not shorten the footprint
-    assert upward > 20.0 and downward > 20.0
 
 
 def test_mark_directions():

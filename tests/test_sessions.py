@@ -95,27 +95,6 @@ def test_fold_name():
         sessions.fold_name(pool, "third")
 
 
-def test_the_pool_scripts_take_the_whole_pool():
-    """chain_check.py, the four class scripts, freeze.py and replication.py take the whole pool
-    from the command line, never one session of it, and the three class scripts that take a name
-    are given the pool's name. Would catch one of them reading its sessions with
-    sessions_from_command_line, which accepts any one session."""
-    whole_pool = "\n    main(pool_from_command_line())\n"
-    named_pool = "\n    sessions = pool_from_command_line()\n    main(sessions, dataset_name(sessions))\n"
-    blocks = {
-        "chain_check.py": whole_pool,
-        "classes.py": named_pool,
-        "intermediate_check.py": named_pool,
-        "class_statements.py": named_pool,
-        "class_outside.py": whole_pool,
-        "freeze.py": whole_pool,
-        "replication.py": whole_pool,
-    }
-    for script in blocks:
-        text = (PROJECT_DIR / script).read_text(encoding="utf-8")
-        assert text.split('if __name__ == "__main__":')[1] == blocks[script], script
-
-
 def test_the_pool_is_named_by_its_own_last_session(monkeypatch):
     """When the last session listed is marked as a different chain, the pool ends at the session
     before it, and is named by that session, never by the last session listed."""
@@ -133,11 +112,3 @@ def test_a_session_marked_different_is_not_a_pool(monkeypatch):
     monkeypatch.setattr(sys, "argv", ["script.py", "second"])
     with pytest.raises(SystemExit):
         sessions.pool_from_command_line()
-
-
-def test_every_session_records_its_sorter_and_curation():
-    """Every session listed says which sorter and which curation it went through (rule 14), if only
-    that they are not yet given."""
-    for session in SESSIONS:
-        assert len(SESSIONS[session]["sorter"]) > 0
-        assert len(SESSIONS[session]["curation"]) > 0

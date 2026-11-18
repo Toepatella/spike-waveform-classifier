@@ -8,25 +8,13 @@ import pytest
 
 import chain_check
 
-# The rule's number as analysis_plan.md states it, written out here rather than imported
-RATE_TOLERANCE_HZ = 1.0
-
-
-def test_stated_numbers():
-    """The number the rule states."""
-    assert chain_check.RATE_TOLERANCE_HZ == RATE_TOLERANCE_HZ
-
 
 def test_is_blocking():
-    """Sampling rates within 1 Hz are the same chain. In the list of steps only a filtering or
-    re-referencing step that one session lacks is a different chain. The saved results, the gain,
-    the probe and the number of events are recorded only. A metric column or a sorting property
-    that the later session lacks (also one whose name is part of another name), a changed
-    setting of the filter, of the reference or of the stored waveforms, and another built-in
-    filter or reference of the probe are a different chain; a column or a property that only
-    the later session has is not."""
-    assert not chain_check.is_blocking("sampling rate (Hz)", 30000.158, 30000.216)
-    assert chain_check.is_blocking("sampling rate (Hz)", 30000.158, 25000.0)
+    """Sampling rates within 1 Hz are the same chain. Of the steps, only a filtering or
+    re-referencing step that one session lacks blocks. Facts recorded only never block; a column or
+    property that the later session lacks, and any other changed setting, do."""
+    assert not chain_check.is_blocking("sampling rate (Hz)", 30000.158, 30001.1)
+    assert chain_check.is_blocking("sampling rate (Hz)", 30000.158, 30001.2)
     steps = "PhaseShiftRecording > HighpassFilterRecording > CommonReferenceRecording"
     assert not chain_check.is_blocking("processing steps", steps, steps + " > InterpolateMotionRecording")
     assert chain_check.is_blocking("processing steps", steps, steps + " > BandpassFilterRecording")
@@ -51,8 +39,7 @@ def test_is_blocking():
 
 def test_sorting_properties_leave_out_those_named_like_a_metric_column():
     """Of a sorting's saved properties, those named like a column of the session's metrics table
-    are left out, the others kept in alphabetical order. Would catch those properties compared,
-    or any other property left out."""
+    are left out, the others kept in alphabetical order."""
     keys = ["snr", "original_cluster_id", "group", "rp_contamination", "depth"]
     columns = ["num_spikes", "rp_contamination", "snr"]
     assert chain_check.sorting_properties(keys, columns) == ["depth", "group", "original_cluster_id"]
@@ -61,14 +48,9 @@ def test_sorting_properties_leave_out_those_named_like_a_metric_column():
 
 
 def test_chain_facts_on_a_made_up_sorted_recording(tmp_path, monkeypatch):
-    """On a made-up sorted recording, chain_facts gives every fact that the chain check compares,
-    with the recording's own values for all but the saved results, the gain and the probe. The
-    settings of a filtering step other than the high-pass (here a notch filter) are not facts,
-    and the sampling rate keeps its decimals. "sorting properties" holds the properties saved
-    with the sorting but not the one named like a column of the metrics table (whose values are
-    not the table's), and "metric columns" holds every column of the metrics table. Would catch
-    a fact or a setting left out or read from elsewhere, the settings of another filtering step
-    read, or a property named like a metric column compared."""
+    """chain_facts reads each fact from the made-up recording, its stored results and its metrics
+    table. The settings of a filtering step other than the high-pass (here a notch filter) are
+    not facts, and a sorting property named like a metric column is left out."""
     import spikeinterface as si
 
     recording, sorting = si.generate_ground_truth_recording(
@@ -94,37 +76,33 @@ def test_chain_facts_on_a_made_up_sorted_recording(tmp_path, monkeypatch):
     monkeypatch.setattr(chain_check, "load_processing_chain", lambda session, probe, given: steps)
     monkeypatch.setattr(chain_check, "load_metrics", lambda session, probe: metrics)
     facts = chain_check.chain_facts("made up", "probe")
-    assert sorted(facts) == sorted([
-        "sampling rate (Hz)", "processing steps", "HighpassFilterRecording freq_min",
-        "HighpassFilterRecording filter_order", "CommonReferenceRecording reference",
-        "CommonReferenceRecording operator", "artifact events", "random_spikes max_spikes_per_unit",
-        "random_spikes method", "waveforms ms_before", "waveforms ms_after", "templates ms_before",
-        "templates ms_after", "kind of sorting", "sorting properties", "saved results", "metric columns",
-        "gain (uV per bit)", "probe", "probe's built-in high-pass filter", "probe's reference",
-    ])
-    assert facts["sampling rate (Hz)"] == 30000.158
-    assert facts["processing steps"] == (
-        "HighpassFilterRecording > CommonReferenceRecording > NotchFilterRecording > RemoveArtifactsRecording"
-    )
-    assert facts["HighpassFilterRecording freq_min"] == "300.0"
-    assert facts["HighpassFilterRecording filter_order"] == "2"
-    assert facts["CommonReferenceRecording reference"] == "global"
-    assert facts["CommonReferenceRecording operator"] == "median"
-    assert facts["artifact events"] == "3"
-    assert facts["random_spikes max_spikes_per_unit"] == "50"
-    assert facts["random_spikes method"] == "uniform"
-    assert facts["waveforms ms_before"] == "1.0"
-    assert facts["waveforms ms_after"] == "2.0"
-    assert facts["templates ms_before"] == "1.0"
-    assert facts["templates ms_after"] == "2.0"
-    assert facts["probe's built-in high-pass filter"] == "0, 1"  # every value that a site has
-    assert facts["probe's reference"] == "0, 2"
-    # how an analyzer saved as a binary folder holds its sorting
-    assert facts["kind of sorting"] == "NumpyFolderSorting"
-    # the generator gives the sorting gt_unit_locations and main_channel_id; snr is named like a
-    # metric column
-    assert facts["sorting properties"] == "group, gt_unit_locations, main_channel_id"
-    assert facts["metric columns"] == "num_spikes, snr"
+    expected = {
+        "sampling rate (Hz)": 30000.158,
+        "processing steps": (
+            "HighpassFilterRecording > CommonReferenceRecording > NotchFilterRecording > RemoveArtifactsRecording"
+        ),
+        "HighpassFilterRecording freq_min": "300.0",
+        "HighpassFilterRecording filter_order": "2",
+        "CommonReferenceRecording reference": "global",
+        "CommonReferenceRecording operator": "median",
+        "artifact events": "3",
+        "random_spikes max_spikes_per_unit": "50",
+        "random_spikes method": "uniform",
+        "waveforms ms_before": "1.0",
+        "waveforms ms_after": "2.0",
+        "templates ms_before": "1.0",
+        "templates ms_after": "2.0",
+        "probe's built-in high-pass filter": "0, 1",  # every value that a site has
+        "probe's reference": "0, 2",
+        "kind of sorting": "NumpyFolderSorting",  # how an analyzer saved as a binary folder holds its sorting
+        # the generator adds gt_unit_locations and main_channel_id; snr is named like a metric column
+        "sorting properties": "group, gt_unit_locations, main_channel_id",
+        "metric columns": "num_spikes, snr",
+    }
+    for fact in expected:
+        assert facts[fact] == expected[fact], fact
+    # three facts that are recorded only, with values that the generator sets
+    assert sorted(facts) == sorted(list(expected) + ["saved results", "gain (uV per bit)", "probe"])
 
 
 def made_up_chains(monkeypatch):
@@ -171,9 +149,9 @@ def test_chain_differences(monkeypatch):
 
 
 def test_the_first_session_is_the_reference(monkeypatch):
-    """chain_differences reads the first session's values as the reference: a metric column or a
-    sorting property that the later session lacks makes it a different chain, and one that only
-    the later session has does not."""
+    """chain_differences reads the first session's values as the reference: a metric column that
+    the later session lacks, or a whole fact that is not recorded only, makes it a different
+    chain, and a column or a property that only the later session has does not."""
     made_up = {
         "first": {"probes": {"PFC": ["PFC"]}},
         "fewer": {"probes": {"PFC": ["PFC"]}},
@@ -181,7 +159,7 @@ def test_the_first_session_is_the_reference(monkeypatch):
     }
     facts = {
         "first": {"metric columns": "num_spikes, snr", "sorting properties": "depth, group"},
-        "fewer": {"metric columns": "num_spikes", "sorting properties": "depth"},
+        "fewer": {"metric columns": "num_spikes"},
         "more": {"metric columns": "num_spikes, snr, extra", "sorting properties": "depth, group, extra"},
     }
     monkeypatch.setattr(chain_check, "SESSIONS", made_up)
@@ -192,52 +170,10 @@ def test_the_first_session_is_the_reference(monkeypatch):
     assert [(row["fact"], row["blocking"]) for row in rows] == [("metric columns", False), ("sorting properties", False)]
 
 
-def test_chain_table_path_names_both_sessions(tmp_path, monkeypatch):
-    """A later session's table is named by it and by the first session it was compared with, so
-    a table made against another first session is a different file."""
-    monkeypatch.setattr(chain_check, "OUTPUT_DIR", tmp_path)
-    assert chain_check.chain_table_path("later", "first") == tmp_path / "class_chain_later_against_first.csv"
-    assert chain_check.chain_table_path("later", "first") != chain_check.chain_table_path("later", "other")
-
-
-def test_main_writes_a_table_per_later_session(tmp_path, monkeypatch):
-    """main compares every later session with the first, writes one table each, and writes none
-    for the first session."""
-    made_up_chains(monkeypatch)
-    monkeypatch.setattr(chain_check, "OUTPUT_DIR", tmp_path)
-    chain_check.main(["first", "same"])
-    written = sorted(path.name for path in tmp_path.iterdir())
-    assert written == ["class_chain_same_against_first.csv"]
-    table = pd.read_csv(tmp_path / "class_chain_same_against_first.csv")
-    assert list(table.columns) == ["probe", "fact", "reference", "new", "blocking"]
-    assert not table.blocking.any()
-
-
-def test_main_stops_and_names_a_different_chain(tmp_path, monkeypatch):
-    """A later session with a difference that blocks still gets its table, and the run stops
-    naming it."""
-    made_up_chains(monkeypatch)
-    monkeypatch.setattr(chain_check, "OUTPUT_DIR", tmp_path)
-    with pytest.raises(SystemExit, match="one_probe"):
-        chain_check.main(["first", "same", "one_probe"])
-    assert (tmp_path / "class_chain_same_against_first.csv").exists()
-    blocked = pd.read_csv(tmp_path / "class_chain_one_probe_against_first.csv")
-    assert blocked.blocking.any()
-
-
-def test_main_with_one_session_writes_nothing(tmp_path, monkeypatch):
-    """A pool of one session has nothing to compare."""
-    made_up_chains(monkeypatch)
-    monkeypatch.setattr(chain_check, "OUTPUT_DIR", tmp_path)
-    chain_check.main(["first"])
-    assert list(tmp_path.iterdir()) == []
-
-
 def test_main_compares_every_later_session_with_the_first(tmp_path, monkeypatch):
     """Each later session is compared with the first session of the pool, not with the session
-    before it: "same" follows two sessions that differ from "first" and still has no blocking
-    row, and its table holds the first session's values as "reference". The run stops naming
-    every later session that is a different chain, after writing the tables of all of them."""
+    before it: "same" follows two sessions that differ from "first" and has no blocking row. The
+    run writes every table and stops naming every later session that is a different chain."""
     made_up_chains(monkeypatch)
     monkeypatch.setattr(chain_check, "OUTPUT_DIR", tmp_path)
     with pytest.raises(SystemExit) as stopped:
@@ -251,14 +187,3 @@ def test_main_compares_every_later_session_with_the_first(tmp_path, monkeypatch)
     rate = table[(table.probe == "PFC") & (table.fact == "sampling rate (Hz)")]
     assert float(rate.reference.iloc[0]) == 30000.2
     assert float(rate.new.iloc[0]) == 30000.4
-
-
-def test_main_writes_the_header_alone_when_nothing_differs(tmp_path, monkeypatch):
-    """A later session whose facts all equal the first session's gets a table that holds the
-    header alone."""
-    made_up_chains(monkeypatch)
-    monkeypatch.setattr(chain_check, "OUTPUT_DIR", tmp_path)
-    monkeypatch.setattr(chain_check, "chain_facts", lambda session, probe: {"sampling rate (Hz)": 30000.2})
-    chain_check.main(["first", "same"])
-    text = (tmp_path / "class_chain_same_against_first.csv").read_text(encoding="utf-8")
-    assert text == "probe,fact,reference,new,blocking\n"

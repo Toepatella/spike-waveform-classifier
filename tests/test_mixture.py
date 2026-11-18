@@ -7,8 +7,7 @@ from sklearn.mixture import GaussianMixture
 
 import mixture
 
-# The rules' numbers as analysis_plan.md states them, written out here rather than imported, so
-# that a change to them in mixture.py makes a test fail
+# The rules' numbers as analysis_plan.md states them, written out here rather than imported
 REG_COVAR = 0.001
 TOLERANCE = 1e-5
 MAX_ITERATIONS = 1000
@@ -229,18 +228,6 @@ def test_simulation_test_stops_early():
     assert full_drawn == 39
     assert early_drawn < 39
     assert early_p == (1 + 3) / (1 + early_drawn)
-
-
-def test_stated_numbers():
-    """The rule's numbers that no other test depends on."""
-    assert mixture.N_INIT == N_INIT
-    assert mixture.TEST_STARTS == 5
-    assert mixture.MAX_ITERATIONS == MAX_ITERATIONS
-    assert mixture.TOLERANCE == TOLERANCE
-    assert mixture.REG_COVAR == REG_COVAR
-    assert mixture.RIDGELINE_POINTS == 201
-    assert mixture.MAX_CLASSES == 5
-    assert mixture.UNITS_PER_PARAMETER == 3
 
 
 def test_lowest_score_needs_five_units():

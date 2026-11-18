@@ -17,20 +17,16 @@ steps before it, and also runs on its own with the same argument:
 
 `uv run pytest` runs the tests of the measurement and class code in `tests/` on synthetic
 waveforms, spike trains and units; they need no recordings and take a few minutes.
-`uv run checks.py <session>` checks a session's outputs against reference copies and independent
-recounts, printing PASS, FAIL or SKIP for each check; with the first and the last session of the
-pool it checks each session of the pool, its chain tables, the class tables of the pooled
-analysis and of each refitted fold, the analysis frozen for the prospective fold, and the rows
-of the folds with their summary. The checks of the class tables and of the folds print SKIP and
-count as passed while their tables have not been written, but a later session of the pool without
-its chain table fails the chain tables check; once the rows of the folds exist, the folds check
-fails if any table of the pooled analysis or of a refitted fold, or the summary of the folds, is
-missing. Rules fixed before later analyses are in `analysis_plan.md`.
+`uv run checks.py <session>` compares a session's outputs with the reviewed copies and recounts
+them independently, printing PASS, FAIL or SKIP for each check; with the first and the last session
+of the pool it checks each session of the pool, its chain tables, the class tables of the pooled
+analysis and of each refitted fold, the frozen analyses, and the rows of the folds with their
+summary. The checks of the class tables and of the folds print SKIP and count as passed while their
+tables have not been written. Rules fixed before later analyses are in `analysis_plan.md`.
 
-`outputs/` is not tracked by git, and the scripts recreate everything in it. `reference/` (also
-not tracked) holds copies that `checks.py` compares the current tables against: in `0cb6002/` the
-unit table and metric histograms made with that commit, and in `05a67d1/` the unit, feature,
-firing and narrow-share tables and the processing record as they were before the class code.
+`outputs/` and `reference/` are not tracked by git. `reference/reviewed_42758ba/` holds the tables as
+they were when the pooled analysis of 2026-07-21 and 2026-07-20 was reviewed. `checks.py` compares
+them byte for byte with `outputs/`; a table that is meant to change gets a new copy there.
 
 ## Good-cell rule
 
@@ -248,7 +244,9 @@ narrowest and the broadest:
 
 A fit with a class that reads `possibly contaminated` or `unstable` cannot read `more than two
 classes (candidate)`; until the check has run on a fit, that reading carries `intermediate-class
-check pending`. `checks.py` recounts the table except the random fits and the blends themselves.
+check pending`. `checks.py` recounts what the readings rest on: which classes the table holds, their members, mean
+and share, the fit without the likely contaminated units, which units are testable, the enrichment
+test and each reading.
 
 ### Analyses, fits and versions
 
@@ -383,83 +381,51 @@ each unit's class in the two-feature fit of its own area, where the class number
 are not the same classes; no fit uses the components) and `class_outside_<name>.png` (LvR against
 rate by class).
 
-`checks.py` recounts these tables from the unit, feature and firing tables and the saved model,
-with its own code and its own copies of the rules' numbers:
+`checks.py` recounts what decides the results, from the unit, feature and firing tables and the
+saved model, with its own code and its own copies of the rules' numbers (the calibration's list of
+cells and the list of files a freeze copies are imported):
 
-- which fits, versions and rows there must be, why a version was not fitted, and that every fit
-  converged;
-- the eligible and chosen numbers of classes;
-- the model's sessions and scaling: that it names exactly the sessions checked, in their order,
-  and that its scaling is the mean and SD of each feature's log10 over the main units of the
-  analysed areas of those sessions;
-- for every version: each saved mixture's likelihood, ICL and smallest class, each unit's class,
-  the class shares and the agreement with the main version;
-- the summary and the side check's boundary;
-- the unmatched threshold, by fitting its ten folds again from its seed, which must be the
-  fit's seed plus 5000;
-- each statement: its readings from its numbers, the valley ratios, the gains between the saved
-  fits and the names of extra classes from the saved mixtures, that the tests drew 999 data sets
-  and the stability 200 subsets, the reason of a `no claim`, the fragile marks and the detection
-  rates;
-- the outside checks of all six versions (AUCs pair by pair, the tests, the Holm correction, the
-  footprint from the stored templates);
-- the intermediate-class check: which classes it must hold, each one's members, share and name,
-  the fit without the likely contaminated units, which units are testable, the enrichment test,
-  that blends were made where the rule calls for them, and each reading from its row;
-- the calibration: every cell's counts, false calls and interval under the adopted setting (a
-  cell that is still running and has gained repeats since the summary was written is counted,
-  not recounted: nothing reads an unfinished cell);
-- the folds of a pool: one row per held-out session, analysis with statements and area, in that
-  order, each naming the training analysis that rule 14 gives its fold (a refitted fold with
-  all eight of its tables in `outputs/`); a row not tested reads its reason and holds nothing
-  else; a tested row's training classes and readings, its class counts, the p of the shares,
-  the unmatched units and their p, the held-out gains, the classifier's balanced accuracy (run
-  again on the same units, the training units first, from the fold's seed plus 200), the
-  agreement of the training and the pooled labels (each model in its own constants), the marks
-  of a testable fold, the held-out session's own numbers of classes by BIC and by ICL, its
-  valleys, the gain between its fits of two and three classes, the classes it claims and its
-  Rand index (fitted again from the seed in the table, which must be the fold's seed plus 1000:
-  `REPLICATION_SEED` plus the training sessions' seed of the fit), its two readings with the
-  condition that failed, its verdict, and that it rests on 999 data sets, 200 subsets, 1,999
-  shuffles and 10 repeats; a row that ended in an error fails; and the summary, both verdicts
-  included, from the rows;
-- the chain tables: that every later session of the pool has its table against the first
-  session, that each row's blocking mark follows from its own fact and values, and that no row
-  blocks;
-- a frozen analysis: that it is frozen whole (its model and statements, and from two sessions on
-  the two tables of its folds), the SHA-256 of each file in `analysis_plan.md`, and that the
-  files equal those in `outputs/`;
-- for a pool, the class tables of each refitted fold, as those of the pooled analysis (the outside
-  checks apart), and the analysis frozen for the prospective fold: each of its files in
-  `models/`, the SHA-256 of each in `analysis_plan.md`, and a model of exactly the pool's other
-  sessions;
-- each session's reliability table, from the stored spikes (the features of each half are
-  measured by `features.py`).
+- the good-cell decision and the three versions of the main analysis, from the measures in the unit
+  table;
+- which units each version of each fit holds, the eligible numbers of classes, why a version was
+  not fitted, each BIC, that every fit converged, and the numbers of classes chosen by BIC and ICL;
+- the model's sessions and scaling; each saved mixture's likelihood, ICL and smallest class; under
+  the main version's chosen mixture, each unit's probabilities, distances, class and unmatched mark,
+  the order of the classes by trough-to-peak, and the class sizes in the summary;
+- each statement: its units and numbers of classes, the gains between its saved mixtures, its
+  valleys and extra classes, its readings from its numbers, the reason of a `no claim`, the fragile
+  marks and the detection rates;
+- the rate and LvR rows of the outside checks in all six versions: AUCs pair by pair, the tests, the
+  Holm correction and the marks;
+- the intermediate-class check: which classes it must hold, their members, mean and share, the fit
+  without the likely contaminated units, which units are testable, the enrichment test, and each
+  reading from its row;
+- the calibration: the rule code of every row, the counts and false calls of each cell under an
+  adopted setting, and that each adopted setting is the first under which every gating cell passes;
+- the folds of a pool: each row's training analysis, why it was not tested, its training classes and
+  readings, the training model's classes of the training and held-out units, the unmatched units,
+  the mean held-out gains and, in the prospective fold, the p of the gain of three classes over two,
+  the mark of sessions that differ, the marks of a testable fold, the
+  agreement of the training and pooled labels (each model in its own constants), the held-out session
+  fitted alone (its numbers of classes, valley, Rand index and readings) and the verdict; and the
+  summary's readings, counts and two verdicts;
+- the chain tables: that every later session of the pool has one, with no blocking row;
+- the frozen analyses: that each is whole, that the SHA-256 of each file is in `analysis_plan.md`,
+  that its model is of exactly its sessions, and that the frozen copy of the analysis checked equals
+  its file in `outputs/`;
+- each session's reliability table, from the stored spikes (the features of each half are measured
+  by `features.py`), its firing table, narrow shares and contamination bound, and the feature table's
+  order, channels and codes for missing values.
 
-It cannot recount what needs the simulations or the shuffles run again: the p-values and stability
-numbers of the statements (it checks that they are there, that the p-values and the shares lie on
-the grid of 999 data sets or 200 subsets and each overlap between 0 and 1, and that they give the
-readings), the p and the stability numbers behind a held-out session's own readings (it checks
-that the p-values and the shares lie on those grids and each overlap between 0 and 1, that both
-readings and the condition that failed are those that the session's p, its recounted classes and
-valleys and its written shares and overlaps give, and that the second test and the stabilities
-were run where the rules run them), and the classifier's p (the mark of sessions that differ is
-checked only against the written p). The tests' own gains are not recounted either (they could
-be, from each test's own fits of the units, without the simulations; a gain is required wherever
-its test was run), nor are the random fits and the blends of the intermediate-class check. An
-interval from resampling (of an AUC, of a held-out gain)
-and a p from shuffles are compared with the check's own resamples, within the range in which two
-such estimates differ: an interval of a level between about 89% and 98.5% passes as 95% for an AUC,
-between about 92% and 98% for a gain. An empty detection rate is accepted only while its
-calibration cell is unfinished (the check's own rate is then empty too; counted as pending), or in
-a frozen analysis and in each refitted fold of a frozen pool, which is never frozen itself but
-whose tables `replication.py` writes no more (counted as kept empty by the freeze); elsewhere an
-empty rate whose cell has finished fails, and the table is written again. Rule 11 keeps an empty
-rate only in an analysis frozen before its cell finished: `freeze.py` reads no rate, and it is run
-after `checks.py` has passed. Likewise a `no claim` that names a smaller
-calibrated size than today's is accepted if the fit had more than twice that many units: the
-calibration has gone on since. The facts of the chain table come from the recording files and are
-not recounted.
+It does not recount what needs the simulations, resamples or shuffles run again: the p-values and
+stability numbers behind the readings (a blank one that the rules compute fails), the intervals of
+AUCs and gains, the classifier's p and the other held-out gains' p. It does not recount what no
+reading or verdict uses either: the p-values of the class shares and of the unmatched units, the
+class summary's medians, the comparison of versions, the agreement between analyses, the by-class
+table, the classifier's accuracy and the side check's boundaries. The waveform features themselves
+are covered by `tests/`. The comparison with the reviewed copies keeps all of these from changing
+unnoticed. The facts of the chain table come from the recording files and are not
+recounted.
 
 ### Outside checks
 

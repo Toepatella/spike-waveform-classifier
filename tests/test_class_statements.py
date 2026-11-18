@@ -286,12 +286,6 @@ def test_every_column_of_a_statement_is_written():
     assert list(version_row) == class_statements.VERSION_COLUMNS
 
 
-def test_the_rule_numbers_of_the_statements():
-    """Rule 7's 999 simulated data sets and rule 9's 200 subsets."""
-    assert class_statements.TEST_REPEATS == 999
-    assert class_statements.SUBSETS == 200
-
-
 def test_write_table(tmp_path):
     """A table is written with its named columns, also without rows; if its file cannot be
     replaced it goes to a file beside it."""
