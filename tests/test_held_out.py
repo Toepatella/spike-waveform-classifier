@@ -104,3 +104,14 @@ def test_one_listed_session_gives_a_table_without_rows(tmp_path, monkeypatch):
     table = run_on_red_and_blue(tmp_path, monkeypatch, ["red"])
     assert len(table) == 0
     assert list(table.columns) == held_out.COLUMNS
+
+
+def test_other_sessions_without_main_units_are_passed_over(tmp_path, monkeypatch):
+    """No unit of blue is in the main analysis: nothing can be fitted with red left out, and with blue
+    left out it has no units to score."""
+    write_red_and_blue(tmp_path)
+    units = pd.read_csv(tmp_path / "good_cells_blue.csv")
+    units["main_analysis"] = False
+    units.to_csv(tmp_path / "good_cells_blue.csv", index=False)
+    table = run_on_red_and_blue(tmp_path, monkeypatch, list(RED_AND_BLUE))
+    assert len(table) == 0

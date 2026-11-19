@@ -109,6 +109,17 @@ def features_used():
     return names
 
 
+def summary_columns():
+    """The columns of the class summary, named so that a table without rows still has them."""
+    columns = [
+        "analysis", "area", "class", "units", "share", "share_low", "share_high", "trough_to_peak_min_ms",
+        "trough_to_peak_max_ms", "uncertain_units",
+    ]
+    for name in features_used():
+        columns.append(f"median_{name}")
+    return columns + ["median_rate_hz", "median_lvr", "median_snr", "by_session"]
+
+
 def log_features(table, names):
     """log10 of the size of each named feature, one column per feature. A missing value, or one
     that is zero or of the wrong sign for a log, is NaN."""
@@ -208,6 +219,7 @@ def fit_and_read(points, width_ms, counts, seed, level, valley_limit):
     classes, their classes in width order. A claimed third class reads as waiting for the
     intermediate-class check."""
     chosen, score_rows, fits = choose_class_count(points, counts, N_INIT, seed)
+    # the rule code makes the same fits again from the same seed, and adds its tests to them
     numbers = decide(points, counts, seed, TEST_REPEATS, SUBSETS, None)[0]
     reading = dict(numbers)
     reading.update(statement(numbers, level, valley_limit, "pending"))
@@ -581,14 +593,11 @@ def main(sessions):
     unit_table = pd.DataFrame(columns=UNIT_COLUMNS)
     if len(unit_tables) > 0:
         unit_table = pd.concat(unit_tables, ignore_index=True)
-    summary_columns = None
-    if len(summary_rows) > 0:
-        summary_columns = list(summary_rows[0])
     written = [
         (write_table(fit_rows, FIT_COLUMNS, OUTPUT_DIR / "class_fits.csv"), "class_fits.csv"),
         (write_table(reading_rows, READING_COLUMNS, OUTPUT_DIR / "class_readings.csv"), "class_readings.csv"),
         (write_table(unit_table, UNIT_COLUMNS, OUTPUT_DIR / "class_units.csv"), "class_units.csv"),
-        (write_table(summary_rows, summary_columns, OUTPUT_DIR / "class_summary.csv"), "class_summary.csv"),
+        (write_table(summary_rows, summary_columns(), OUTPUT_DIR / "class_summary.csv"), "class_summary.csv"),
     ]
     with open(OUTPUT_DIR / "class_model.json", "w", encoding="utf-8") as f:
         json.dump(model, f, indent=1)

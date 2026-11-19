@@ -61,7 +61,7 @@ MAX_ITERATIONS = 1000
 
 # The calibration (rule 11)
 SETTINGS = [(0.05, 1.0), (0.05, 0.9), (0.05, 0.8), (0.02, 0.8), (0.01, 0.8)]
-GATING_SIZES = {2: [51, 100], 4: [100, 217], 9: [350, 500]}
+GATING_SIZES = {2: [51, 100], 4: [100, 217]}
 ONE_CLASS_TRUTHS = ["one_class", "one_skewed", "one_scatter"]
 TWO_CLASS_TRUTHS = ["two_classes", "two_skewed", "two_scatter"]
 GATING_REPEATS = 300
@@ -1327,6 +1327,8 @@ def check_held_out(sessions):
         if len(others) == 0:
             continue
         fitted = load_tables(others)
+        if not (fitted[3]["main"] & fitted[0].analysed).any():
+            continue
         left_out_tables = load_tables([left_out])
         scaling = scaling_recount(fitted[0], fitted[1], fitted[3])
         areas = analysed_areas(others)

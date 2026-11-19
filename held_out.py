@@ -98,8 +98,9 @@ def held_out_row(analysis, area, left_out, fitted_table, left_out_table, scaling
 
 
 def main(sessions):
-    """Leave out each listed session in turn and write outputs/held_out.csv. With one session listed
-    the table has no rows. The scaling is that of the other sessions' main units."""
+    """Leave out each listed session in turn and write outputs/held_out.csv. A session is passed over
+    if no other session has main units, so with one session listed the table has no rows. The scaling
+    is that of the other sessions' main units."""
     threadpool_limits(1)  # one thread, so that a fit gives the same numbers in every run
     rows = []
     for left_out in sessions:
@@ -107,8 +108,11 @@ def main(sessions):
         if len(others) == 0:
             continue
         fitted_table = classes.load_table(others)
+        members = versions(fitted_table)[classes.MAIN] & fitted_table.analysed
+        if not members.any():
+            continue
         left_out_table = classes.load_table([left_out])
-        scaling = classes.fit_scaling(fitted_table, versions(fitted_table)[classes.MAIN] & fitted_table.analysed)
+        scaling = classes.fit_scaling(fitted_table, members)
         fitted_areas = classes.analysed_areas(others)
         for analysis in classes.ANALYSES:
             for area in fitted_areas:

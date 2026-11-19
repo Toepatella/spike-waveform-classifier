@@ -82,9 +82,43 @@ def test_the_results_of_two_made_up_sessions(tmp_path, monkeypatch):
     assert pfc.axon_like_shares == "1.000; 1.000"
     text = (tmp_path / "objective1_results.md").read_text(encoding="utf-8")
     assert "### PFC, two features" in text
+    assert f"Strict units read: {strict.reading_1}; {strict.reading_2}." in text
+    differences = pd.read_csv(tmp_path / "class_differences.csv")
+    rate = differences[
+        (differences.analysis == "two_feature") & (differences.area == "PFC") & (differences.variable == "rate_hz")
+    ].iloc[0]
+    assert f"Firing rate (Hz): median {rate.median_1:.2f} in the narrowest class and {rate.median_2:.2f} in the broadest" in text
+    assert 'two simulated classes 4 SD apart read "two classes" in 71% of data sets' in text  # 213 of 300 at 100 units
     assert "No later session differs from red" in text
     assert text.count("Per left-out neuron") == 4
     assert "OFC, two features, leaving out blue: no row, because the other sessions have 15 units there and two classes need 33." in text
     assert "PFC, four features, leaving out red: no row, because the other sessions have 40 units there and two classes need 87." in text
     for word in ["replicated", "verdict", "passed", "failed", "significant"]:
         assert word not in text.lower(), word
+
+
+def test_a_difference_names_the_test_it_comes_from():
+    """With three classes the p belongs to the test across all of them; a very small p is written as
+    a bound."""
+    row = {
+        "bic_classes": 3.0, "rate_hz_auc": 0.6, "rate_hz_median_1": 2.0, "rate_hz_median_2": 1.0, "rate_hz_auc_low": 0.5,
+        "rate_hz_auc_high": 0.7, "rate_hz_test": "Kruskal-Wallis", "rate_hz_p": 0.0004, "lvr_auc": np.nan,
+        "snr_auc": np.nan,
+    }
+    assert results.difference_sentences(row) == [
+        "Firing rate (Hz): median 2.00 in the narrowest class and 1.00 in the broadest; AUC 0.60 (95% interval 0.50 to "
+        "0.70); Kruskal-Wallis across the 3 classes, p < 0.001."
+    ]
+
+
+def test_the_note_on_the_processing_chains(tmp_path, monkeypatch):
+    """The note says whether a later session is a different chain, and names it if so."""
+    monkeypatch.setattr(chain_check, "OUTPUT_DIR", tmp_path)
+    path = tmp_path / "class_chain_second_against_first.csv"
+    path.write_text("probe,fact,reference,new,blocking\n", encoding="utf-8")
+    assert results.chain_note(["first", "second"]).startswith("No later session differs from first")
+    path.write_text("probe,fact,reference,new,blocking\nPFC,sampling rate (Hz),1,2,True\n", encoding="utf-8")
+    assert results.chain_note(["first", "second"]) == (
+        "These sessions are a different processing chain from first: second (differences: 1)."
+    )
+    assert results.chain_note(["only"]) == "One session is listed, so no processing chains are compared."

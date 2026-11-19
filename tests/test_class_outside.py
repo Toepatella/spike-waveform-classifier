@@ -25,7 +25,7 @@ def classed_table():
     narrow = np.arange(len(table)) < 30
     table["rate_hz"] = np.where(narrow, rng.uniform(8, 20, len(table)), rng.uniform(0.5, 4, len(table)))
     table.loc[0, "lvr"] = np.nan
-    table["footprint_decay_um"] = np.where(narrow, 20.0, 60.0)
+    table["footprint_decay_um"] = np.where(narrow, 29.0, 31.0)  # either side of the 30 um cut
     table.loc[74, "footprint_decay_um"] = np.nan
     return table, np.where(narrow, 0, 1)
 
@@ -49,6 +49,11 @@ def test_auc_interval():
     second = np.random.default_rng(1).normal(0.0, 1, 30)
     low, high = class_outside.auc_interval(first, second, 5)
     assert low < class_outside.auc(first, second) < high
+    rng = np.random.default_rng(5)
+    resampled = []
+    for resample in range(class_outside.BOOTSTRAP_RESAMPLES):
+        resampled.append(class_outside.auc(rng.choice(first, size=40), rng.choice(second, size=30)))
+    assert (low, high) == (np.percentile(resampled, 2.5), np.percentile(resampled, 97.5))  # a 95% interval
     assert 0.05 < high - low < 0.35
     assert class_outside.auc_interval(first, second, 5) == (low, high)
     assert class_outside.auc_interval(first + 100, second, 5) == (1.0, 1.0)
@@ -133,4 +138,4 @@ def test_the_rows_of_the_differences_and_the_footprints():
     assert list(footprints[0]) == class_outside.FOOTPRINT_COLUMNS
     assert (footprints[0]["units"], footprints[0]["axon_like_units"], footprints[0]["axon_like_share"]) == (30, 30, 1.0)
     assert (footprints[1]["units"], footprints[1]["footprint_units"], footprints[1]["axon_like_units"]) == (45, 44, 0)
-    assert footprints[1]["median_footprint_um"] == 60.0
+    assert footprints[1]["median_footprint_um"] == 31.0

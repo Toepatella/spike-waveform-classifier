@@ -199,6 +199,9 @@ def test_the_summary_counts_each_class_by_session_in_the_order_given():
     assigned = pd.DataFrame({"class": [1] * 30 + [2] * 45, "uncertain": False})
     summary = classes.class_summary("two_feature", "PFC", table, assigned, ["first", "second"])
     assert [row["by_session"] for row in summary] == ["first 0; second 30", "first 45; second 0"]
+    assert summary[0]["trough_to_peak_min_ms"] == table.trough_to_peak_ms[:29].min()
+    assert summary[0]["trough_to_peak_max_ms"] == table.trough_to_peak_ms[:29].max()
+    assert list(summary[0]) == classes.summary_columns()
     summary = classes.class_summary("two_feature", "PFC", table, assigned, ["second", "first"])
     assert [row["by_session"] for row in summary] == ["second 30; first 0", "second 0; first 45"]
 

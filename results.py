@@ -7,6 +7,7 @@ import pandas as pd
 
 import chain_check
 import classes
+import held_out
 from class_calibration import SETTINGS
 from class_outside import VARIABLES
 from load_data import OUTPUT_DIR
@@ -74,7 +75,7 @@ def result_row(analysis, area, outputs):
         found = differences[
             (differences.analysis == analysis) & (differences.area == area) & (differences.variable == variable)
         ]
-        for column in ["median_1", "median_2", "auc", "auc_low", "auc_high", "p"]:
+        for column in ["test", "median_1", "median_2", "auc", "auc_low", "auc_high", "p"]:
             row[f"{variable}_{column}"] = found[column].iloc[0] if len(found) == 1 else np.nan
     footprint = outputs["footprint"]
     of_area = footprint[(footprint.analysis == analysis) & (footprint.area == area)].sort_values("class")
@@ -124,16 +125,24 @@ def class_sentences(row, outputs):
 
 
 def difference_sentences(row):
-    """How the narrowest and the broadest class differ, one sentence per variable; none if the main
-    fit has one class."""
+    """How the narrowest and the broadest class differ, one sentence per variable, with the test
+    across the classes; none if the main fit has one class. The AUC is the chance that a unit of
+    the narrowest class has the higher value."""
     sentences = []
     for variable in VARIABLES:
-        if pd.isna(row[f"{variable}_auc"]):
+        auc = row[f"{variable}_auc"]
+        if pd.isna(auc):
             continue
+        narrowest = row[f"{variable}_median_1"]
+        broadest = row[f"{variable}_median_2"]
+        low = row[f"{variable}_auc_low"]
+        high = row[f"{variable}_auc_high"]
+        test = row[f"{variable}_test"]
+        if test == "Kruskal-Wallis":
+            test = f"Kruskal-Wallis across the {row['bic_classes']:.0f} classes"
         sentences.append(
-            f"{VARIABLE_NAMES[variable]}: median {row[f'{variable}_median_1']:.2f} in the narrowest class and "
-            f"{row[f'{variable}_median_2']:.2f} in the broadest; AUC {row[f'{variable}_auc']:.2f} (95% interval "
-            f"{row[f'{variable}_auc_low']:.2f} to {row[f'{variable}_auc_high']:.2f}), {p_text(row[f'{variable}_p'])}."
+            f"{VARIABLE_NAMES[variable]}: median {narrowest:.2f} in the narrowest class and {broadest:.2f} in the "
+            f"broadest; AUC {auc:.2f} (95% interval {low:.2f} to {high:.2f}); {test}, {p_text(row[f'{variable}_p'])}."
         )
     return sentences
 
@@ -141,20 +150,26 @@ def difference_sentences(row):
 def fit_paragraph(row, outputs):
     """One analysis in one area, in words."""
     title = f"### {row['area']}, {ANALYSIS_NAMES[row['analysis']]}"
+    reliability = (
+        f"Lowest split-half reliability of this analysis's features in any session: "
+        f"{row['lowest_feature_reliability']:.2f}."
+    )
     if row["reading_1"] == "not testable":
         text = (
-            f"{row['units']} main units have every feature; two classes need {units_needed(row['analysis'])}, so this "
-            f"analysis was not fitted here."
+            f"Main units with every feature: {row['units']}; without: {row['no_features']}. Two classes need "
+            f"{units_needed(row['analysis'])}, so this analysis was not fitted here. {reliability}"
         )
         return f"{title}\n\n{text}\n"
+    tests = f"Test of one class against two: {p_text(row['p_one_two'])}."
+    if not pd.isna(row["p_two_three"]):
+        tests = tests + f" Test of two classes against three: {p_text(row['p_two_three'])}."
     lines = [
         f"Main units with every feature: {row['units']}; without: {row['no_features']}. Strict units with every feature: "
         f"{row['strict_units']}. Classes chosen by BIC: {row['bic_classes']:.0f}; by ICL: {row['icl_classes']:.0f}.",
         f"Main units read: {row['reading_1']}; {row['reading_2']}. Strict units read: {row['strict_reading_1']}; "
         f"{row['strict_reading_2']}.",
-        f"Valley ratio between the two classes: {row['two_valley']:.2f}. Calibrated settings that give \"two classes\": "
-        f"{row['settings_two_classes']:.0f} of {len(SETTINGS)}. Test of one class against two: {p_text(row['p_one_two'])}. "
-        f"Dip test on trough-to-peak: {p_text(row['dip_p'])}.",
+        f"Valley ratio of the two-class fit: {row['two_valley']:.2f}. Calibrated settings that give \"two classes\": "
+        f"{row['settings_two_classes']:.0f} of {len(SETTINGS)}. {tests} Dip test on trough-to-peak: {p_text(row['dip_p'])}.",
     ]
     if isinstance(row["failed_condition"], str) and row["failed_condition"] != "":
         lines.append(f"Condition not met for a third class: {row['failed_condition']}.")
@@ -165,7 +180,7 @@ def fit_paragraph(row, outputs):
         f"{row['calibrated_units_third']:.0f} units, a third class holding a fifth of the units, 4 SD from its neighbours, "
         f"reads \"more than two classes\" in {percent(row['detect_20_percent_third_at_4_sd'])}."
     )
-    lines.append(f"The lowest split-half reliability of this analysis's features in any session is {row['lowest_feature_reliability']:.2f}.")
+    lines.append(reliability)
     return title + "\n\n" + "\n".join(f"- {line}" for line in lines) + "\n"
 
 
@@ -193,7 +208,7 @@ def rows_not_run(sessions, table, held_out_table):
     main_units = versions(table)[classes.MAIN] & table.analysed
     sentences = []
     for left_out in sessions:
-        others = [session for session in sessions if session != left_out]
+        others = held_out.other_sessions(sessions, left_out)
         if len(others) == 0:
             continue
         for analysis in classes.ANALYSES:
@@ -218,11 +233,13 @@ def rows_not_run(sessions, table, held_out_table):
 
 def chain_note(sessions):
     """Whether any later session differs from the first in a way that makes it a different chain."""
+    if len(sessions) == 1:
+        return "One session is listed, so no processing chains are compared."
     different = []
     for session in sessions[1:]:
         table = pd.read_csv(chain_check.chain_table_path(session, sessions[0]))
         if table.blocking.any():
-            different.append(f"{session} ({int(table.blocking.sum())} differences)")
+            different.append(f"{session} (differences: {int(table.blocking.sum())})")
     if len(different) == 0:
         return f"No later session differs from {sessions[0]} in a way that makes it a different processing chain."
     return f"These sessions are a different processing chain from {sessions[0]}: {', '.join(different)}."
@@ -238,6 +255,8 @@ def report_text(sessions, rows, outputs, table):
     for row in rows:
         lines.append(fit_paragraph(row, outputs))
     lines = lines + ["## Sessions left out", ""]
+    if len(sessions) == 1:
+        lines.append("One session is listed, so none can be left out.")
     for row in outputs["held_out"].to_dict("records"):
         lines.append(f"- {held_out_sentence(row)}")
     for sentence in rows_not_run(sessions, table, outputs["held_out"]):
