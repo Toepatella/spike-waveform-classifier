@@ -1,0 +1,261 @@
+"""Objective 1's results, from the tables the other scripts write: outputs/objective1_results.csv,
+with one row per analysis and area, and outputs/objective1_results.md, the same results in words.
+Nothing is fitted or tested here."""
+
+import numpy as np
+import pandas as pd
+
+import chain_check
+import classes
+from class_calibration import SETTINGS
+from class_outside import VARIABLES
+from load_data import OUTPUT_DIR
+from mixture import UNITS_PER_PARAMETER, parameter_count
+from report import versions
+from sessions import SESSIONS
+
+ANALYSIS_NAMES = {"two_feature": "two features", "four_feature": "four features"}
+VARIABLE_NAMES = {"rate_hz": "Firing rate (Hz)", "lvr": "LvR", "snr": "SNR"}
+COPIED_COLUMNS = [
+    "units", "no_features", "reading_1", "reading_2", "failed_condition", "bic_classes", "icl_classes",
+    "settings_two_classes", "two_valley", "two_share", "two_overlap", "p_one_two", "p_two_three", "dip_p",
+] + list(classes.DETECTION_COLUMNS) + ["calibrated_units_two", "calibrated_units_third"]
+
+
+def load_outputs(sessions):
+    """The tables that the results are made from, by name."""
+    reliability = []
+    for session in sessions:
+        reliability.append(pd.read_csv(OUTPUT_DIR / f"feature_reliability_{session}.csv"))
+    return {
+        "readings": pd.read_csv(OUTPUT_DIR / "class_readings.csv"),
+        "summary": pd.read_csv(OUTPUT_DIR / "class_summary.csv"),
+        "differences": pd.read_csv(OUTPUT_DIR / "class_differences.csv"),
+        "footprint": pd.read_csv(OUTPUT_DIR / "class_footprint.csv"),
+        "held_out": pd.read_csv(OUTPUT_DIR / "held_out.csv"),
+        "reliability": pd.concat(reliability, ignore_index=True),
+    }
+
+
+def lowest_reliability(reliability, analysis, area):
+    """The lowest split-half reliability of any feature of an analysis in an area, over the sessions
+    in the table; NaN if none was measured."""
+    rows = reliability[(reliability.area == area) & reliability.feature.isin(classes.ANALYSES[analysis])]
+    return float(rows.reliability.min())
+
+
+def joined(values, digits):
+    """Numbers as one text, each with this many decimals, separated by "; "."""
+    return "; ".join(f"{value:.{digits}f}" for value in values)
+
+
+def result_row(analysis, area, outputs):
+    """The row of one analysis and area: the main version's reading and its numbers, the strict
+    version's reading, the sizes and shares of the classes, the differences between them, the
+    axon-like shares where they are read, and the lowest feature reliability."""
+    readings = outputs["readings"]
+    of_fit = readings[(readings.analysis == analysis) & (readings.area == area)]
+    main = of_fit[of_fit.version == classes.MAIN].iloc[0]
+    strict = of_fit[of_fit.version == classes.STRICT].iloc[0]
+    row = {"analysis": analysis, "area": area}
+    for column in COPIED_COLUMNS:
+        row[column] = main[column]
+    row["strict_units"] = strict["units"]
+    row["strict_bic_classes"] = strict["bic_classes"]
+    row["strict_reading_1"] = strict["reading_1"]
+    row["strict_reading_2"] = strict["reading_2"]
+    row["lowest_feature_reliability"] = lowest_reliability(outputs["reliability"], analysis, area)
+    summary = outputs["summary"]
+    of_classes = summary[(summary.analysis == analysis) & (summary.area == area)].sort_values("class")
+    row["class_units"] = joined(of_classes.units, 0)
+    row["class_shares"] = joined(of_classes.share, 3)
+    differences = outputs["differences"]
+    for variable in VARIABLES:
+        found = differences[
+            (differences.analysis == analysis) & (differences.area == area) & (differences.variable == variable)
+        ]
+        for column in ["median_1", "median_2", "auc", "auc_low", "auc_high", "p"]:
+            row[f"{variable}_{column}"] = found[column].iloc[0] if len(found) == 1 else np.nan
+    footprint = outputs["footprint"]
+    of_area = footprint[(footprint.analysis == analysis) & (footprint.area == area)].sort_values("class")
+    row["axon_like_shares"] = joined(of_area.axon_like_share, 3)
+    return row
+
+
+def percent(share):
+    """A share as a whole percentage; a share that was not calibrated is said to be unknown."""
+    if pd.isna(share):
+        return "an unknown share"
+    return f"{100 * share:.0f}%"
+
+
+def p_text(p):
+    """A p-value in words, to three decimals."""
+    if p < 0.001:
+        return "p < 0.001"
+    return f"p {p:.3f}"
+
+
+def units_needed(analysis):
+    """How many units two classes need in an analysis."""
+    return UNITS_PER_PARAMETER * parameter_count(2, len(classes.ANALYSES[analysis]))
+
+
+def class_sentences(row, outputs):
+    """What the classes of the main fit hold, one sentence per class."""
+    summary = outputs["summary"]
+    chosen = summary[(summary.analysis == row["analysis"]) & (summary.area == row["area"])].sort_values("class")
+    footprint = outputs["footprint"]
+    sentences = []
+    for entry in chosen.to_dict("records"):
+        text = (
+            f"Class {entry['class']} holds {entry['units']} units ({percent(entry['share'])}), with trough-to-peak from "
+            f"{entry['trough_to_peak_min_ms']:.2f} to {entry['trough_to_peak_max_ms']:.2f} ms; by session: "
+            f"{entry['by_session']}."
+        )
+        reach = footprint[
+            (footprint.analysis == row["analysis"]) & (footprint.area == row["area"])
+            & (footprint["class"] == entry["class"])
+        ]
+        if len(reach) == 1:
+            text = text + f" {reach.axon_like_units.iloc[0]} of its {reach.footprint_units.iloc[0]} measured footprints are axon-like."
+        sentences.append(text)
+    return sentences
+
+
+def difference_sentences(row):
+    """How the narrowest and the broadest class differ, one sentence per variable; none if the main
+    fit has one class."""
+    sentences = []
+    for variable in VARIABLES:
+        if pd.isna(row[f"{variable}_auc"]):
+            continue
+        sentences.append(
+            f"{VARIABLE_NAMES[variable]}: median {row[f'{variable}_median_1']:.2f} in the narrowest class and "
+            f"{row[f'{variable}_median_2']:.2f} in the broadest; AUC {row[f'{variable}_auc']:.2f} (95% interval "
+            f"{row[f'{variable}_auc_low']:.2f} to {row[f'{variable}_auc_high']:.2f}), {p_text(row[f'{variable}_p'])}."
+        )
+    return sentences
+
+
+def fit_paragraph(row, outputs):
+    """One analysis in one area, in words."""
+    title = f"### {row['area']}, {ANALYSIS_NAMES[row['analysis']]}"
+    if row["reading_1"] == "not testable":
+        text = (
+            f"{row['units']} main units have every feature; two classes need {units_needed(row['analysis'])}, so this "
+            f"analysis was not fitted here."
+        )
+        return f"{title}\n\n{text}\n"
+    lines = [
+        f"Main units with every feature: {row['units']}; without: {row['no_features']}. Strict units with every feature: "
+        f"{row['strict_units']}. Classes chosen by BIC: {row['bic_classes']:.0f}; by ICL: {row['icl_classes']:.0f}.",
+        f"Main units read: {row['reading_1']}; {row['reading_2']}. Strict units read: {row['strict_reading_1']}; "
+        f"{row['strict_reading_2']}.",
+        f"Valley ratio between the two classes: {row['two_valley']:.2f}. Calibrated settings that give \"two classes\": "
+        f"{row['settings_two_classes']:.0f} of {len(SETTINGS)}. Test of one class against two: {p_text(row['p_one_two'])}. "
+        f"Dip test on trough-to-peak: {p_text(row['dip_p'])}.",
+    ]
+    if isinstance(row["failed_condition"], str) and row["failed_condition"] != "":
+        lines.append(f"Condition not met for a third class: {row['failed_condition']}.")
+    lines = lines + class_sentences(row, outputs) + difference_sentences(row)
+    lines.append(
+        f"In the calibration at {row['calibrated_units_two']:.0f} units, the planned size nearest these units, two simulated "
+        f"classes 4 SD apart read \"two classes\" in {percent(row['detect_two_at_4_sd'])} of data sets. At "
+        f"{row['calibrated_units_third']:.0f} units, a third class holding a fifth of the units, 4 SD from its neighbours, "
+        f"reads \"more than two classes\" in {percent(row['detect_20_percent_third_at_4_sd'])}."
+    )
+    lines.append(f"The lowest split-half reliability of this analysis's features in any session is {row['lowest_feature_reliability']:.2f}.")
+    return title + "\n\n" + "\n".join(f"- {line}" for line in lines) + "\n"
+
+
+def higher_or_lower(value):
+    """A difference in words: its size and its direction."""
+    if value < 0:
+        return f"{abs(value):.2f} lower"
+    return f"{value:.2f} higher"
+
+
+def held_out_sentence(row):
+    """One row of the held-out table in words."""
+    return (
+        f"{row['area']}, {ANALYSIS_NAMES[row['analysis']]}, leaving out {row['left_out_session']}: the two-class model "
+        f"fitted on {row['fitted_units']} neurons put {percent(row['fitted_share_class_1'])} in class 1 (the narrower "
+        f"class) and put {percent(row['left_out_share_class_1'])} of the {row['left_out_units']} left-out neurons there. "
+        f"Per left-out neuron, its log-density was {higher_or_lower(row['gain'])} than the one-class model's (95% interval "
+        f"{higher_or_lower(row['gain_low'])} to {higher_or_lower(row['gain_high'])})."
+    )
+
+
+def rows_not_run(sessions, table, held_out_table):
+    """In words, every combination of analysis, area and left-out session without a held-out row, with
+    the units that the other sessions have there and the number that two classes need."""
+    main_units = versions(table)[classes.MAIN] & table.analysed
+    sentences = []
+    for left_out in sessions:
+        others = [session for session in sessions if session != left_out]
+        if len(others) == 0:
+            continue
+        for analysis in classes.ANALYSES:
+            measured = classes.log_features(table, classes.ANALYSES[analysis]).notna().all(axis=1)
+            for area in classes.analysed_areas(sessions):
+                found = held_out_table[
+                    (held_out_table.analysis == analysis) & (held_out_table.area == area)
+                    & (held_out_table.left_out_session == left_out)
+                ]
+                if len(found) > 0:
+                    continue
+                in_area = main_units & measured & (table.area == area)
+                fitted = int((in_area & table.session.isin(others)).sum())
+                left = int((in_area & (table.session == left_out)).sum())
+                needed = units_needed(analysis)
+                reason = f"the other sessions have {fitted} units there and two classes need {needed}"
+                if fitted >= needed:
+                    reason = f"the left-out session has {left} units there"
+                sentences.append(f"{area}, {ANALYSIS_NAMES[analysis]}, leaving out {left_out}: no row, because {reason}.")
+    return sentences
+
+
+def chain_note(sessions):
+    """Whether any later session differs from the first in a way that makes it a different chain."""
+    different = []
+    for session in sessions[1:]:
+        table = pd.read_csv(chain_check.chain_table_path(session, sessions[0]))
+        if table.blocking.any():
+            different.append(f"{session} ({int(table.blocking.sum())} differences)")
+    if len(different) == 0:
+        return f"No later session differs from {sessions[0]} in a way that makes it a different processing chain."
+    return f"These sessions are a different processing chain from {sessions[0]}: {', '.join(different)}."
+
+
+def report_text(sessions, rows, outputs, table):
+    """The results in words."""
+    lines = [
+        "# Objective 1 results", "",
+        f"Exploratory analysis of the sessions listed in sessions.py: {', '.join(sessions)}. methods.md describes it.", "",
+        chain_note(sessions), "", "## Classes in each area", "",
+    ]
+    for row in rows:
+        lines.append(fit_paragraph(row, outputs))
+    lines = lines + ["## Sessions left out", ""]
+    for row in outputs["held_out"].to_dict("records"):
+        lines.append(f"- {held_out_sentence(row)}")
+    for sentence in rows_not_run(sessions, table, outputs["held_out"]):
+        lines.append(f"- {sentence}")
+    return "\n".join(lines) + "\n"
+
+
+def main(sessions):
+    """Write the results table and the results in words."""
+    outputs = load_outputs(sessions)
+    table = classes.load_table(sessions)
+    rows = []
+    for analysis in classes.ANALYSES:
+        for area in classes.analysed_areas(sessions):
+            rows.append(result_row(analysis, area, outputs))
+    pd.DataFrame(rows).to_csv(OUTPUT_DIR / "objective1_results.csv", index=False)
+    (OUTPUT_DIR / "objective1_results.md").write_text(report_text(sessions, rows, outputs, table), encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main(list(SESSIONS))
