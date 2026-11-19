@@ -1,18 +1,14 @@
-"""The processing chain of every later session of the pool compared with that of the first session
-of the pool (analysis_plan.md, Objective 1, rule 14). One table per later session,
-outputs/class_chain_<later session>_against_<first session>.csv, with one row per probe and fact
-that differs and whether that difference makes the later session a different chain. classes.py
-stops before fitting anything if a session it is given, other than the first session of the
-pool, has no such table or one with such a row; replication.py stops in the same way before any
-fold, for every session of the pool.
-
-`chain_check.py <first> <last>`: the first and the last session of the pool."""
+"""The processing chain of every later session listed in sessions.py compared with that of the
+first session. One table per later session, outputs/class_chain_<later session>_against_<first
+session>.csv, with one row per probe and fact that differs and whether that difference makes the
+later session a different chain. Such a session stays in the analysis: the difference is printed
+and stated with the results, and checks.py fails on it."""
 
 import numpy as np
 import pandas as pd
 
 from load_data import OUTPUT_DIR, load_analyzer, load_metrics, load_processing_chain
-from sessions import SESSIONS, pool_from_command_line
+from sessions import SESSIONS
 
 RATE_TOLERANCE_HZ = 1.0  # two sampling rates are the same within this (each probe's clock is calibrated)
 # Processing steps and stored settings in which any difference from the first session makes a later
@@ -32,8 +28,8 @@ CHAIN_COLUMNS = ["probe", "fact", "reference", "new", "blocking"]
 
 
 def sorting_properties(property_keys, metric_columns):
-    """The properties saved with a sorting that are compared between sessions (rule 14), in
-    alphabetical order: those not named like a column of the session's metrics table. A property
+    """The properties saved with a sorting that are compared between sessions, in alphabetical
+    order: those not named like a column of the session's metrics table. A property
     named like a metric column holds that metric's values as saved with the sorting at its
     curation, which may carry more or fewer of them (their values need not equal the table's);
     the analysis reads the metrics from the table, whose columns are compared in their own
@@ -113,8 +109,8 @@ def is_blocking(fact, reference_value, new_value):
 
 
 def chain_differences(new_session, reference_session):
-    """One row per fact that differs between a later session of the pool (`new_session`) and the
-    first session of the pool (`reference_session`), probe by probe, with whether it makes the
+    """One row per fact that differs between a later session (`new_session`) and the first session
+    (`reference_session`), probe by probe, with whether it makes the
     later session a different chain. A fact that only one session has counts as a difference. A
     probe that the later session lacks is recorded only: it adds no units. A probe that only the
     later session has cannot be compared, so it is a different chain."""
@@ -143,30 +139,23 @@ def chain_differences(new_session, reference_session):
 
 
 def chain_table_path(later_session, first_session):
-    """Where the chain table of a later session against the first session of the pool is
-    written. Both names are in it, so a table made against another first session is not read."""
+    """Where the chain table of a later session against the first session is written. Both names are in it, so a table made against another first session is not read."""
     return OUTPUT_DIR / f"class_chain_{later_session}_against_{first_session}.csv"
 
 
 def main(sessions):
-    """Write the chain table of every later session of the pool against the first session, and
-    stop, naming them, if any later session is a different chain."""
+    """Write the chain table of every later session against the first session, and print the
+    differences that make a later session a different chain."""
     first = sessions[0]
-    different = []
     for session in sessions[1:]:
         table = pd.DataFrame(chain_differences(session, first), columns=CHAIN_COLUMNS)
         table.to_csv(chain_table_path(session, first), index=False)
         if table.blocking.any():
-            print(f"{session} against {first}:")
+            print(f"A different chain: {session} against {first}:")
             print(table[table.blocking].to_string(index=False))
-            different.append(session)
         else:
             print(f"{session}: no difference from {first} makes it a different chain")
-    if len(different) > 0:
-        raise SystemExit(
-            f"A different chain: {', '.join(different)}. Mark each in sessions.py with \"different_chain\": True"
-        )
 
 
 if __name__ == "__main__":
-    main(pool_from_command_line())
+    main(list(SESSIONS))

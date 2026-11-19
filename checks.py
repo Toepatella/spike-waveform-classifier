@@ -3,8 +3,7 @@ recounts of what decides the results: which units are analysed, their firing, th
 and readings. Each check prints PASS, FAIL or SKIP with what it found. Tests of the measurement
 code itself are in tests/.
 
-`checks.py <session>` checks one session; `checks.py <first> <last>` checks every session of the
-pool and its chain tables. The class tables are those of every session listed in sessions.py."""
+The checks cover every session listed in sessions.py."""
 
 import hashlib
 import json
@@ -20,7 +19,7 @@ from class_calibration import cells as planned_cells
 from features import FEATURES, waveform_features
 from good_cells import contamination_from_pairs
 from load_data import OUTPUT_DIR, PROJECT_DIR, chain_steps, load_analyzer, load_broadband_provenance
-from sessions import SESSIONS, sessions_from_command_line
+from sessions import SESSIONS
 
 # Copies of the tables as they were when the pooled analysis was reviewed (commit 42758ba)
 REVIEWED_DIR = PROJECT_DIR / "reference" / "reviewed_42758ba"
@@ -1361,9 +1360,9 @@ def check_held_out(sessions):
 
 
 def check_chain_tables(sessions):
-    """Every later session of the pool has a chain table against the first session (chain_check.py;
-    rule 14), and no row of it makes the later session a different chain. Skipped for a single
-    session, which has nothing to be compared with."""
+    """Every later session has a chain table against the first session (chain_check.py), and no row
+    of it makes the later session a different chain. Skipped for a single session, which has
+    nothing to be compared with."""
     name = "chain tables"
     if len(sessions) == 1:
         print(f"SKIP  {name}: one session")
@@ -1480,11 +1479,13 @@ def run_check(check, *arguments):
         return False
 
 
-def main(sessions):
-    """Run the checks on each listed session's outputs, on the reviewed copies of the tables, on the
-    chain table of each later session against the first, on the class tables fitted to those
-    sessions together and on the calibration. Exit with status 1 if any fails."""
+def main():
+    """Run the checks on the outputs of every session listed in sessions.py, on the reviewed copies
+    of the tables, on the chain table of each later session against the first, on the class tables
+    and the held-out table of those sessions, and on the calibration. Exit with status 1 if any
+    fails."""
     threadpool_limits(1)  # one thread, so that a fit gives the same numbers in every process
+    sessions = list(SESSIONS)
     results = []
     for session in sessions:
         analyzers = load_analyzers(session)
@@ -1509,4 +1510,4 @@ def main(sessions):
 
 
 if __name__ == "__main__":
-    main(sessions_from_command_line())
+    main()

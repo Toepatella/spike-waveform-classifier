@@ -7,7 +7,6 @@ from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
-import pytest
 
 import chain_check
 import checks
@@ -368,8 +367,7 @@ def test_the_chain_tables_check(tmp_path, monkeypatch):
     (tmp_path / "class_chain_second_against_first.csv").unlink()
     assert not checks.check_chain_tables(pool)
     facts["second"]["HighpassFilterRecording freq_min"] = "150"
-    with pytest.raises(SystemExit):
-        chain_check.main(pool)
+    chain_check.main(pool)
     assert not checks.check_chain_tables(pool)
 
 

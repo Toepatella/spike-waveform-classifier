@@ -170,16 +170,17 @@ def test_the_first_session_is_the_reference(monkeypatch):
     assert [(row["fact"], row["blocking"]) for row in rows] == [("metric columns", False), ("sorting properties", False)]
 
 
-def test_main_compares_every_later_session_with_the_first(tmp_path, monkeypatch):
-    """Each later session is compared with the first session of the pool, not with the session
-    before it: "same" follows two sessions that differ from "first" and has no blocking row. The
-    run writes every table and stops naming every later session that is a different chain."""
+def test_main_compares_every_later_session_with_the_first(tmp_path, monkeypatch, capsys):
+    """Each later session is compared with the first session, not with the session before it: "same"
+    follows two sessions that differ from "first" and has no blocking row. The run writes every
+    table, names every later session that is a different chain and goes on."""
     made_up_chains(monkeypatch)
     monkeypatch.setattr(chain_check, "OUTPUT_DIR", tmp_path)
-    with pytest.raises(SystemExit) as stopped:
-        chain_check.main(["first", "another_probe", "one_probe", "same"])
-    assert "another_probe" in str(stopped.value)
-    assert "one_probe" in str(stopped.value)
+    chain_check.main(["first", "another_probe", "one_probe", "same"])
+    printed = capsys.readouterr().out
+    assert "A different chain: another_probe" in printed
+    assert "A different chain: one_probe" in printed
+    assert "A different chain: same" not in printed
     assert (tmp_path / "class_chain_another_probe_against_first.csv").exists()
     assert (tmp_path / "class_chain_one_probe_against_first.csv").exists()
     table = pd.read_csv(tmp_path / "class_chain_same_against_first.csv")
