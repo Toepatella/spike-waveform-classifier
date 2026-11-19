@@ -29,7 +29,7 @@ CLASS_TOLERANCE = 1e-8  # for probabilities, distances and scores recomputed fro
 P_RELATIVE_TOLERANCE = 1e-6  # p-values are compared to six significant digits
 P_COLUMNS = ["p"]
 
-# The rules' numbers as the README and analysis_plan.md state them, written out here rather than
+# The rules' numbers as the README and methods.md state them, written out here rather than
 # imported, so that a change to them in the code under test makes a check fail
 MAIN_CONTAMINATION_CUT = 0.5  # the good-cell rule's cut on rp_contamination
 STRICT_CONTAMINATION_CUT = 0.1
@@ -54,12 +54,12 @@ MIN_CLASS_UNITS = 5
 STABLE_SHARE = 0.8
 STABLE_OVERLAP = 0.75
 RIDGELINE_POINTS = 201  # points of the ridgeline at which a valley ratio is taken (Terms)
-MODEL_STARTS = 20  # starts of every fit that gives classes (rule 4)
-ADDED_VARIANCE = 0.001  # added to each variance of a fitted class (rule 4)
+MODEL_STARTS = 20  # starts of every fit that gives classes
+ADDED_VARIANCE = 0.001  # added to each variance of a fitted class
 FIT_TOLERANCE = 1e-5
 MAX_ITERATIONS = 1000
 
-# The calibration (rule 11)
+# The calibration
 SETTINGS = [(0.05, 1.0), (0.05, 0.9), (0.05, 0.8), (0.02, 0.8), (0.01, 0.8)]
 GATING_SIZES = {2: [51, 100], 4: [100, 217]}
 ONE_CLASS_TRUTHS = ["one_class", "one_skewed", "one_scatter"]
@@ -350,7 +350,7 @@ def half_features(analyzer, unit_id, channel):
 
 
 def check_reliability(session, analyzers):
-    """The split-half reliability table of one session (rule 13), recounted from the stored
+    """The split-half reliability table of one session, recounted from the stored
     spikes: one row per analysed area and feature, with the main units measured in both halves,
     the Spearman correlation between the halves, that correlation corrected to a full template
     (2r / (1 + r)), the area's broad units and the share of them whose trough-to-peak differs by
@@ -804,7 +804,7 @@ def features_used():
 
 
 def fit_by_rule_4(points, classes, seed):
-    """A mixture fitted as rule 4 of analysis_plan.md says, written out here separately from
+    """A mixture fitted as methods.md says, written out here separately from
     mixture.py: a full covariance per class, 20 starts, 0.001 added to each variance, tolerance
     1e-5, at most 1,000 iterations; one class by formula (the mean, and the covariance with
     divisor n plus the 0.001)."""
@@ -996,8 +996,8 @@ def class_density(point, weight, mean, covariance):
 
 
 def valley_between(numbers, first, second):
-    """The valley ratio of two classes of a saved mixture, written from the Terms of
-    analysis_plan.md, separately from mixture.py. The density of the two classes alone, their
+    """The valley ratio of two classes of a saved mixture, written from
+    methods.md, separately from mixture.py. The density of the two classes alone, their
     weights rescaled to sum to 1, is taken at 201 evenly spaced points of the ridgeline between
     their centres, x(a) = [(1 - a) P1 + a P2]^-1 [(1 - a) P1 m1 + a P2 m2] for a from 0 to 1, with
     P the inverse covariances and m the centres. A peak is a point higher than the point before
@@ -1043,7 +1043,7 @@ def largest_valley(numbers):
 
 
 def blank_numbers(row):
-    """The columns that rule 7 fills for one fit and that are blank: the p of the test of 1 against
+    """The columns that the rules fill for one fit and that are blank: the p of the test of 1 against
     2; that of 2 against 3 where the first rejects at the first level tried and three classes are
     eligible; the stability of two classes where the first rejects and they have a valley under
     the first limit tried; and the stability of the classes claimed where they have one. `row`

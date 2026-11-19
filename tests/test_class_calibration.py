@@ -8,7 +8,7 @@ from scipy import stats
 
 import class_calibration as cal
 
-# The rule's numbers as analysis_plan.md states them, written out here rather than imported
+# The rule's numbers as methods.md states them, written out here rather than imported
 GATING_REPEATS = 300
 SETTINGS = [(0.05, 1.0), (0.05, 0.9), (0.05, 0.8), (0.02, 0.8), (0.01, 0.8)]
 

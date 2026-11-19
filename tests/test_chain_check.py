@@ -1,4 +1,4 @@
-"""Tests of the chain check (analysis_plan.md, Objective 1, rule 14) on made-up facts and a made-up
+"""Tests of the chain check on made-up facts and a made-up
 sorted recording: which differences make a later session a different chain, and the tables that
 main writes."""
 

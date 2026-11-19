@@ -7,7 +7,7 @@ from sklearn.mixture import GaussianMixture
 
 import mixture
 
-# The rules' numbers as analysis_plan.md states them, written out here rather than imported
+# The rules' numbers as methods.md states them, written out here rather than imported
 REG_COVAR = 0.001
 TOLERANCE = 1e-5
 MAX_ITERATIONS = 1000

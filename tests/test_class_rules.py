@@ -7,7 +7,7 @@ import pytest
 import class_rules
 from mixture import eligible_class_counts, fit_mixture
 
-# The readings and thresholds as analysis_plan.md states them, written out here rather than imported
+# The readings and thresholds as methods.md states them, written out here rather than imported
 READINGS_1 = [
     "not testable", "no classes shown", "two components, not shown to be separate classes", "two classes",
 ]
