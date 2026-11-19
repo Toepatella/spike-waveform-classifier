@@ -279,7 +279,7 @@ def test_reading_numbers_follow_the_rule(monkeypatch):
     assert written["reading_2"] == PENDING
 
 
-# probe, unit, spikes, rp_contamination, SNR, median amplitude (uV), review verdict, polarity, the
+# probe, unit, spikes, rp_contamination, SNR, amplitude_median (uV), review verdict, polarity, the
 # piece of a split neuron it copies, and whether the main rule, the strict check and the SNR-only
 # check keep the unit
 GOOD_CELL_UNITS = [

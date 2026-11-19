@@ -30,7 +30,9 @@ synthetic waveforms, spike trains and units; they need no recordings and take a 
 `uv run checks.py` compares the outputs with the reviewed copies and recounts them independently,
 printing PASS, FAIL or SKIP for each check.
 
-`outputs/` and `reference/` are not tracked by git. The folder named by `REVIEWED_DIR` in `checks.py`
+`outputs/` and `reference/` are not tracked by git, except `outputs/class_calibration.csv` and the cell
+files in `outputs/class_calibration/`: the class steps read that table, and remaking it takes about
+309 process-hours. The folder named by `REVIEWED_DIR` in `checks.py`
 holds the tables as they were last reviewed. `checks.py` compares them byte for byte with `outputs/`;
 a table that is meant to change gets a new copy there.
 
@@ -40,9 +42,12 @@ A good cell should give a clean average waveform from one neuron:
 
 - contamination (`rp_contamination`, Llobet et al. 2022) below 0.5;
 - more than 500 spikes (the average waveforms use up to 500 random spikes);
-- SNR at least 3, or median amplitude above 30 µV, so big units on noisy channels still count;
-- not a split-off copy of another unit (near-identical template, and the two never fire
-  within 1 ms of each other).
+- SNR at least 3, or a largest deflection of the average template above 30 µV (the
+  `amplitude_median` column), so big units on noisy channels still count;
+- not a split copy of another unit: two units are taken to be one neuron when their templates are
+  more than 0.95 similar and they fire within 1 ms of each other less than 0.3 times as often as
+  at lags beyond 10 ms (with at least 2 spikes per 1 ms bin there); of such a group, a piece that
+  passes the rule is kept, one passing the strict cut first, then the one with most spikes.
 
 These cuts were recommended with the sorted data. `rp_contamination` compares a unit's spike
 pairs 0.2–1 ms apart (`rp_violations`; closer pairs were removed as duplicates) with the number
@@ -87,8 +92,8 @@ in the Phy files. They differ for about half the units.
 `features.py` measures each downward unit's stored average template (the mean of up to 500
 random spikes) on its channel with the largest |value|. The template is first interpolated ×10,
 assuming it holds no frequencies above half its sampling rate: SciPy's `resample_poly(trace, 10, 1,
-window=("kaiser", 10))`, a 201-tap filter spanning 10 original samples on each side, with zeros
-beyond the template's ends. The trough is sought around the sorted spike time (the time the
+window=("kaiser", 10), padtype="edge")`, a 201-tap filter spanning 10 original samples on each side,
+holding the template's end values beyond its ends. The trough is sought around the sorted spike time (the time the
 sorter gave the spike, 2.0 ms into each stored template); the other times are measured from the
 trough.
 

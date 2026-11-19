@@ -11,10 +11,11 @@ from load_data import OUTPUT_DIR, load_analyzer
 from sessions import SESSIONS, session_from_command_line
 
 # Interpolation: x10, assuming the template holds no frequencies above half its sampling rate
-# (scipy's resample_poly: a 201-tap filter spanning 10 original samples on each side, with zeros
-# beyond the template's ends). The filter is tapered by a Kaiser window with beta 10: on a
-# synthetic spike, SciPy's default beta 5 leaves ripples of up to 0.07% of the trough depth next
-# to fast changes, beta 10 about 0.0004%.
+# (scipy's resample_poly: a 201-tap filter spanning 10 original samples on each side, with the
+# template's end values held beyond its ends; with zeros there, a decay that has not ended within
+# the template would fall steeply after its last sample). The filter is tapered by a Kaiser window
+# with beta 10: on a synthetic spike, SciPy's default beta 5 leaves ripples of up to 0.07% of the
+# trough depth next to fast changes, beta 10 about 0.0004%.
 UPSAMPLE = 10
 UPSAMPLE_WINDOW = ("kaiser", 10.0)
 
@@ -60,7 +61,7 @@ QC_UNITS = 12  # units drawn in each area's QC figure
 def upsample(trace, fs):
     """x10 interpolation of one trace. Returns (times_ms, values); values[10 * k] falls at the time
     of original sample k."""
-    values = signal.resample_poly(trace, UPSAMPLE, 1, window=UPSAMPLE_WINDOW)  # up by 10, down by 1
+    values = signal.resample_poly(trace, UPSAMPLE, 1, window=UPSAMPLE_WINDOW, padtype="edge")  # up by 10, down by 1
     times_ms = np.arange(len(values)) * 1000 / (fs * UPSAMPLE)
     return times_ms, values
 

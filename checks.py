@@ -142,8 +142,8 @@ def split_neurons(table):
 def check_good_cells(session):
     """The good-cell decision and the three versions of the main analysis, recounted from the
     measures in the unit table. A unit passes with rp_contamination below 0.5 (at most 0.1 in the
-    strict check), more than 500 spikes, SNR at least 3 or median amplitude above 30 uV (SNR alone
-    in the SNR-only check), and no "exclude" verdict; each split neuron keeps one piece; the main
+    strict check), more than 500 spikes, SNR at least 3 or a largest template deflection
+    (amplitude_median) above 30 uV (SNR alone in the SNR-only check), and no "exclude" verdict; each split neuron keeps one piece; the main
     analysis is the good units that go downward."""
     name = "good cells"
     units = pd.read_csv(OUTPUT_DIR / f"good_cells_{session}.csv")

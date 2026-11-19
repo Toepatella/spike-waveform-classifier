@@ -7,14 +7,15 @@ it. `uv run main.py` runs the analysis on every session listed in `sessions.py`,
 
 The analysis is exploratory. These rules, the held-out check among them, were settled with the
 results of the listed sessions known. An earlier design, with rules frozen before each new session,
-is kept at the git tag `objective-1-before-simplifying`, with its `analysis_plan.md` (which comments
+is kept at commit `837b5b1`, with its `analysis_plan.md` (which comments
 in `class_rules.py` and `class_calibration.py` still cite) and the intermediate-class check.
 `models/` holds the analysis of 2026-07-21 frozen under that design. No code reads it.
 
 ## Units and features
 
 - **Main units** are good, downward units of an analysed area: `rp_contamination` below 0.5, more
-  than 500 spikes, SNR at least 3 or median amplitude above 30 µV, and not a split copy of another
+  than 500 spikes, SNR at least 3 or a largest deflection of the average template above 30 µV, and
+  not a split copy of another
   unit. **Strict units** meet the same rule with `rp_contamination` at most 0.1. The README gives the
   details.
 - **Two analyses** are run and reported in full: `two_feature` (`trough_to_peak_ms`,
@@ -35,8 +36,12 @@ in `class_rules.py` and `class_calibration.py` still cite) and the intermediate-
 - BIC chooses the number of classes among those whose smallest class has at least 5 units. ICL is
   reported beside it. Classes are numbered from the narrowest mean trough-to-peak and named by shape,
   not by cell type.
-- Every fit starts from k-means, as in the calibration. Other kinds of start can reach a slightly
-  higher likelihood, so a fit is not always the best one that exists.
+- Every fit starts from k-means, as in the calibration. Other kinds of start can find higher fits:
+  by at most 1.2 in log-likelihood with two classes in the fits of each area (1.7 in one held-out
+  fit, given under "Sessions left out"), but by up to 12 with three or more classes. With a
+  three-class fit 7.1 higher, BIC would choose three classes for the strict two-feature CA3 units
+  (465.5 against 468.2), though two of its three classes have no valley between them, so no third
+  class would be claimed. In every other fit BIC's choice stays the same.
 
 ## Readings
 
@@ -52,7 +57,7 @@ in `class_rules.py` and `class_calibration.py` still cite) and the intermediate-
 - **Reading 2** is `no third component shown` if BIC chooses fewer than three or the test of 2 against
   3 does not reject. A third component becomes a candidate class only if ICL also chooses three or
   more, every pair of classes has a valley and the fit is stable. A candidate reads `intermediate-class
-  check pending`: the check at the tag is brought back before any third class is claimed.
+  check pending`: the check at commit `837b5b1` is brought back before any third class is claimed.
 - **Dip test**: Hartigan's test of one peak in trough-to-peak, reported beside the readings. No
   reading uses it.
 
