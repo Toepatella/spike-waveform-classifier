@@ -36,7 +36,9 @@ in `class_rules.py` and `class_calibration.py` still cite) and the intermediate-
   fitted where two classes are not eligible, and reads `not testable`.
 - BIC chooses the number of classes among those whose smallest class has at least 5 units. ICL is
   reported beside it. Classes are numbered from the narrowest mean trough-to-peak and named by shape,
-  not by cell type.
+  not by cell type. Each unit in the fit of the main units takes its most probable class under the
+  mixture that BIC chose there, and is counted as uncertain where that probability is under 0.9;
+  the fits of the strict units give readings, not classes.
 - Every fit starts from k-means, as in the calibration. Other kinds of start can find higher fits.
   Checked on 2026-11-19 with 2026-07-21 and 2026-07-20 listed, they were higher by at most 1.2 in
   log-likelihood with two classes in the fits of each area (1.7 in one held-out fit, given under
@@ -71,11 +73,14 @@ in `class_rules.py` and `class_calibration.py` still cite) and the intermediate-
 
 `class_calibration.py` applied these rules to simulated units (309 process-hours; the results are in
 `outputs/class_calibration.csv`, and any change to `mixture.py` or `class_rules.py` invalidates them).
-A setting is a test level and a valley limit. The first listed setting under which every gating cell
-gave at most 21 false calls in 300 simulated sets was adopted: level 0.05, valley limit 1.0, so that
-any dip counts. All five listed settings passed, so `settings_two_classes` reports how many of them
-give "two classes". The calibration used 99 simulated data sets per test, stopping once 5 reached
-the observed gain, and 50 subsets; the recorded units use 999 and 200.
+A setting is a test level and a valley limit; the five listed settings are (0.05, 1.0), (0.05, 0.9),
+(0.05, 0.8), (0.02, 0.8) and (0.01, 0.8). The first under which every gating cell gave at most 21
+false calls in 300 simulated sets was adopted: level 0.05, valley limit 1.0, so that any dip counts.
+All five passed, so `settings_two_classes` reports how many of them give "two classes". Where the
+test of one class against two rejects at 0.01, the five differ only in their valley limit: a fit
+that meets the other conditions then gives 5 with a valley ratio under 0.8, 2 with one from 0.8 to
+under 0.9, and 1 with one from 0.9 to under 1.0. The calibration used 99 simulated data sets per
+test, stopping once 5 reached the observed gain, and 50 subsets; the recorded units use 999 and 200.
 
 Under the adopted setting the gating cells (the cases without an extra class at the two smallest
 sizes of each analysis) made 5 false calls in 7,200 data sets (0.07%), where the gate allowed up to
@@ -189,9 +194,13 @@ template of all of them as 2r / (1 + r). SpikeInterface keeps the stored spikes 
 the two halves alternate through the recording, and a change of the spike over the recording
 affects both alike and does not show in the reliability. Nor does a bias that follows the unit's
 noise, which both halves carry alike: `recovery_slope` reads steeper the lower the SNR, so the
-agreement of its halves partly follows the units' SNR. `chain_check.py` compares each later
-session's processing chain with the first session's. A session that differs stays in the analysis;
-the difference is printed and stated with the results, and `checks.py` fails on it.
+agreement of its halves partly follows the units' SNR. `chain_check.py` compares the processing
+chain of each session listed after the first in `sessions.py` with that of the first; sessions are
+listed in the order they were received, which need not be the order they were recorded. A session
+with a difference that makes it a different chain (README, "Processing chain") stays in the
+analysis; the difference is printed and stated with the results, and `checks.py` fails on it.
+Other differences, such as the gain or a step that neither filters nor re-references, are only
+listed in `chain_check.py`'s table.
 
 A result is about units of the animals that the listed sessions come from (`animal` in
 `sessions.py`); 2026-07-21 and 2026-07-20 come from one animal. The units of sessions whose probes

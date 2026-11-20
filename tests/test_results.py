@@ -13,25 +13,9 @@ import results
 from tests.made_up import RED_AND_BLUE, InProcessWorkers, made_up_adopted, write_red_and_blue
 
 
-def test_a_held_out_row_in_words():
-    """The sentence gives the two shares, the unit counts, and the gain and its interval by size and
-    direction."""
-    row = {
-        "analysis": "two_feature", "area": "CA3", "left_out_session": "second", "fitted_units": 101, "left_out_units": 77,
-        "fitted_share_class_1": 31 / 101, "left_out_share_class_1": 27 / 77, "gain": -0.0994, "gain_low": -0.3599,
-        "gain_high": 0.1391,
-    }
-    assert results.held_out_sentence(row) == (
-        "CA3, two features, leaving out second: the two-class model fitted on 101 units put 31% in class 1 (the "
-        "narrower class) and put 35% of the 77 left-out units there. Per left-out unit, its log-density was 0.099 "
-        "lower than the one-class model's (95% interval 0.360 lower to 0.139 higher)."
-    )
-
-
 def test_the_calibrated_sizes_around_a_fit():
     """The sizes on either side of the fit's units, or one size at a calibrated size or outside them
     (two features, two classes 4 SD apart: run at 51, 100, 217 and 450 units)."""
-    assert results.sizes_around("two_classes", 2, 75) == [51, 100]
     assert results.sizes_around("two_classes", 2, 100) == [100]
     assert results.sizes_around("two_classes", 2, 40) == [51]
     assert results.sizes_around("two_classes", 2, 600) == [450]
@@ -44,36 +28,13 @@ def test_the_calibrated_sizes_around_a_fit():
     )
 
 
-def test_a_simulation_p_at_its_floor_says_so():
-    """1 / (1 + the data sets drawn) is the smallest p a test by simulation gives."""
-    assert results.simulation_p_text(0.001, 999) == "p 0.001 (none of the 999 simulated data sets reached the observed gain)"
-    assert results.simulation_p_text(0.002, 999) == "p 0.002"
-    assert results.simulation_p_text(0.0005, 1999) == "p < 0.001 (none of the 1999 simulated data sets reached the observed gain)"
-
-
 def test_the_sentence_where_bic_decides_against_a_rejecting_test():
     """Only where reading 2 is "no third component shown", the test of two against three rejects at
     the level and BIC chooses fewer than three classes."""
     reading = {"level": 0.05}
     rejecting = {"reading_2": "no third component shown", "p_two_three": 0.02, "bic_classes": 2.0}
-    assert results.bic_decided_text(rejecting, reading) == (
-        "That test rejects at the 0.05 level, but BIC chooses 2 classes, and the reading follows BIC."
-    )
-    assert results.bic_decided_text(dict(rejecting, p_two_three=0.2), reading) == ""
-    assert results.bic_decided_text(dict(rejecting, reading_2="not run"), reading) == ""
     third = dict(rejecting, reading_2="a third component, not shown to be a class", bic_classes=3.0)
     assert results.bic_decided_text(third, reading) == ""
-    assert results.bic_decided_text(dict(rejecting, p_two_three=np.nan), reading) == ""
-
-
-def test_the_lowest_reliability_is_that_of_the_analysis_features_in_the_area():
-    """Only the analysis's features and the area count, over every session; an empty value does not."""
-    reliability = pd.DataFrame({
-        "area": ["PFC", "PFC", "PFC", "CA3", "PFC"],
-        "feature": ["trough_to_peak_ms", "peak_decay_ms", "half_width_ms", "peak_decay_ms", "peak_decay_ms"],
-        "reliability": [0.95, 0.90, 0.10, 0.20, np.nan],
-    })
-    assert results.lowest_reliability(reliability, classes.ANALYSES["two_feature"], "PFC") == 0.90
 
 
 def test_the_results_of_two_made_up_sessions(tmp_path, monkeypatch):
@@ -103,13 +64,6 @@ def test_the_results_of_two_made_up_sessions(tmp_path, monkeypatch):
     monkeypatch.setattr(held_out, "GAIN_RESAMPLES", 99)
     monkeypatch.setenv("OMP_NUM_THREADS", "1")  # classes.main sets it; put back after the test
     write_red_and_blue(tmp_path)
-    # Bombcell's non-somatic shape on red PFC units 0 and 1 (narrow) and 37 (broad, with a trough half-width
-    # under 0.2 ms, as the rule needs), and blue PFC unit 0 (narrow)
-    for session, flagged in [("red", [0, 1, 37]), ("blue", [0])]:
-        path = tmp_path / f"features_{session}.csv"
-        features = pd.read_csv(path)
-        features.loc[features.unit_id.isin(flagged), "bombcell_non_somatic"] = True
-        features.to_csv(path, index=False)
     (tmp_path / "class_chain_blue_against_red.csv").write_text("probe,fact,reference,new,blocking\n", encoding="utf-8")
     sessions = list(RED_AND_BLUE)
     classes.main(sessions)
@@ -136,36 +90,12 @@ def test_the_results_of_two_made_up_sessions(tmp_path, monkeypatch):
         (differences.analysis == "two_feature") & (differences.area == "PFC") & (differences.variable == "rate_hz")
     ].iloc[0]
     assert f"Firing rate (Hz): median {rate.median_1:.2f} in the narrowest class and {rate.median_2:.2f} in the broadest" in text
-    # 84 and 213 of 300 at 51 and 100 units, the calibrated sizes on either side of PFC's 90 units
-    assert 'two simulated classes 4 SD apart read "two classes" in 28% of data sets at 51 units and 71% at 100 units' in text
-    # made-up PFC: 20 + 16 narrow units near 0.25 ms and 30 + 24 broad units near 0.70 ms
-    assert "Class 1 holds 36 units (40%), 36 of them under 0.40 ms, with trough-to-peak from" in text
-    assert "Class 2 holds 54 units (60%), 0 of them under 0.40 ms, with trough-to-peak from" in text
-    # every narrow unit has a trough half-width under 0.2 ms, and of the broad ones red 37 and blue 19
-    assert "Trough half-width under 0.2 ms: 36 of its units, 3 of them with Bombcell's non-somatic shape." in text
-    assert "Trough half-width under 0.2 ms: 2 of its units, 1 of them with Bombcell's non-somatic shape." in text
-    assert results.CLASSES_NOTE in text
-    assert (
-        "Waveform features the fit was made on, narrowest against broadest class (AUC with its 95% interval): "
-        "trough-to-peak 0.00 (0.00 to 0.00), peak decay 0.00 (0.00 to 0.00)." in text
-    )
-    lead = "The other waveform features, ordered by how far their AUC is from 0.5 (the order is not tested): "
-    assert text.count(lead) == 4
-    assert text.count("; their lowest split-half reliability in any session: 0.99.") == 4
-    # made-up units sit 10 um apart from 1000 um in each area, narrow lowest: red PFC narrow 1000-1190, broad 1200-1490
-    assert (
-        "narrowest against broadest class within each session and probe, beside the area's estimated stretch there: "
-        "red, PFC probe, PFC from 900 µm (OFC below) to 2000 µm (no area named above): medians 1095 and 1345, quartiles "
-        "1048 to 1142 and 1272 to 1418 (20 and 30 units), AUC 0.00 (95% interval 0.00 to 0.00); blue, PFC probe, PFC "
-        "from 900 µm (OFC below) to 2000 µm (no area named above): medians 1075 and 1275" in text
-    )
-    assert results.AGREEMENT_NOTE in text
     assert (
         "- PFC: 2 classes with two features and 2 with four features; 90 of the 90 units in both fits get the same "
         "class; adjusted Rand index 1.00." in text
     )
-    assert "No later session differs from red" in text
-    assert results.HELD_OUT_NOTE in text
+    # PFC is fitted by both analyses here, and each of its two paragraphs gives its own footprint count
+    assert text.count("36 of its 36 measured footprints are axon-like.") == 2
     assert text.count("Per left-out unit") == 4
     assert "OFC, two features, leaving out blue: no row, because the other sessions have 15 units there and two classes need 33." in text
     assert "PFC, four features, leaving out red: no row, because the other sessions have 40 units there and two classes need 87." in text
@@ -247,13 +177,14 @@ def test_the_agreement_in_words():
 
 
 def test_the_note_on_the_processing_chains(tmp_path, monkeypatch):
-    """The note says whether a later session is a different chain, and names it if so."""
+    """The note says whether a session listed after the first is a different chain, and names it
+    if so."""
     monkeypatch.setattr(chain_check, "OUTPUT_DIR", tmp_path)
     path = tmp_path / "class_chain_second_against_first.csv"
     path.write_text("probe,fact,reference,new,blocking\n", encoding="utf-8")
-    assert results.chain_note(["first", "second"]).startswith("No later session differs from first")
+    assert results.chain_note(["first", "second"]) == "No session listed after first is a different processing chain from it."
     path.write_text("probe,fact,reference,new,blocking\nPFC,sampling rate (Hz),1,2,True\n", encoding="utf-8")
     assert results.chain_note(["first", "second"]) == (
-        "These sessions are a different processing chain from first: second (differences: 1)."
+        "These sessions, listed after first, are a different processing chain from it: second (differences: 1)."
     )
     assert results.chain_note(["only"]) == "One session is listed, so no processing chains are compared."

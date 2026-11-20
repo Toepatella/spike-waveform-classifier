@@ -33,7 +33,7 @@ HELD_OUT_NOTE = (
     "models: a positive gain shows that the shape of the fitted units recurs in the left-out session, and one skewed "
     "population without classes can also give one. The 95% interval resamples the left-out units with both fitted "
     "models held fixed, so it leaves out the uncertainty of the fits. Where two fits are nearly equally good, a row "
-    "depends on the start of the fit (methods.md, \"Sessions left out\")."
+    "depends on the start of the fit, and its gain can change sign (methods.md, \"Sessions left out\")."
 )
 CLASSES_NOTE = (
     "In each fit, an AUC compares the narrowest class with the broadest: the chance that a unit of the narrowest class "
@@ -50,7 +50,8 @@ CLASSES_NOTE = (
     "rate, LvR and SNR comes from the test named beside it, not from the interval: with two classes the two can "
     "disagree near 0.05; with more, the test spans every class while the AUC compares only the narrowest and the "
     "broadest, so they can disagree at any p. Bombcell's non-somatic rule can flag only units with a trough half-width "
-    f"under {BOMBCELL_MAX_TROUGH_WIDTH_MS:.1f} ms, so each class's count of that shape is given among those units."
+    f"under {BOMBCELL_MAX_TROUGH_WIDTH_MS:.1f} ms, so each class's count of that shape is given among those units. A "
+    f"unit is uncertain where the probability of its class under the fit is under {classes.UNCERTAIN_BELOW:g}."
 )
 AGREEMENT_NOTE = (
     "Each line compares the classes that the two analyses give the main units of an area, paired by their number "
@@ -223,7 +224,8 @@ def class_sentences(row, outputs):
     for entry in chosen.to_dict("records"):
         text = (
             f"Class {entry['class']} holds {entry['units']} units ({percent(entry['share'])}), {entry['narrow_units']} "
-            f"of them under {NARROW_TTP_MS:.2f} ms, with trough-to-peak from {entry['trough_to_peak_min_ms']:.2f} to "
+            f"of them under {NARROW_TTP_MS:.2f} ms and {entry['uncertain_units']} uncertain, with trough-to-peak from "
+            f"{entry['trough_to_peak_min_ms']:.2f} to "
             f"{entry['trough_to_peak_max_ms']:.2f} ms; by session: {entry['by_session']}. Trough half-width under "
             f"{BOMBCELL_MAX_TROUGH_WIDTH_MS:.1f} ms: {entry['narrow_trough_units']} of its units, "
             f"{entry['non_somatic_units']} of them with Bombcell's non-somatic shape."
@@ -450,7 +452,7 @@ def rows_not_run(sessions, table, held_out_table):
 
 
 def chain_note(sessions):
-    """Whether any later session differs from the first in a way that makes it a different chain."""
+    """Whether any session listed after the first is a different chain from it."""
     if len(sessions) == 1:
         return "One session is listed, so no processing chains are compared."
     different = []
@@ -459,8 +461,10 @@ def chain_note(sessions):
         if table.blocking.any():
             different.append(f"{session} (differences: {int(table.blocking.sum())})")
     if len(different) == 0:
-        return f"No later session differs from {sessions[0]} in a way that makes it a different processing chain."
-    return f"These sessions are a different processing chain from {sessions[0]}: {', '.join(different)}."
+        return f"No session listed after {sessions[0]} is a different processing chain from it."
+    return (
+        f"These sessions, listed after {sessions[0]}, are a different processing chain from it: {', '.join(different)}."
+    )
 
 
 def report_text(sessions, rows, outputs, table):

@@ -65,6 +65,7 @@ def test_chain_facts_on_a_made_up_sorted_recording(tmp_path, monkeypatch):
     analyzer.compute("random_spikes", method="uniform", max_spikes_per_unit=50, seed=1)
     analyzer.compute("waveforms", ms_before=1.0, ms_after=2.0)
     analyzer.compute("templates", operators=["average"])
+    analyzer.compute("unit_locations", method="center_of_mass")
     steps = [
         ("HighpassFilterRecording", {"freq_min": 300.0, "filter_order": 2}),
         ("CommonReferenceRecording", {"reference": "global", "operator": "median"}),
@@ -92,6 +93,7 @@ def test_chain_facts_on_a_made_up_sorted_recording(tmp_path, monkeypatch):
         "waveforms ms_after": "2.0",
         "templates ms_before": "1.0",
         "templates ms_after": "2.0",
+        "unit_locations method": "center_of_mass",
         "probe's built-in high-pass filter": "0, 1",  # every value that a site has
         "probe's reference": "0, 2",
         "kind of sorting": "NumpyFolderSorting",  # how an analyzer saved as a binary folder holds its sorting

@@ -1,5 +1,6 @@
-"""The processing chain of every later session listed in sessions.py compared with that of the
-first session. One table per later session, outputs/class_chain_<later session>_against_<first
+"""The processing chain of every later session, meaning every session listed after the first in
+sessions.py (sessions are listed in the order they were received, not recorded), compared with that
+of the first session. One table per later session, outputs/class_chain_<later session>_against_<first
 session>.csv, with one row per probe and fact that differs and whether that difference makes the
 later session a different chain. Such a session stays in the analysis: the difference is printed
 and stated with the results, and checks.py fails on it."""
@@ -19,6 +20,7 @@ STORED_SETTINGS = {
     "random_spikes": ["max_spikes_per_unit", "method"],
     "waveforms": ["ms_before", "ms_after"],
     "templates": ["ms_before", "ms_after"],
+    "unit_locations": ["method"],  # the units' positions, from which their areas are assigned
 }
 # What the probe's own settings say of its built-in high-pass filter and of its reference, site by
 # site: fact -> the name the settings are stored under
@@ -45,10 +47,11 @@ def chain_facts(session, probe):
     """What is compared between sessions for one probe, as {fact: value}: the sampling rate, the
     list of processing steps, the settings of the high-pass filter and of the reference, the
     probe's own built-in filter and reference, how the spikes of the stored waveforms and
-    templates were drawn (the cap per unit and the method) and the window they were cut over, what
-    the sorted files hold (the kind of sorting, its properties other than those named like a column
-    of the session's metrics table, and the metrics table's columns), and four facts that are
-    recorded only: the saved results, the gain, the probe and the number of artifact events."""
+    templates were drawn (the cap per unit and the method) and the window they were cut over, the
+    method that estimated the units' positions, what the sorted files hold (the kind of sorting,
+    its properties other than those named like a column of the session's metrics table, and the
+    metrics table's columns), and four facts that are recorded only: the saved results, the gain,
+    the probe and the number of artifact events."""
     analyzer = load_analyzer(session, probe)
     steps = load_processing_chain(session, probe, analyzer)
     facts = {"sampling rate (Hz)": float(analyzer.sampling_frequency)}

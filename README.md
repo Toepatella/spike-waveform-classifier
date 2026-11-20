@@ -19,7 +19,7 @@ step alone):
 
 Then, for the listed sessions together (`uv run <script>.py` runs one step alone):
 
-8. `chain_check.py`: each later session's processing chain against the first session's.
+8. `chain_check.py`: the processing chain of each session listed after the first, against the first session's.
 9. `classes.py`: the fits, their readings, each unit's class, the model file and the figures.
 10. `class_outside.py`: how the classes differ in rate, LvR, SNR, the nine waveform features listed in `methods.md` and position along the probe; the axon-like units in PFC; how far the two analyses agree.
 11. `held_out.py`: each session left out in turn.
@@ -203,8 +203,9 @@ was made with another version of `mixture.py` or `class_rules.py`.
 
 ## Processing chain
 
-`chain_check.py` compares the processing record of every later session with that of the first session
-listed, and writes `outputs/class_chain_<later session>_against_<first session>.csv`: one row per
+`chain_check.py` compares the processing record of every later session (every session listed after
+the first in `sessions.py`, which lists them in the order they were received, not recorded) with that
+of the first session listed, and writes `outputs/class_chain_<later session>_against_<first session>.csv`: one row per
 probe and fact that differs, with `reference` (the first session's value), `new` (the later
 session's) and `blocking`. A table without rows says that nothing differs.
 
@@ -212,7 +213,8 @@ session's) and `blocking`. A table without rows says that nothing differs.
   away, a filtering or re-referencing step that only one session has or that comes in another order,
   a setting of the high-pass step or of the reference step, the probe's own built-in filter or
   reference, the cap on spikes drawn per unit for the stored waveforms and templates and the method
-  of drawing them, the window they were cut over, the kind of sorting, or a sorting property or metric
+  of drawing them, the window they were cut over, the method that estimated the units' positions
+  (`unit_locations`, from which their areas are assigned), the kind of sorting, or a sorting property or metric
   column that the first session has and the later one lacks (one that only the later session has does
   not block). The session stays in the analysis: the difference is printed and stated in
   `objective1_results.md`, and `checks.py` fails.
