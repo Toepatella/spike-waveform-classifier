@@ -1,6 +1,6 @@
 """Tests of the differences between classes: the AUC, the test across classes, the footprint decay
-length on made-up footprints, and the rows written for a made-up table with a narrow and a broad
-group."""
+length on made-up footprints, the rows written for a made-up table with a narrow and a broad
+group, depth within each session, and the agreement between the analyses."""
 
 import numpy as np
 import pandas as pd
@@ -8,6 +8,7 @@ import pytest
 from scipy import stats
 
 import class_outside
+from load_data import area_of
 from tests.made_up import made_up_table
 
 
@@ -139,3 +140,117 @@ def test_the_rows_of_the_differences_and_the_footprints():
     assert (footprints[0]["units"], footprints[0]["axon_like_units"], footprints[0]["axon_like_share"]) == (30, 30, 1.0)
     assert (footprints[1]["units"], footprints[1]["footprint_units"], footprints[1]["axon_like_units"]) == (45, 44, 0)
     assert footprints[1]["median_footprint_um"] == 31.0
+
+
+def pairs_won(first, second):
+    """The share of pairs, one value from each list, in which the first value is the higher, a tie
+    counting as half, counted pair by pair."""
+    won = 0.0
+    for a in first:
+        for b in second:
+            if a > b:
+                won += 1.0
+            elif a == b:
+                won += 0.5
+    return won / (len(first) * len(second))
+
+
+def test_the_rows_of_the_waveform_features():
+    """Each of the nine features gets a row, in the order of WAVEFORM_FEATURES, marked by whether
+    the fit was made on it. The AUC is counted on the stored values, so a downward slope that is
+    steeper in the narrowest class reads below 0.5; a unit without a value is left out."""
+    table, labels = classed_table()
+    table.loc[2, "rise_slope"] = np.nan
+    rows = class_outside.feature_rows("two_feature", "PFC", table, labels, 0)
+    assert list(rows[0]) == class_outside.FEATURE_COLUMNS
+    by_feature = {row["feature"]: row for row in rows}
+    assert list(by_feature) == class_outside.WAVEFORM_FEATURES
+    fitted = [name for name in by_feature if by_feature[name]["fitted"]]
+    assert fitted == ["trough_to_peak_ms", "peak_decay_ms"]
+    assert (by_feature["rise_slope"]["units_1"], by_feature["rise_slope"]["units_2"]) == (29, 45)
+    narrow = labels == 0
+    for name in class_outside.WAVEFORM_FEATURES:
+        values = table[name].to_numpy(dtype=float)
+        measured = ~np.isnan(values)
+        assert by_feature[name]["auc"] == pytest.approx(pairs_won(values[narrow & measured], values[~narrow & measured]))
+        assert by_feature[name]["median_1"] == np.median(values[narrow & measured])
+    assert by_feature["fall_slope"]["auc"] < 0.1  # made-up centres: -22 trough depths per ms narrow, -11 broad
+    assert by_feature["rise_slope"]["auc"] > 0.9  # 12 narrow, 5 broad
+
+
+def test_the_stretch_of_an_area():
+    """An area runs from the highest limit below its own to its own, as area_of assigns it, between
+    the areas of those limits; the lowest area has no lower end and the highest no area above."""
+    limits = {"DG": 1700.0, "CA3": 3500.0, "Cortex": 12500.0}
+    assert class_outside.area_stretch(limits, "CA3") == (1700.0, 3500.0, "DG", "Cortex")
+    low, high, below, above = class_outside.area_stretch(limits, "DG")
+    assert np.isnan(low)
+    assert (high, below, above) == (1700.0, "", "CA3")
+    assert class_outside.area_stretch(limits, "Cortex") == (3500.0, 12500.0, "CA3", "")
+    assert [area_of(1700.0, limits), area_of(1700.5, limits), area_of(3500.0, limits)] == ["DG", "CA3", "CA3"]
+
+
+def test_depth_is_compared_within_each_session(monkeypatch):
+    """Session a puts the narrow units above the broad ones and session b below them, so the AUC is
+    1 in a and 0 in b, although taken together the depths of the two would overlap. Session c holds
+    six narrow units only, so its broadest class has no unit and nothing is compared there; a
+    session without units in the fit gets no row. Each row gives the area's stretch from that
+    session's own limits."""
+    limits = {
+        "a": {"White Matter": 2350.0, "PFC": 3650.0}, "b": {"White Matter": 2700.0, "PFC": 3650.0},
+        "c": {"PFC": 3600.0},
+    }
+    monkeypatch.setattr(class_outside, "load_area_limits", lambda session, probe: limits[session])
+    table, labels = classed_table()
+    narrow = labels == 0
+    sessions = np.where(np.arange(75) % 2 == 0, "a", "b")
+    sessions[:6] = "c"  # the first six units are narrow
+    table["session"] = sessions
+    depth = np.where(narrow, 2000.0, 1000.0) + np.arange(75)
+    in_b = sessions == "b"
+    depth[in_b] = np.where(narrow[in_b], 500.0, 3000.0) + np.arange(in_b.sum())
+    table["depth_um"] = depth
+    rows = class_outside.depth_rows("two_feature", "PFC", table, labels, ["c", "a", "d", "b"], 0)
+    assert list(rows[0]) == class_outside.DEPTH_COLUMNS
+    assert [row["session"] for row in rows] == ["c", "a", "b"]
+    c, a, b = rows
+    assert (c["units_1"], c["units_2"]) == (6, 0)
+    assert np.isnan(c["auc"])
+    assert (a["units_1"], a["units_2"], a["auc"]) == (12, 23, 1.0)
+    assert (b["units_1"], b["units_2"], b["auc"]) == (12, 22, 0.0)
+    assert a["median_2"] == np.median(depth[(sessions == "a") & ~narrow])
+    assert (a["area_from_um"], a["area_to_um"], b["area_from_um"], b["area_to_um"]) == (2350.0, 3650.0, 2700.0, 3650.0)
+    assert np.isnan(c["area_from_um"])
+    assert c["area_to_um"] == 3600.0
+
+
+def class_table(analysis, area, unit_ids, labels):
+    """Rows of a made-up class table: one fit's units, all of session s, and their classes."""
+    return pd.DataFrame({
+        "analysis": analysis, "session": "s", "probe": "P", "unit_id": unit_ids, "area": area, "class": labels,
+    })
+
+
+def test_the_agreement_between_the_analyses():
+    """Only units in both fits count, and the same class only where both fits have the same number
+    of classes. In CA3 the classes of the six shared units are 1 1 1 2 2 2 and 1 1 2 2 2 2: 4 pairs of
+    units share a class in both, 6 and 7 in each, of 15 pairs, so the adjusted Rand index is
+    (4 - 6 x 7 / 15) / ((6 + 7) / 2 - 6 x 7 / 15). PFC, fitted by one analysis, and OFC, where one
+    fit has one class, get no row."""
+    class_units = pd.concat([
+        class_table("two_feature", "CA3", [1, 2, 3, 4, 5, 6, 7], [1, 1, 1, 2, 2, 2, 2]),
+        class_table("four_feature", "CA3", [1, 2, 3, 4, 5, 6], [1, 1, 2, 2, 2, 2]),
+        class_table("two_feature", "DG", [1, 2, 3, 4], [1, 1, 2, 2]),
+        class_table("four_feature", "DG", [1, 2, 3, 4], [1, 2, 3, 3]),
+        class_table("two_feature", "PFC", [1, 2], [1, 2]),
+        class_table("two_feature", "OFC", [1, 2, 3, 4], [1, 1, 2, 2]),
+        class_table("four_feature", "OFC", [1, 2, 3, 4], [1, 1, 1, 1]),
+    ])
+    rows = class_outside.agreement_rows(class_units, ["PFC", "OFC", "CA3", "DG"])
+    assert list(rows[0]) == class_outside.AGREEMENT_COLUMNS
+    assert [row["area"] for row in rows] == ["CA3", "DG"]
+    ca3, dg = rows
+    assert (ca3["units"], ca3["classes_1"], ca3["classes_2"], ca3["same_class_units"]) == (6, 2, 2, 5)
+    assert ca3["adjusted_rand"] == pytest.approx((4 - 6 * 7 / 15) / ((6 + 7) / 2 - 6 * 7 / 15))
+    assert (dg["units"], dg["classes_1"], dg["classes_2"]) == (4, 2, 3)
+    assert np.isnan(dg["same_class_units"])

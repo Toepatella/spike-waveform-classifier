@@ -6,7 +6,7 @@ from load_data import OUTPUT_DIR, load_analyzer, load_processing_chain
 from sessions import SESSIONS, session_from_command_line
 
 MAX_LIST_VALUES = 4  # lists and arrays holding more values are shown by their count
-STORED_RESULTS = ["random_spikes", "waveforms", "templates"]  # analyzer extensions whose settings are listed
+STORED_RESULTS = ["random_spikes", "waveforms", "templates", "unit_locations"]  # analyzer extensions whose settings are listed
 
 
 def describe_setting(value):
@@ -30,7 +30,7 @@ def describe_step(name, settings):
 
 def describe_probe(session, probe):
     """Lines about one probe: the recording's size, every processing step, and how the stored
-    waveforms, templates and metrics were made."""
+    waveforms, templates, unit positions and metrics were made."""
     analyzer = load_analyzer(session, probe)
     fs = analyzer.sampling_frequency
     lines = [

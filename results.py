@@ -1,5 +1,5 @@
 """Objective 1's results, from the tables the other scripts write: outputs/objective1_results.csv,
-with one row per analysis and area, and outputs/objective1_results.md, the same results in words.
+with one row per analysis and area, and outputs/objective1_results.md, the results in words.
 Nothing is fitted or tested here."""
 
 import numpy as np
@@ -10,7 +10,7 @@ import classes
 import held_out
 from class_calibration import SETTINGS, planned_sizes
 from class_outside import VARIABLES
-from features import NARROW_TTP_MS
+from features import BOMBCELL_MAX_TROUGH_WIDTH_MS, NARROW_TTP_MS
 from load_data import OUTPUT_DIR
 from mixture import UNITS_PER_PARAMETER, parameter_count
 from report import versions
@@ -18,6 +18,11 @@ from sessions import SESSIONS
 
 ANALYSIS_NAMES = {"two_feature": "two features", "four_feature": "four features"}
 VARIABLE_NAMES = {"rate_hz": "Firing rate (Hz)", "lvr": "LvR", "snr": "SNR"}
+FEATURE_NAMES = {
+    "trough_to_peak_ms": "trough-to-peak", "half_width_ms": "half-width", "peak_trough_ratio": "peak/trough ratio",
+    "recovery_slope": "recovery slope", "peak_decay_ms": "peak decay", "falling_phase_ms": "falling phase",
+    "rising_phase_ms": "rising phase", "fall_slope": "fall slope", "rise_slope": "rise slope",
+}
 COPIED_COLUMNS = [
     "units", "no_features", "reading_1", "reading_2", "failed_condition", "bic_classes", "icl_classes",
     "settings_two_classes", "two_valley", "two_share", "two_overlap", "p_one_two", "p_two_three", "dip_p",
@@ -29,6 +34,31 @@ HELD_OUT_NOTE = (
     "population without classes can also give one. The 95% interval resamples the left-out units with both fitted "
     "models held fixed, so it leaves out the uncertainty of the fits. Where two fits are nearly equally good, a row "
     "depends on the start of the fit (methods.md, \"Sessions left out\")."
+)
+CLASSES_NOTE = (
+    "In each fit, an AUC compares the narrowest class with the broadest: the chance that a unit of the narrowest class "
+    "has a higher value than a unit of the broadest, 0.5 for no difference. Fall slope and recovery slope are "
+    "negative, so for them an AUC below 0.5 means a steeper descent in the narrowest class. Rising phase, rise slope "
+    "and the part of half-width after the trough are measured on the rise from the trough to the peak, which "
+    "trough-to-peak spans, so their differences between the classes are partly built in and do not check the "
+    "classes independently. Falling phase and fall slope are measured on the fall into the trough, part of which "
+    "half-width spans, so where half-width is fitted (four features) their differences are partly built in as well. "
+    "Each 95% interval resamples the units of the two classes with the classes held fixed, so it leaves out the "
+    "uncertainty of the classes and has no width where the two classes do not overlap; its ends change slightly with "
+    "the resampling seed, which differs from fit to fit. AUCs and their interval ends are rounded to two decimals, so "
+    "0.00 (0.00 to 0.00) or 1.00 (1.00 to 1.00) can also come from classes that overlap in a few units. The p of "
+    "rate, LvR and SNR comes from the test named beside it, not from the interval: with two classes the two can "
+    "disagree near 0.05; with more, the test spans every class while the AUC compares only the narrowest and the "
+    "broadest, so they can disagree at any p. Bombcell's non-somatic rule can flag only units with a trough half-width "
+    f"under {BOMBCELL_MAX_TROUGH_WIDTH_MS:.1f} ms, so each class's count of that shape is given among those units."
+)
+AGREEMENT_NOTE = (
+    "Each line compares the classes that the two analyses give the main units of an area, paired by their number "
+    "(class 1 is the narrowest by mean trough-to-peak in each fit). An area is compared only where both analyses were "
+    "fitted and both found two or more classes. Both analyses use trough-to-peak, so their agreement is partly built "
+    "in and is not an independent check of the classes. Classes given at random would also put units in the same "
+    "class; the adjusted Rand index allows for this: it is about 0 for agreement by chance and 1 when both fits group "
+    "the units alike."
 )
 
 
@@ -42,9 +72,11 @@ def load_outputs(sessions):
     return {
         "readings": pd.read_csv(OUTPUT_DIR / "class_readings.csv"),
         "summary": pd.read_csv(OUTPUT_DIR / "class_summary.csv"),
-        "units": pd.read_csv(OUTPUT_DIR / "class_units.csv"),
         "differences": pd.read_csv(OUTPUT_DIR / "class_differences.csv"),
+        "features": pd.read_csv(OUTPUT_DIR / "class_features.csv"),
+        "depth": pd.read_csv(OUTPUT_DIR / "class_depth.csv"),
         "footprint": pd.read_csv(OUTPUT_DIR / "class_footprint.csv"),
+        "agreement": pd.read_csv(OUTPUT_DIR / "class_agreement.csv"),
         "held_out": pd.read_csv(OUTPUT_DIR / "held_out.csv"),
         "reliability": pd.concat(reliability, ignore_index=True),
         "adopted": adopted,
@@ -56,18 +88,6 @@ def reading_of(outputs, analysis, area, version):
     readings = outputs["readings"]
     rows = readings[(readings.analysis == analysis) & (readings.area == area) & (readings.version == version)]
     return rows.iloc[0]
-
-
-def units_under_narrow_cut(outputs, table, analysis, area):
-    """How many units of each class of the main fit have a trough-to-peak under NARROW_TTP_MS: {class: count}."""
-    units = outputs["units"]
-    members = units[(units.analysis == analysis) & (units.area == area)]
-    widths = table[["session", "probe", "unit_id", "trough_to_peak_ms"]]
-    members = members.merge(widths, on=["session", "probe", "unit_id"], how="left")
-    counts = {}
-    for label, rows in members.groupby("class"):
-        counts[int(label)] = int((rows.trough_to_peak_ms < NARROW_TTP_MS).sum())
-    return counts
 
 
 def rate_at(adopted, truth, counted, dimensions, size):
@@ -132,10 +152,10 @@ def bic_decided_text(row, reading):
     )
 
 
-def lowest_reliability(reliability, analysis, area):
-    """The lowest split-half reliability of any feature of an analysis in an area, over the sessions
-    in the table; NaN if none was measured."""
-    rows = reliability[(reliability.area == area) & reliability.feature.isin(classes.ANALYSES[analysis])]
+def lowest_reliability(reliability, features, area):
+    """The lowest split-half reliability of any of these features in an area, over the sessions in
+    the table; NaN if none was measured."""
+    rows = reliability[(reliability.area == area) & reliability.feature.isin(features)]
     return float(rows.reliability.min())
 
 
@@ -157,7 +177,7 @@ def result_row(analysis, area, outputs):
     row["strict_bic_classes"] = strict["bic_classes"]
     row["strict_reading_1"] = strict["reading_1"]
     row["strict_reading_2"] = strict["reading_2"]
-    row["lowest_feature_reliability"] = lowest_reliability(outputs["reliability"], analysis, area)
+    row["lowest_feature_reliability"] = lowest_reliability(outputs["reliability"], classes.ANALYSES[analysis], area)
     summary = outputs["summary"]
     of_classes = summary[(summary.analysis == analysis) & (summary.area == area)].sort_values("class")
     row["class_units"] = joined(of_classes.units, 0)
@@ -194,19 +214,19 @@ def units_needed(analysis):
     return UNITS_PER_PARAMETER * parameter_count(2, len(classes.ANALYSES[analysis]))
 
 
-def class_sentences(row, outputs, table):
+def class_sentences(row, outputs):
     """What the classes of the main fit hold, one sentence per class."""
     summary = outputs["summary"]
     chosen = summary[(summary.analysis == row["analysis"]) & (summary.area == row["area"])].sort_values("class")
     footprint = outputs["footprint"]
-    narrow = units_under_narrow_cut(outputs, table, row["analysis"], row["area"])
     sentences = []
     for entry in chosen.to_dict("records"):
         text = (
-            f"Class {entry['class']} holds {entry['units']} units ({percent(entry['share'])}), "
-            f"{narrow[int(entry['class'])]} of them under {NARROW_TTP_MS:.2f} ms, with trough-to-peak from "
-            f"{entry['trough_to_peak_min_ms']:.2f} to {entry['trough_to_peak_max_ms']:.2f} ms; by session: "
-            f"{entry['by_session']}."
+            f"Class {entry['class']} holds {entry['units']} units ({percent(entry['share'])}), {entry['narrow_units']} "
+            f"of them under {NARROW_TTP_MS:.2f} ms, with trough-to-peak from {entry['trough_to_peak_min_ms']:.2f} to "
+            f"{entry['trough_to_peak_max_ms']:.2f} ms; by session: {entry['by_session']}. Trough half-width under "
+            f"{BOMBCELL_MAX_TROUGH_WIDTH_MS:.1f} ms: {entry['narrow_trough_units']} of its units, "
+            f"{entry['non_somatic_units']} of them with Bombcell's non-somatic shape."
         )
         reach = footprint[
             (footprint.analysis == row["analysis"]) & (footprint.area == row["area"])
@@ -241,7 +261,98 @@ def difference_sentences(row):
     return sentences
 
 
-def fit_paragraph(row, outputs, table):
+def auc_text(entry):
+    """A row's AUC and its 95% interval as "0.12 (0.05 to 0.21)"; a comparison without values is
+    said to be missing."""
+    if pd.isna(entry["auc"]):
+        return "not compared (a class has no value)"
+    return f"{entry['auc']:.2f} ({entry['auc_low']:.2f} to {entry['auc_high']:.2f})"
+
+
+def feature_sentences(outputs, analysis, area):
+    """The narrowest class against the broadest in each waveform feature: one sentence for the
+    features the fit was made on and one for the others, from the AUC farthest from 0.5 to the
+    nearest, with their lowest split-half reliability in any session. An empty list if the main
+    fit has one class."""
+    features = outputs["features"]
+    rows = features[(features.analysis == analysis) & (features.area == area)]
+    if len(rows) == 0:
+        return []
+    fitted = []
+    for entry in rows[rows.fitted].to_dict("records"):
+        fitted.append(f"{FEATURE_NAMES[entry['feature']]} {auc_text(entry)}")
+    others = rows[~rows.fitted].copy()
+    others["distance"] = (others.auc - 0.5).abs()
+    others = others.sort_values("distance", ascending=False, kind="stable")  # features with no AUC go last
+    other = []
+    for entry in others.to_dict("records"):
+        other.append(f"{FEATURE_NAMES[entry['feature']]} {auc_text(entry)}")
+    lowest = lowest_reliability(outputs["reliability"], list(others.feature), area)
+    return [
+        "Waveform features the fit was made on, narrowest against broadest class (AUC with its 95% interval): "
+        + ", ".join(fitted) + ".",
+        "The other waveform features, ordered by how far their AUC is from 0.5 (the order is not tested): "
+        + ", ".join(other) + f"; their lowest split-half reliability in any session: {lowest:.2f}.",
+    ]
+
+
+def stretch_text(entry):
+    """A depth row's area and its stretch on the probe, with the areas the limits put on either
+    side: "CA3 from 1700 µm (DG below) to 3500 µm (Cortex above)", or "DG below 1700 µm (CA3
+    above)" for the lowest area."""
+    above = "no area named above"
+    if not pd.isna(entry["area_above"]):
+        above = f"{entry['area_above']} above"
+    top = f"{entry['area_to_um']:.0f} µm ({above})"
+    if pd.isna(entry["area_from_um"]):
+        return f"{entry['area']} below {top}"
+    return f"{entry['area']} from {entry['area_from_um']:.0f} µm ({entry['area_below']} below) to {top}"
+
+
+def depth_sentence(outputs, analysis, area):
+    """Where the narrowest and the broadest class sit along the probe, for each session and probe,
+    beside the area's stretch there; "" if the main fit has one class."""
+    depth = outputs["depth"]
+    rows = depth[(depth.analysis == analysis) & (depth.area == area)]
+    if len(rows) == 0:
+        return ""
+    parts = []
+    for entry in rows.to_dict("records"):
+        where = f"{entry['session']}, {entry['probe']} probe, {stretch_text(entry)}"
+        if pd.isna(entry["auc"]):
+            parts.append(f"{where}: {entry['units_1']} and {entry['units_2']} units, not compared")
+        else:
+            parts.append(
+                f"{where}: medians {entry['median_1']:.0f} and {entry['median_2']:.0f}, quartiles "
+                f"{entry['low_quartile_1']:.0f} to {entry['high_quartile_1']:.0f} and {entry['low_quartile_2']:.0f} to "
+                f"{entry['high_quartile_2']:.0f} ({entry['units_1']} and {entry['units_2']} units), AUC "
+                f"{entry['auc']:.2f} (95% interval {entry['auc_low']:.2f} to {entry['auc_high']:.2f})"
+            )
+    return (
+        "Position along the probe (µm; larger is further from the tip), narrowest against broadest class within "
+        "each session and probe, beside the area's estimated stretch there: " + "; ".join(parts) + "."
+    )
+
+
+def agreement_sentences(agreement):
+    """In words, one sentence per area where both analyses found two or more classes: their numbers
+    of classes, the units given the same class and the adjusted Rand index."""
+    if len(agreement) == 0:
+        return ["No area has two or more classes in both analyses."]
+    sentences = []
+    for entry in agreement.to_dict("records"):
+        same = "the numbers of classes differ, so the units are not matched class by class"
+        if not pd.isna(entry["same_class_units"]):
+            same = f"{entry['same_class_units']:.0f} of the {entry['units']} units in both fits get the same class"
+        sentences.append(
+            f"{entry['area']}: {entry['classes_1']} classes with {ANALYSIS_NAMES[entry['analysis_1']]} and "
+            f"{entry['classes_2']} with {ANALYSIS_NAMES[entry['analysis_2']]}; {same}; adjusted Rand index "
+            f"{entry['adjusted_rand']:.2f}."
+        )
+    return sentences
+
+
+def fit_paragraph(row, outputs):
     """One analysis in one area, in words."""
     title = f"### {row['area']}, {ANALYSIS_NAMES[row['analysis']]}"
     reliability = (
@@ -275,7 +386,11 @@ def fit_paragraph(row, outputs, table):
     ]
     if isinstance(row["failed_condition"], str) and row["failed_condition"] != "":
         lines.append(f"Condition not met for a third class: {row['failed_condition']}.")
-    lines = lines + class_sentences(row, outputs, table) + difference_sentences(row)
+    lines = lines + class_sentences(row, outputs) + difference_sentences(row)
+    lines = lines + feature_sentences(outputs, row["analysis"], row["area"])
+    depth = depth_sentence(outputs, row["analysis"], row["area"])
+    if depth != "":
+        lines.append(depth)
     two_rates = rates_text(outputs["adopted"], "detect_two_at_4_sd", dimensions, row["units"])
     third_rates = rates_text(outputs["adopted"], "detect_20_percent_third_at_4_sd", dimensions, row["units"])
     lines.append(
@@ -352,12 +467,16 @@ def report_text(sessions, rows, outputs, table):
     """The results in words."""
     lines = [
         "# Objective 1 results", "",
-        f"Exploratory analysis of the sessions listed in sessions.py: {', '.join(sessions)}. methods.md describes it.", "",
-        chain_note(sessions), "", "## Classes in each area", "",
+        f"Exploratory analysis of the sessions listed in sessions.py: {', '.join(sessions)}. methods.md describes it. "
+        "No interval or p value in these results is adjusted for the number of comparisons.", "",
+        chain_note(sessions), "", "## Classes in each area", "", CLASSES_NOTE, "",
     ]
     for row in rows:
-        lines.append(fit_paragraph(row, outputs, table))
-    lines = lines + ["## Sessions left out", ""]
+        lines.append(fit_paragraph(row, outputs))
+    lines = lines + ["## Agreement between the two analyses", "", AGREEMENT_NOTE, ""]
+    for sentence in agreement_sentences(outputs["agreement"]):
+        lines.append(f"- {sentence}")
+    lines = lines + ["", "## Sessions left out", ""]
     if len(sessions) == 1:
         lines.append("One session is listed, so none can be left out.")
     else:

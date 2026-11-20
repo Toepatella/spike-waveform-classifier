@@ -193,12 +193,17 @@ def test_every_column_of_a_reading_is_written(monkeypatch):
 
 def test_the_summary_counts_each_class_by_session_in_the_order_given():
     """A class's members by session are counted over every session fitted, in the order given,
-    zeros included."""
+    zeros included, and so are its units under 0.40 ms, with a trough half-width under 0.2 ms and
+    with Bombcell's non-somatic shape."""
     table = made_up_table(1, 30, 45)
     table.loc[:29, "session"] = "second"  # the narrow units all come from the second session
+    # a narrow unit and unit 48, the one broad unit with a trough half-width under 0.2 ms
+    table.loc[[0, 48], "bombcell_non_somatic"] = True
     assigned = pd.DataFrame({"class": [1] * 30 + [2] * 45, "uncertain": False})
     summary = classes.class_summary("two_feature", "PFC", table, assigned, ["first", "second"])
     assert [row["by_session"] for row in summary] == ["first 0; second 30", "first 45; second 0"]
+    counts = [(row["narrow_units"], row["narrow_trough_units"], row["non_somatic_units"]) for row in summary]
+    assert counts == [(30, 30, 1), (0, 1, 1)]
     assert summary[0]["trough_to_peak_min_ms"] == table.trough_to_peak_ms[:29].min()
     assert summary[0]["trough_to_peak_max_ms"] == table.trough_to_peak_ms[:29].max()
     assert list(summary[0]) == classes.summary_columns()

@@ -386,6 +386,8 @@ def test_the_class_checks_pass_what_the_class_scripts_write(tmp_path, monkeypatc
     monkeypatch.setattr(class_outside, "BOOTSTRAP_RESAMPLES", 20)
     monkeypatch.setattr(class_outside, "footprint_column", lambda table: np.full(len(table), np.nan))
     monkeypatch.setattr(class_outside, "plot_rate_and_lvr", lambda *arguments: None)
+    limits = {"PFC": {"OFC": 900.0, "PFC": 2000.0}, "HPC": {"DG": 900.0, "CA3": 2000.0, "Cortex": 12500.0}}
+    monkeypatch.setattr(class_outside, "load_area_limits", lambda session, probe: limits[probe])
     classes.main(pool)
     class_outside.main(pool)
     for check in [checks.check_class_fits, checks.check_class_model, checks.check_class_readings, checks.check_class_differences]:

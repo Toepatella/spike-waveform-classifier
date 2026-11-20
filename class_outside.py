@@ -1,29 +1,52 @@
-"""How the classes of each area differ in things that did not form them: firing rate, LvR and SNR
-between the narrowest and the broadest class of the main fit, and, in PFC, the share of each class
-that is axon-like. The classes are those of outputs/class_units.csv; nothing is fitted here."""
+"""How the classes of each area differ, and how far the two analyses agree. Firing rate, LvR and
+SNR, which did not form the classes, are tested across the classes of the main fit. These three,
+each of the nine waveform features of WAVEFORM_FEATURES (those the fit was made on among them)
+and the position along the probe within each session and probe, beside the area's stretch there,
+are compared between its narrowest and its broadest class. In PFC, the share of each class that
+is axon-like. In each area where both analyses found two or more classes, how far they give the
+units the same class. The classes are those of outputs/class_units.csv; nothing is fitted here."""
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from scipy import stats
+from sklearn.metrics import adjusted_rand_score
 
 import classes
-from load_data import OUTPUT_DIR, load_analyzer
+from load_data import OUTPUT_DIR, load_analyzer, load_area_limits
 from sessions import SESSIONS
 
 BOOTSTRAP_RESAMPLES = 2000  # resamples behind the 95% interval of each AUC
-SEED_OFFSET = 6000  # added to a fit's seed: apart from the seeds of the fits and the readings
+# Added to a fit's seed for the intervals of this file (rate, LvR and SNR from +0, the waveform
+# features from +100, depth from +200): apart from the seeds of the fits and the readings
+SEED_OFFSET = 6000
 DECAY_LEVEL = np.exp(-1)  # footprint decay length: where the amplitude falls to 1/e of the feature channel's
 AXON_LIKE_BELOW_UM = 30.0  # a footprint decay length under this is called axon-like
 FOOTPRINT_AREAS = ["PFC"]  # the areas in which the footprint is read
 VARIABLES = ["rate_hz", "lvr", "snr"]
+WAVEFORM_FEATURES = [  # those of four_feature, then the other five
+    "trough_to_peak_ms", "half_width_ms", "peak_trough_ratio", "recovery_slope", "peak_decay_ms",
+    "falling_phase_ms", "rising_phase_ms", "fall_slope", "rise_slope",
+]
 DIFFERENCE_COLUMNS = [
     "analysis", "area", "variable", "classes", "test", "p", "units_1", "units_2", "median_1", "median_2", "auc",
     "auc_low", "auc_high",
 ]
+FEATURE_COLUMNS = [
+    "analysis", "area", "feature", "fitted", "units_1", "units_2", "median_1", "median_2", "auc", "auc_low",
+    "auc_high",
+]
+DEPTH_COLUMNS = [
+    "analysis", "area", "session", "probe", "area_from_um", "area_to_um", "area_below", "area_above", "units_1",
+    "units_2", "median_1", "median_2", "auc", "auc_low", "auc_high", "low_quartile_1", "high_quartile_1",
+    "low_quartile_2", "high_quartile_2",
+]
 FOOTPRINT_COLUMNS = [
     "analysis", "area", "class", "units", "footprint_units", "median_footprint_um", "axon_like_units",
     "axon_like_share",
+]
+AGREEMENT_COLUMNS = [
+    "area", "analysis_1", "analysis_2", "units", "classes_1", "classes_2", "same_class_units", "adjusted_rand",
 ]
 
 
@@ -52,39 +75,48 @@ def end_classes(values, labels):
     return values[measured & (labels == 0)], values[measured & (labels == labels.max())]
 
 
-def class_differences(values, labels, seed):
-    """How a variable differs between the classes of a fit, whose labels count from 0 in width
-    order. Units without a value are left out.
-
-    Returns a dict: the test across all the classes (Mann-Whitney for two, Kruskal-Wallis for
-    more) with its two-sided p, and for the narrowest class against the broadest their units,
-    medians and the AUC with its 95% interval. The numbers are NaN if either of those two classes
-    has no value.
-    """
-    narrowest, broadest = end_classes(values, labels)
-    classes_fitted = int(labels.max()) + 1
+def end_class_comparison(narrowest, broadest, seed):
+    """The narrowest class against the broadest for one variable, from the values of each
+    (end_classes): their units, their medians, and the AUC with its 95% interval. The medians, the
+    AUC and its interval are NaN if either class has no value."""
     result = {
-        "classes": classes_fitted, "test": "", "p": np.nan,
         "units_1": len(narrowest), "units_2": len(broadest), "median_1": np.nan, "median_2": np.nan,
         "auc": np.nan, "auc_low": np.nan, "auc_high": np.nan,
     }
     if len(narrowest) == 0 or len(broadest) == 0:
         return result
-    if classes_fitted == 2:
-        result["test"] = "Mann-Whitney"
-        result["p"] = float(stats.mannwhitneyu(narrowest, broadest, alternative="two-sided").pvalue)
-    else:
-        groups = []
-        for k in range(classes_fitted):
-            group = values[(labels == k) & ~np.isnan(values)]
-            if len(group) > 0:
-                groups.append(group)
-        result["test"] = "Kruskal-Wallis"
-        result["p"] = float(stats.kruskal(*groups).pvalue)
     result["median_1"] = float(np.median(narrowest))
     result["median_2"] = float(np.median(broadest))
     result["auc"] = auc(narrowest, broadest)
     result["auc_low"], result["auc_high"] = auc_interval(narrowest, broadest, seed)
+    return result
+
+
+def class_differences(values, labels, seed):
+    """How a variable differs between the classes of a fit, whose labels count from 0 in width
+    order. Units without a value are left out.
+
+    Returns a dict: the test across all the classes (Mann-Whitney for two, Kruskal-Wallis for
+    more) with its two-sided p, then the narrowest class against the broadest
+    (end_class_comparison). The test, its p, the medians and the AUC are empty if either of those
+    two classes has no value.
+    """
+    classes_fitted = int(labels.max()) + 1
+    result = {"classes": classes_fitted, "test": "", "p": np.nan}
+    narrowest, broadest = end_classes(values, labels)
+    if len(narrowest) > 0 and len(broadest) > 0:
+        if classes_fitted == 2:
+            result["test"] = "Mann-Whitney"
+            result["p"] = float(stats.mannwhitneyu(narrowest, broadest, alternative="two-sided").pvalue)
+        else:
+            groups = []
+            for k in range(classes_fitted):
+                group = values[(labels == k) & ~np.isnan(values)]
+                if len(group) > 0:
+                    groups.append(group)
+            result["test"] = "Kruskal-Wallis"
+            result["p"] = float(stats.kruskal(*groups).pvalue)
+    result.update(end_class_comparison(narrowest, broadest, seed))
     return result
 
 
@@ -176,6 +208,103 @@ def difference_rows(analysis, area, units, labels, seed):
     return rows
 
 
+def feature_rows(analysis, area, units, labels, seed):
+    """One row per waveform feature: whether the fit was made on it, and the narrowest class
+    against the broadest (end_class_comparison)."""
+    rows = []
+    for place, feature in enumerate(WAVEFORM_FEATURES):
+        row = {"analysis": analysis, "area": area, "feature": feature, "fitted": feature in classes.ANALYSES[analysis]}
+        narrowest, broadest = end_classes(units[feature].to_numpy(dtype=float), labels)
+        row.update(end_class_comparison(narrowest, broadest, seed + place))
+        rows.append(row)
+    return rows
+
+
+def area_stretch(limits, area):
+    """Where load_data.area_of puts an area on the probe, as (from, to, below, above): a unit is in
+    the area if from < depth_um <= to. `to` is the area's own limit (its top) and `from` the highest
+    limit below it, NaN for the lowest area; `below` is the area whose limit `from` is and `above`
+    the area with the lowest limit above `to`, "" where the limits name none."""
+    own = float(limits[area])
+    area_from_um = -np.inf
+    above_um = np.inf
+    below = ""
+    above = ""
+    for name, top in limits.items():
+        if area_from_um < top < own:
+            area_from_um = float(top)
+            below = name
+        if own < top < above_um:
+            above_um = float(top)
+            above = name
+    if below == "":
+        area_from_um = np.nan
+    return area_from_um, own, below, above
+
+
+def quartiles(values):
+    """The 25th and 75th percentiles of some values; NaN for both if there are none."""
+    if len(values) == 0:
+        return np.nan, np.nan
+    return float(np.percentile(values, 25)), float(np.percentile(values, 75))
+
+
+def depth_rows(analysis, area, units, labels, sessions, seed):
+    """One row per session and probe with units in the fit: the area's stretch on that probe in
+    that session and the areas on either side (area_stretch), and the narrowest class against the
+    broadest in position along the probe (end_class_comparison) with the quartiles of each, among
+    those units only, since each probe has its own frame and, in each session, its own limits."""
+    rows = []
+    for session in sessions:
+        in_session = (units.session == session).to_numpy()
+        for probe in units.probe[in_session].unique():
+            here = in_session & (units.probe == probe).to_numpy()
+            area_from_um, area_to_um, below, above = area_stretch(load_area_limits(session, probe), area)
+            # the other units count as having no value, so that the broadest class stays the
+            # fit's broadest even where these units hold none of it
+            depth = np.where(here, units.depth_um.to_numpy(dtype=float), np.nan)
+            narrowest, broadest = end_classes(depth, labels)
+            row = {
+                "analysis": analysis, "area": area, "session": session, "probe": probe, "area_from_um": area_from_um,
+                "area_to_um": area_to_um, "area_below": below, "area_above": above,
+            }
+            row.update(end_class_comparison(narrowest, broadest, seed + len(rows)))
+            row["low_quartile_1"], row["high_quartile_1"] = quartiles(narrowest)
+            row["low_quartile_2"], row["high_quartile_2"] = quartiles(broadest)
+            rows.append(row)
+    return rows
+
+
+def agreement_rows(class_units, areas):
+    """One row per area where both analyses were fitted and both found two or more classes: their
+    units in common, each fit's number of classes, how many of those units get the same class where
+    both fits have the same number (classes are numbered from the narrowest in each), and the
+    adjusted Rand index between the two sets of classes. A fit with one class leaves no classes to
+    compare: the index would be 1 or 0 whatever the other fit found."""
+    first, second = list(classes.ANALYSES)
+    rows = []
+    for area in areas:
+        in_area = class_units[class_units.area == area]
+        one = in_area[in_area.analysis == first]
+        other = in_area[in_area.analysis == second]
+        both = one.merge(other, on=["session", "probe", "unit_id"], suffixes=("_1", "_2"))
+        if len(both) == 0:
+            continue  # one of the analyses was not fitted here
+        classes_1 = int(one["class"].max())
+        classes_2 = int(other["class"].max())
+        if classes_1 < 2 or classes_2 < 2:
+            continue
+        same = np.nan
+        if classes_1 == classes_2:
+            same = int((both.class_1 == both.class_2).sum())
+        rows.append({
+            "area": area, "analysis_1": first, "analysis_2": second, "units": len(both), "classes_1": classes_1,
+            "classes_2": classes_2, "same_class_units": same,
+            "adjusted_rand": float(adjusted_rand_score(both.class_1, both.class_2)),
+        })
+    return rows
+
+
 def footprint_rows(analysis, area, units, labels):
     """One row per class: its units, those whose footprint falls to 1/e within their stored
     channels, the median decay length, and how many of those, and what share, are axon-like."""
@@ -223,13 +352,17 @@ def plot_rate_and_lvr(main_classes):
 
 
 def main(sessions):
-    """Write the differences between the classes of every main fit, the footprints of the classes
-    in the areas where they are read, and the figure of LvR against rate."""
+    """Write the differences between the classes of every main fit with two or more classes in
+    rate, LvR and SNR, in each waveform feature and in position along the probe; the footprints of
+    the classes in the areas where they are read; the agreement between the analyses; and the
+    figure of LvR against rate."""
     class_units = pd.read_csv(OUTPUT_DIR / "class_units.csv")
     table = classes.load_table(sessions)
     table["footprint_decay_um"] = footprint_column(table)
     areas = classes.analysed_areas(sessions)
     differences = []
+    by_feature = []
+    by_depth = []
     footprints = []
     main_classes = {}
     for analysis in classes.ANALYSES:
@@ -241,10 +374,16 @@ def main(sessions):
             if labels.max() >= 1:
                 seed = classes.fit_seed(analysis, area, classes.MAIN, areas) + SEED_OFFSET
                 differences = differences + difference_rows(analysis, area, units, labels, seed)
+                by_feature = by_feature + feature_rows(analysis, area, units, labels, seed + 100)
+                by_depth = by_depth + depth_rows(analysis, area, units, labels, sessions, seed + 200)
             if area in FOOTPRINT_AREAS:
                 footprints = footprints + footprint_rows(analysis, area, units, labels)
     pd.DataFrame(differences, columns=DIFFERENCE_COLUMNS).to_csv(OUTPUT_DIR / "class_differences.csv", index=False)
+    pd.DataFrame(by_feature, columns=FEATURE_COLUMNS).to_csv(OUTPUT_DIR / "class_features.csv", index=False)
+    pd.DataFrame(by_depth, columns=DEPTH_COLUMNS).to_csv(OUTPUT_DIR / "class_depth.csv", index=False)
     pd.DataFrame(footprints, columns=FOOTPRINT_COLUMNS).to_csv(OUTPUT_DIR / "class_footprint.csv", index=False)
+    agreement = agreement_rows(class_units, areas)
+    pd.DataFrame(agreement, columns=AGREEMENT_COLUMNS).to_csv(OUTPUT_DIR / "class_agreement.csv", index=False)
     plot_rate_and_lvr(main_classes)
 
 

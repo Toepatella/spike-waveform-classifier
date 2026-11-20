@@ -18,7 +18,7 @@ from threadpoolctl import threadpool_limits
 
 from class_calibration import SETTINGS, adopted_settings, planned_sizes
 from class_rules import decide, statement
-from features import NARROW_TTP_MS
+from features import BOMBCELL_MAX_TROUGH_WIDTH_MS, NARROW_TTP_MS
 from load_data import OUTPUT_DIR
 from mixture import N_INIT, choose_class_count, dip_test, eligible_class_counts, hard_labels, responsibilities
 from report import versions
@@ -113,7 +113,7 @@ def summary_columns():
     """The columns of the class summary, named so that a table without rows still has them."""
     columns = [
         "analysis", "area", "class", "units", "share", "share_low", "share_high", "trough_to_peak_min_ms",
-        "trough_to_peak_max_ms", "uncertain_units",
+        "trough_to_peak_max_ms", "uncertain_units", "narrow_units", "narrow_trough_units", "non_somatic_units",
     ]
     for name in features_used():
         columns.append(f"median_{name}")
@@ -350,8 +350,10 @@ def session_counts(members, sessions):
 
 def class_summary(analysis, area, units, assigned, sessions):
     """One row per class of an area's main fit: its units and share with an exact 95% interval, its
-    members' trough-to-peak range, the medians of each feature, of rate, LvR and SNR, and its
-    members by session (session_counts over the sessions fitted)."""
+    members' trough-to-peak range, how many of them are uncertain, how many are under NARROW_TTP_MS,
+    how many have a trough half-width under BOMBCELL_MAX_TROUGH_WIDTH_MS (the only units Bombcell's
+    rule can flag) and how many have its non-somatic shape, the medians of each feature, of rate,
+    LvR and SNR, and its members by session (session_counts over the sessions fitted)."""
     rows = []
     for label in sorted(assigned["class"].unique()):
         chosen = (assigned["class"] == label).to_numpy()
@@ -363,6 +365,9 @@ def class_summary(analysis, area, units, assigned, sessions):
             "trough_to_peak_min_ms": float(members.trough_to_peak_ms.min()),
             "trough_to_peak_max_ms": float(members.trough_to_peak_ms.max()),
             "uncertain_units": int(assigned["uncertain"][chosen].sum()),
+            "narrow_units": int((members.trough_to_peak_ms < NARROW_TTP_MS).sum()),
+            "narrow_trough_units": int((members.half_width_ms < BOMBCELL_MAX_TROUGH_WIDTH_MS).sum()),
+            "non_somatic_units": int(members.bombcell_non_somatic.sum()),
         }
         for name in features_used():
             row[f"median_{name}"] = float(members[name].median())

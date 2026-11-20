@@ -32,12 +32,14 @@ RED_AND_BLUE_UNITS = [
 def made_up_table(seed, narrow_units, broad_units):
     """A unit table of one area ("PFC") of a made-up session, "first", with a narrow and a broad
     group: each feature is its group's centre times 10 to a Gaussian of SD 0.05. Every unit is in
-    the main and SNR-only versions; the first two thirds are in the strict version."""
+    the main and SNR-only versions; the first two thirds are in the strict version. The units sit
+    10 um apart along the probe from 1000 um, the narrow group lowest."""
     rng = np.random.default_rng(seed)
     units = narrow_units + broad_units
     table = pd.DataFrame({
         "session": "first", "probe": "PFC", "unit_id": np.arange(units),
-        "phy_cluster_id": np.arange(units) + 1000, "area": "PFC", "analysed": True,
+        "phy_cluster_id": np.arange(units) + 1000, "area": "PFC", "depth_um": 1000.0 + 10.0 * np.arange(units),
+        "analysed": True,
         "main_analysis": True, "main_analysis_snr_only": True,
         "main_analysis_strict": np.arange(units) % 3 != 2,
         "rp_contamination_lower": 0.0, "near_wm_limit": False, "bombcell_non_somatic": False,
@@ -67,8 +69,8 @@ def write_red_and_blue(folder):
         table["unit_id"] = np.arange(len(table))
         table["phy_cluster_id"] = np.arange(len(table)) + 1000
         unit_columns = [
-            "session", "probe", "unit_id", "phy_cluster_id", "area", "main_analysis", "main_analysis_strict",
-            "main_analysis_snr_only", "rp_contamination_lower", "near_wm_limit", "snr",
+            "session", "probe", "unit_id", "phy_cluster_id", "area", "depth_um", "main_analysis",
+            "main_analysis_strict", "main_analysis_snr_only", "rp_contamination_lower", "near_wm_limit", "snr",
         ]
         table[unit_columns].to_csv(folder / f"good_cells_{session}.csv", index=False)
         feature_columns = ["session", "probe", "unit_id", "phy_cluster_id", "area", "bombcell_non_somatic"] + list(NARROW)

@@ -6,8 +6,8 @@ it. `uv run main.py` runs the analysis on every session listed in `sessions.py`,
 `outputs/objective1_results.md` gives the results in words.
 
 The analysis is exploratory. These rules, the held-out check among them, were settled with the
-results of the listed sessions known. An earlier design, with rules frozen before each new session,
-is kept at commit `837b5b1`, with its `analysis_plan.md` (which comments
+results of 2026-07-21 and 2026-07-20 known. An earlier design, with rules frozen before each new
+session, is kept at commit `837b5b1`, with its `analysis_plan.md` (which comments
 in `class_rules.py` and `class_calibration.py` still cite) and the intermediate-class check.
 `models/` holds the analysis of 2026-07-21 frozen under that design. No code reads it.
 
@@ -37,12 +37,13 @@ in `class_rules.py` and `class_calibration.py` still cite) and the intermediate-
 - BIC chooses the number of classes among those whose smallest class has at least 5 units. ICL is
   reported beside it. Classes are numbered from the narrowest mean trough-to-peak and named by shape,
   not by cell type.
-- Every fit starts from k-means, as in the calibration. Other kinds of start can find higher fits:
-  by at most 1.2 in log-likelihood with two classes in the fits of each area (1.7 in one held-out
-  fit, given under "Sessions left out"), but by up to 12 with three or more classes. With a
-  three-class fit 7.1 higher, BIC would choose three classes for the strict two-feature CA3 units
-  (465.5 against 468.2), though two of its three classes have no valley between them, so no third
-  class would be claimed. In every other fit BIC's choice stays the same.
+- Every fit starts from k-means, as in the calibration. Other kinds of start can find higher fits.
+  Checked on 2026-11-19 with 2026-07-21 and 2026-07-20 listed, they were higher by at most 1.2 in
+  log-likelihood with two classes in the fits of each area (1.7 in one held-out fit, given under
+  "Sessions left out"), but by up to 12 with three or more classes. With a three-class fit 7.1
+  higher, BIC would choose three classes for the strict two-feature CA3 units (465.5 against
+  468.2), though two of its three classes have no valley between them, so no third class would be
+  claimed. In every other fit BIC's choice stayed the same.
 
 ## Readings
 
@@ -55,10 +56,14 @@ in `class_rules.py` and `class_calibration.py` still cite) and the intermediate-
 - **Reading 1** is `no classes shown` if BIC chooses one class or the test of 1 against 2 does not
   reject; `two classes` if the two-class fit also has a valley and is stable; otherwise `two
   components, not shown to be separate classes`.
-- **Reading 2** is `no third component shown` if BIC chooses fewer than three or the test of 2 against
-  3 does not reject. A third component becomes a candidate class only if ICL also chooses three or
-  more, every pair of classes has a valley and the fit is stable. A candidate reads `intermediate-class
-  check pending`: the check at commit `837b5b1` is brought back before any third class is claimed.
+- **Reading 2** is `not run` where reading 1 is `no classes shown`; otherwise `not testable` where
+  three classes are not eligible; otherwise `no third component shown` if BIC chooses fewer than
+  three or the test of 2 against 3 does not reject. A third component becomes a candidate class only
+  if ICL also chooses three or more, every pair of classes has a valley and the fit is stable;
+  otherwise it reads `a third component, not shown to be a class`, with the first of these
+  conditions, in this order, that it does not meet. A candidate reads `more than two classes
+  (candidate), intermediate-class check pending`: the check at commit `837b5b1` is brought back
+  before any third class is claimed.
 - **Dip test**: Hartigan's test of one peak in trough-to-peak, in ms (not its log10, on which the
   classes are fitted), reported beside the readings. No reading uses it.
 
@@ -109,19 +114,86 @@ from +0.14 to -0.10. For CA3 fitted on 2026-07-21, a fit about 1.7 higher moves 
 
 Firing rate, LvR and SNR are compared in each main fit with two or more classes. The p comes from a
 test across the classes (Mann-Whitney with two classes, Kruskal-Wallis with more), and the p values
-are not adjusted for the number of comparisons, three in each such fit. The narrowest and the
-broadest class are those with the lowest and the highest mean trough-to-peak; a class can hold units
-on both sides of the usual 0.40 ms cut, and the results give how many of each class's units are under
-it. The AUC is the chance that a unit of the narrowest class has a higher value than a unit of the
-broadest, with a 95% interval from 2,000 resamples. SNR is included because `recovery_slope` follows
-the noise left in a template. In PFC, units whose footprint decays within 30 µm are counted as
-axon-like.
+are not adjusted for the number of tests, three in each such fit. The narrowest and the broadest
+class are those with the lowest and the highest mean trough-to-peak; a class can hold units on both
+sides of the usual 0.40 ms cut, and the results give how many of each class's units are under it.
+The AUC is the chance that a unit of the narrowest class has a higher value than a unit of the
+broadest, with a 95% interval from 2,000 resamples of each class's units, the classes held fixed:
+the interval leaves out the uncertainty of the classes, has no width where the two classes do not
+overlap, and its ends change slightly with the resampling seed, which differs from fit to fit. SNR
+is included because `recovery_slope` follows the noise left in a template: the lower the SNR, the
+steeper (more negative) it reads.
+
+The same AUC, with its interval and without a test, compares the narrowest and the broadest class
+in each of nine waveform features defined in the README ("Waveform features"): the four of
+`four_feature`, and `peak_decay_ms`, `falling_phase_ms`, `rising_phase_ms`, `fall_slope` and
+`rise_slope`. The features a fit was made on separate its classes partly because the classes were
+formed from them, and the other features are measured on the same templates, so some of them follow
+the fitted ones. Two of the other features are measured on the same rise from the trough to the
+peak as trough-to-peak: `rising_phase_ms`, the time from the trough until the trace is back to 10%
+of the trough depth, and `rise_slope`, the steepest slope of that rise. In `two_feature`, where
+`half_width_ms` is not fitted, the part of the half-width after the trough lies on that rise too.
+In `four_feature`, where `half_width_ms` is fitted, its part before the trough lies on the fall into
+the trough, on which `falling_phase_ms` (from 10% of the trough depth down to the trough) and
+`fall_slope` (the steepest descent in the 0.5 ms before the trough) are measured, so those two
+follow it in part. The three slopes are in trough depths per ms, on the template scaled so that
+its baseline is 0 and its trough −1; the two downward ones, `fall_slope` and `recovery_slope`, are
+negative, so for them a higher value is a shallower descent.
+
+Position along the probe (`depth_um`: the y coordinate, in µm in the probe's frame, of the unit's
+position as estimated by SpikeInterface's `unit_locations` and saved with the session's sorting;
+larger is further from the tip, so shallower) is compared among the units of one probe in one
+session, because each probe has its own frame and, in each session, its own area limits; there the
+AUC is the chance that a unit of the narrowest class sits further from the tip. The areas are
+assigned from these positions and the recording lab's estimated limits, each the top of its area.
+The results give the medians and quartiles of the narrowest and the broadest class's positions
+beside the area's stretch on that probe and the areas its limits put below and above it: a class
+gathered near a limit may hold units of the neighbouring area, and its other differences may then
+come from where it was recorded. Only rate, LvR and SNR get a test across the classes, and no AUC
+interval is adjusted for the number of comparisons.
+
+In PFC, units whose footprint decay length is under 30 µm, a round number chosen for this project
+and not a published threshold, are counted as axon-like. The decay length is the distance, along
+the unit's own column of sites, at which the peak-to-peak amplitude of its template first falls
+below 1/e of that on the channel where the spike is largest, interpolated linearly between the
+first site below that level and the site before it, and averaged over the directions up and down
+the probe that reach that level within its stored channels; a unit that reaches it in neither
+direction has no measured footprint. The footprint is read in PFC only, a choice made for the
+probes of 2026-07-21 and 2026-07-20: on the hippocampal probe the two columns of sites are 103 µm
+apart, against 32 µm on the prefrontal one, so a hippocampal unit between them can lie about 50 µm
+from either column, which lengthens its decay along a column whatever kind of unit it is.
+
+The results count each class's units with Bombcell's non-somatic shape: a pre-trough peak narrower
+than 0.15 ms, at least 0.2 of the trough's depth and 3 times the post-trough peak, before a trough
+with a half-width (`half_width_ms`) under 0.2 ms (README, "Waveform features"). The rule flags no
+unit with a wider trough, so the count is given among the class's units with a trough half-width
+under 0.2 ms. That shape and the footprint rest on different signs of a non-somatic unit, one in
+the shape of the spike on the channel where it is largest and the other in how fast the spike fades
+along the probe, so they need not flag the same units.
+
+In each area where both analyses were fitted and both found two or more classes, the results give
+how many units both put in the same class, where both choose the same number of classes (classes
+paired by their number, counted from the narrowest), and the adjusted Rand index between the two
+sets of classes (1 when they group the units alike, near 0 when they agree no more than by chance).
+Both analyses use trough-to-peak, so their agreement is partly built in and does not check the
+classes independently.
 
 ## What is reported and does not stop the analysis
 
-Each result shows the units lacking a feature, the lowest split-half reliability of the analysis's
-features in any session, and the calibrated sizes used. `chain_check.py` compares each later session's
-processing chain with the first session's. A session that differs stays in the analysis; the
-difference is printed and stated with the results, and `checks.py` fails on it.
+Each result shows the units lacking a feature, the lowest split-half reliability in any session of
+the analysis's features (and, beside their AUCs, of the other waveform features), and the
+calibrated sizes used. A feature's split-half reliability in an area and session is the Spearman
+correlation, across the area's main units, between the feature measured on the average of each
+unit's odd-numbered stored spikes and on the average of its even-numbered ones, corrected to a
+template of all of them as 2r / (1 + r). SpikeInterface keeps the stored spikes in time order, so
+the two halves alternate through the recording, and a change of the spike over the recording
+affects both alike and does not show in the reliability. Nor does a bias that follows the unit's
+noise, which both halves carry alike: `recovery_slope` reads steeper the lower the SNR, so the
+agreement of its halves partly follows the units' SNR. `chain_check.py` compares each later
+session's processing chain with the first session's. A session that differs stays in the analysis;
+the difference is printed and stated with the results, and `checks.py` fails on it.
 
-The sessions come from one animal, so a result is about units of that animal.
+A result is about units of the animals that the listed sessions come from (`animal` in
+`sessions.py`); 2026-07-21 and 2026-07-20 come from one animal. The units of sessions whose probes
+were inserted anew (`insertion` "acute" in `sessions.py`, as for those two) are taken to be
+different neurons.
