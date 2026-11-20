@@ -8,8 +8,9 @@ import pandas as pd
 import chain_check
 import classes
 import held_out
-from class_calibration import SETTINGS
+from class_calibration import SETTINGS, planned_sizes
 from class_outside import VARIABLES
+from features import NARROW_TTP_MS
 from load_data import OUTPUT_DIR
 from mixture import UNITS_PER_PARAMETER, parameter_count
 from report import versions
@@ -21,21 +22,114 @@ COPIED_COLUMNS = [
     "units", "no_features", "reading_1", "reading_2", "failed_condition", "bic_classes", "icl_classes",
     "settings_two_classes", "two_valley", "two_share", "two_overlap", "p_one_two", "p_two_three", "dip_p",
 ] + list(classes.DETECTION_COLUMNS) + ["calibrated_units_two", "calibrated_units_third"]
+HELD_OUT_NOTE = (
+    "Each row fits a one-class and a two-class model to the main units of the other sessions and applies both to the "
+    "left-out session's main units. The gain is the mean difference in log-density per left-out unit between the two "
+    "models: a positive gain shows that the shape of the fitted units recurs in the left-out session, and one skewed "
+    "population without classes can also give one. The 95% interval resamples the left-out units with both fitted "
+    "models held fixed, so it leaves out the uncertainty of the fits. Where two fits are nearly equally good, a row "
+    "depends on the start of the fit (methods.md, \"Sessions left out\")."
+)
 
 
 def load_outputs(sessions):
-    """The tables that the results are made from, by name."""
+    """The tables that the results are made from, by name, and the calibration's rows under the
+    adopted settings."""
     reliability = []
     for session in sessions:
         reliability.append(pd.read_csv(OUTPUT_DIR / f"feature_reliability_{session}.csv"))
+    adopted = classes.adopted_settings()[1]  # the calibration's rows under the adopted settings
     return {
         "readings": pd.read_csv(OUTPUT_DIR / "class_readings.csv"),
         "summary": pd.read_csv(OUTPUT_DIR / "class_summary.csv"),
+        "units": pd.read_csv(OUTPUT_DIR / "class_units.csv"),
         "differences": pd.read_csv(OUTPUT_DIR / "class_differences.csv"),
         "footprint": pd.read_csv(OUTPUT_DIR / "class_footprint.csv"),
         "held_out": pd.read_csv(OUTPUT_DIR / "held_out.csv"),
         "reliability": pd.concat(reliability, ignore_index=True),
+        "adopted": adopted,
     }
+
+
+def reading_of(outputs, analysis, area, version):
+    """The readings table's row of one version of one analysis and area."""
+    readings = outputs["readings"]
+    rows = readings[(readings.analysis == analysis) & (readings.area == area) & (readings.version == version)]
+    return rows.iloc[0]
+
+
+def units_under_narrow_cut(outputs, table, analysis, area):
+    """How many units of each class of the main fit have a trough-to-peak under NARROW_TTP_MS: {class: count}."""
+    units = outputs["units"]
+    members = units[(units.analysis == analysis) & (units.area == area)]
+    widths = table[["session", "probe", "unit_id", "trough_to_peak_ms"]]
+    members = members.merge(widths, on=["session", "probe", "unit_id"], how="left")
+    counts = {}
+    for label, rows in members.groupby("class"):
+        counts[int(label)] = int((rows.trough_to_peak_ms < NARROW_TTP_MS).sum())
+    return counts
+
+
+def rate_at(adopted, truth, counted, dimensions, size):
+    """The share of one calibration cell's data sets that the rules called as `counted` says; NaN
+    while that cell has not finished its repeats."""
+    cell = adopted[(adopted.dimensions == dimensions) & (adopted.truth == truth) & (adopted.units == size)]
+    if len(cell) == 1 and cell.repeats_done.iloc[0] == cell.repeats_planned.iloc[0]:
+        return float(cell[counted].iloc[0] / cell.repeats_done.iloc[0])
+    return np.nan
+
+
+def sizes_around(truth, dimensions, units):
+    """The calibrated sizes of a truth on either side of `units`: the largest at or below it and the
+    smallest at or above it; one size if `units` is a calibrated size or lies outside them."""
+    below = None
+    above = None
+    for size in planned_sizes(truth, dimensions):
+        if size <= units:
+            below = size
+        if size >= units and above is None:
+            above = size
+    around = []
+    if below is not None:
+        around.append(below)
+    if above is not None and above != below:
+        around.append(above)
+    return around
+
+
+def rates_text(adopted, detection_column, dimensions, units):
+    """The detection rate of one calibration truth at the calibrated sizes on either side of `units`, in words."""
+    truth, counted = classes.DETECTION_COLUMNS[detection_column]
+    parts = []
+    for size in sizes_around(truth, dimensions, units):
+        rate = percent(rate_at(adopted, truth, counted, dimensions, size))
+        if len(parts) == 0:
+            parts.append(f"{rate} of data sets at {size} units")
+        else:
+            parts.append(f"{rate} at {size} units")
+    return " and ".join(parts)
+
+
+def simulation_p_text(p, drawn):
+    """The p of a test by simulation in words. At its floor, 1 / (1 + the data sets drawn), the
+    text says that no simulated data set reached the observed gain."""
+    if p * (drawn + 1) <= 1 + 1e-9:
+        return f"{p_text(p)} (none of the {drawn:.0f} simulated data sets reached the observed gain)"
+    return p_text(p)
+
+
+def bic_decided_text(row, reading):
+    """A sentence for a fit whose test of two classes against three rejects at the reading's level
+    while reading 2 is "no third component shown", which then follows BIC's choice of fewer than
+    three classes; "" otherwise."""
+    if row["reading_2"] != "no third component shown" or pd.isna(row["p_two_three"]):
+        return ""
+    if row["p_two_three"] > reading["level"]:
+        return ""
+    return (
+        f"That test rejects at the {reading['level']:g} level, but BIC chooses {row['bic_classes']:.0f} classes, "
+        f"and the reading follows BIC."
+    )
 
 
 def lowest_reliability(reliability, analysis, area):
@@ -54,10 +148,8 @@ def result_row(analysis, area, outputs):
     """The row of one analysis and area: the main version's reading and its numbers, the strict
     version's reading, the sizes and shares of the classes, the differences between them, the
     axon-like shares where they are read, and the lowest feature reliability."""
-    readings = outputs["readings"]
-    of_fit = readings[(readings.analysis == analysis) & (readings.area == area)]
-    main = of_fit[of_fit.version == classes.MAIN].iloc[0]
-    strict = of_fit[of_fit.version == classes.STRICT].iloc[0]
+    main = reading_of(outputs, analysis, area, classes.MAIN)
+    strict = reading_of(outputs, analysis, area, classes.STRICT)
     row = {"analysis": analysis, "area": area}
     for column in COPIED_COLUMNS:
         row[column] = main[column]
@@ -102,15 +194,17 @@ def units_needed(analysis):
     return UNITS_PER_PARAMETER * parameter_count(2, len(classes.ANALYSES[analysis]))
 
 
-def class_sentences(row, outputs):
+def class_sentences(row, outputs, table):
     """What the classes of the main fit hold, one sentence per class."""
     summary = outputs["summary"]
     chosen = summary[(summary.analysis == row["analysis"]) & (summary.area == row["area"])].sort_values("class")
     footprint = outputs["footprint"]
+    narrow = units_under_narrow_cut(outputs, table, row["analysis"], row["area"])
     sentences = []
     for entry in chosen.to_dict("records"):
         text = (
-            f"Class {entry['class']} holds {entry['units']} units ({percent(entry['share'])}), with trough-to-peak from "
+            f"Class {entry['class']} holds {entry['units']} units ({percent(entry['share'])}), "
+            f"{narrow[int(entry['class'])]} of them under {NARROW_TTP_MS:.2f} ms, with trough-to-peak from "
             f"{entry['trough_to_peak_min_ms']:.2f} to {entry['trough_to_peak_max_ms']:.2f} ms; by session: "
             f"{entry['by_session']}."
         )
@@ -147,7 +241,7 @@ def difference_sentences(row):
     return sentences
 
 
-def fit_paragraph(row, outputs):
+def fit_paragraph(row, outputs, table):
     """One analysis in one area, in words."""
     title = f"### {row['area']}, {ANALYSIS_NAMES[row['analysis']]}"
     reliability = (
@@ -160,25 +254,34 @@ def fit_paragraph(row, outputs):
             f"{units_needed(row['analysis'])}, so this analysis was not fitted here. {reliability}"
         )
         return f"{title}\n\n{text}\n"
-    tests = f"Test of one class against two: {p_text(row['p_one_two'])}."
+    reading = reading_of(outputs, row["analysis"], row["area"], classes.MAIN)
+    tests = f"Test of one class against two: {simulation_p_text(row['p_one_two'], reading['drawn_one_two'])}."
     if not pd.isna(row["p_two_three"]):
-        tests = tests + f" Test of two classes against three: {p_text(row['p_two_three'])}."
+        tests = tests + (
+            f" Test of two classes against three: {simulation_p_text(row['p_two_three'], reading['drawn_two_three'])}."
+        )
+    decided = bic_decided_text(row, reading)
+    if decided != "":
+        tests = tests + " " + decided
+    dimensions = len(classes.ANALYSES[row["analysis"]])
     lines = [
         f"Main units with every feature: {row['units']}; without: {row['no_features']}. Strict units with every feature: "
         f"{row['strict_units']}. Classes chosen by BIC: {row['bic_classes']:.0f}; by ICL: {row['icl_classes']:.0f}.",
         f"Main units read: {row['reading_1']}; {row['reading_2']}. Strict units read: {row['strict_reading_1']}; "
         f"{row['strict_reading_2']}.",
         f"Valley ratio of the two-class fit: {row['two_valley']:.2f}. Calibrated settings that give \"two classes\": "
-        f"{row['settings_two_classes']:.0f} of {len(SETTINGS)}. {tests} Dip test on trough-to-peak: {p_text(row['dip_p'])}.",
+        f"{row['settings_two_classes']:.0f} of {len(SETTINGS)}. {tests} Dip test on trough-to-peak in ms: "
+        f"{p_text(row['dip_p'])}.",
     ]
     if isinstance(row["failed_condition"], str) and row["failed_condition"] != "":
         lines.append(f"Condition not met for a third class: {row['failed_condition']}.")
-    lines = lines + class_sentences(row, outputs) + difference_sentences(row)
+    lines = lines + class_sentences(row, outputs, table) + difference_sentences(row)
+    two_rates = rates_text(outputs["adopted"], "detect_two_at_4_sd", dimensions, row["units"])
+    third_rates = rates_text(outputs["adopted"], "detect_20_percent_third_at_4_sd", dimensions, row["units"])
     lines.append(
-        f"In the calibration at {row['calibrated_units_two']:.0f} units, the planned size nearest these units, two simulated "
-        f"classes 4 SD apart read \"two classes\" in {percent(row['detect_two_at_4_sd'])} of data sets. At "
-        f"{row['calibrated_units_third']:.0f} units, a third class holding a fifth of the units, 4 SD from its neighbours, "
-        f"reads \"more than two classes\" in {percent(row['detect_20_percent_third_at_4_sd'])}."
+        f"In the calibration, two simulated classes 4 SD apart read \"two classes\" in {two_rates}, and a third class "
+        f"holding a fifth of the units, 4 SD from its neighbours, reads \"more than two classes\" in {third_rates}; this "
+        f"fit has {row['units']} units."
     )
     lines.append(reliability)
     return title + "\n\n" + "\n".join(f"- {line}" for line in lines) + "\n"
@@ -187,17 +290,17 @@ def fit_paragraph(row, outputs):
 def higher_or_lower(value):
     """A difference in words: its size and its direction."""
     if value < 0:
-        return f"{abs(value):.2f} lower"
-    return f"{value:.2f} higher"
+        return f"{abs(value):.3f} lower"
+    return f"{value:.3f} higher"
 
 
 def held_out_sentence(row):
     """One row of the held-out table in words."""
     return (
         f"{row['area']}, {ANALYSIS_NAMES[row['analysis']]}, leaving out {row['left_out_session']}: the two-class model "
-        f"fitted on {row['fitted_units']} neurons put {percent(row['fitted_share_class_1'])} in class 1 (the narrower "
-        f"class) and put {percent(row['left_out_share_class_1'])} of the {row['left_out_units']} left-out neurons there. "
-        f"Per left-out neuron, its log-density was {higher_or_lower(row['gain'])} than the one-class model's (95% interval "
+        f"fitted on {row['fitted_units']} units put {percent(row['fitted_share_class_1'])} in class 1 (the narrower "
+        f"class) and put {percent(row['left_out_share_class_1'])} of the {row['left_out_units']} left-out units there. "
+        f"Per left-out unit, its log-density was {higher_or_lower(row['gain'])} than the one-class model's (95% interval "
         f"{higher_or_lower(row['gain_low'])} to {higher_or_lower(row['gain_high'])})."
     )
 
@@ -253,10 +356,12 @@ def report_text(sessions, rows, outputs, table):
         chain_note(sessions), "", "## Classes in each area", "",
     ]
     for row in rows:
-        lines.append(fit_paragraph(row, outputs))
+        lines.append(fit_paragraph(row, outputs, table))
     lines = lines + ["## Sessions left out", ""]
     if len(sessions) == 1:
         lines.append("One session is listed, so none can be left out.")
+    else:
+        lines = lines + [HELD_OUT_NOTE, ""]
     for row in outputs["held_out"].to_dict("records"):
         lines.append(f"- {held_out_sentence(row)}")
     for sentence in rows_not_run(sessions, table, outputs["held_out"]):

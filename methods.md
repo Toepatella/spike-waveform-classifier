@@ -15,9 +15,10 @@ in `class_rules.py` and `class_calibration.py` still cite) and the intermediate-
 
 - **Main units** are good, downward units of an analysed area: `rp_contamination` below 0.5, more
   than 500 spikes, SNR at least 3 or a largest deflection of the average template above 30 µV, and
-  not a split copy of another
-  unit. **Strict units** meet the same rule with `rp_contamination` at most 0.1. The README gives the
-  details.
+  not a split copy of another unit. **Strict units** meet the same rule with `rp_contamination` at
+  most 0.1. One refractory-period pair gives a slow unit a contamination of 0.5 or more (below about
+  0.7 Hz in a 52-minute recording, at lower rates in longer ones), so a slow main unit has no pair
+  and is strict too: the strict units are slower as well as cleaner. The README gives the details.
 - **Two analyses** are run and reported in full: `two_feature` (`trough_to_peak_ms`,
   `peak_decay_ms`) and `four_feature` (`trough_to_peak_ms`, `half_width_ms`, `peak_trough_ratio`,
   `recovery_slope`).
@@ -58,8 +59,8 @@ in `class_rules.py` and `class_calibration.py` still cite) and the intermediate-
   3 does not reject. A third component becomes a candidate class only if ICL also chooses three or
   more, every pair of classes has a valley and the fit is stable. A candidate reads `intermediate-class
   check pending`: the check at commit `837b5b1` is brought back before any third class is claimed.
-- **Dip test**: Hartigan's test of one peak in trough-to-peak, reported beside the readings. No
-  reading uses it.
+- **Dip test**: Hartigan's test of one peak in trough-to-peak, in ms (not its log10, on which the
+  classes are fitted), reported beside the readings. No reading uses it.
 
 ## Calibration
 
@@ -68,9 +69,21 @@ in `class_rules.py` and `class_calibration.py` still cite) and the intermediate-
 A setting is a test level and a valley limit. The first listed setting under which every gating cell
 gave at most 21 false calls in 300 simulated sets was adopted: level 0.05, valley limit 1.0, so that
 any dip counts. All five listed settings passed, so `settings_two_classes` reports how many of them
-give "two classes". The results also give, at the nearest calibrated size, how often simulated classes
-4 SD apart were found. The calibration used 99 simulated data sets per test, stopping once 5 reached
+give "two classes". The calibration used 99 simulated data sets per test, stopping once 5 reached
 the observed gain, and 50 subsets; the recorded units use 999 and 200.
+
+Under the adopted setting the gating cells (the cases without an extra class at the two smallest
+sizes of each analysis) made 5 false calls in 7,200 data sets (0.07%), where the gate allowed up to
+21 in each cell of 300. The price is power: with two features, two classes 4 SD apart read "two
+classes" in 28% of data sets at 51 units and 71% at 100. A third class holding a fifth of the units,
+4 SD from its neighbours, reads "more than two classes" in 0 of 100 data sets at 51 units, 2 at 100,
+41 at 217 and 97 at 450 with two features, and in 0, 0 and 3 of 100 at 100, 217 and 450 units with
+four. With two features no size between 217 and 450 units was run, so the size from which such a
+class is shown in most data sets lies between them; with four features no size run shows it in more
+than 3 of 100. A third class 3 SD from its neighbours is shown in 1 of 100 data sets at 450 units
+and 3 of 50 at 900 with two features, and in none of 100 with four. The classes of these simulated
+truths are round and equal in spread. `objective1_results.md` gives these rates at the calibrated
+sizes on either side of each fit's units; the tables give them at the nearest calibrated size.
 
 ## Sessions left out
 
@@ -81,7 +94,10 @@ share of units in each class, fitted and left out, and the mean difference in lo
 two-class and the one-class mixture over the left-out units (the gain), with a 95% interval from 9,999
 resamples of those units. A row is omitted where the other sessions have too few units to fit two
 classes or the left-out session has no such units. The numbers are described and carry no pass or fail
-rule.
+rule. The 95% interval resamples the left-out units with both fitted mixtures held fixed, so it leaves
+out the uncertainty of the fits, which can be larger than the uncertainty it includes. A positive
+gain shows that the shape of the fitted units recurs in the left-out session; one skewed population
+without classes can also give one.
 
 These rows depend on the fit's start where two solutions are close. Checked on 2026-11-18 with other
 kinds of start: for DG fitted on 2026-07-20, a two-class fit about 0.2 higher in log-likelihood moves
@@ -92,10 +108,14 @@ from +0.14 to -0.10. For CA3 fitted on 2026-07-21, a fit about 1.7 higher moves 
 ## What the classes differ in
 
 Firing rate, LvR and SNR are compared in each main fit with two or more classes. The p comes from a
-test across the classes (Mann-Whitney with two classes, Kruskal-Wallis with more). The AUC is the
-chance that a unit of the narrowest class has a higher value than a unit of the broadest, with a 95%
-interval from 2,000 resamples. SNR is included because `recovery_slope` follows the noise left in a
-template. In PFC, units whose footprint decays within 30 µm are counted as axon-like.
+test across the classes (Mann-Whitney with two classes, Kruskal-Wallis with more), and the p values
+are not adjusted for the number of comparisons, three in each such fit. The narrowest and the
+broadest class are those with the lowest and the highest mean trough-to-peak; a class can hold units
+on both sides of the usual 0.40 ms cut, and the results give how many of each class's units are under
+it. The AUC is the chance that a unit of the narrowest class has a higher value than a unit of the
+broadest, with a 95% interval from 2,000 resamples. SNR is included because `recovery_slope` follows
+the noise left in a template. In PFC, units whose footprint decays within 30 µm are counted as
+axon-like.
 
 ## What is reported and does not stop the analysis
 

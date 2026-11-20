@@ -22,10 +22,48 @@ def test_a_held_out_row_in_words():
         "gain_high": 0.1391,
     }
     assert results.held_out_sentence(row) == (
-        "CA3, two features, leaving out second: the two-class model fitted on 101 neurons put 31% in class 1 (the "
-        "narrower class) and put 35% of the 77 left-out neurons there. Per left-out neuron, its log-density was 0.10 "
-        "lower than the one-class model's (95% interval 0.36 lower to 0.14 higher)."
+        "CA3, two features, leaving out second: the two-class model fitted on 101 units put 31% in class 1 (the "
+        "narrower class) and put 35% of the 77 left-out units there. Per left-out unit, its log-density was 0.099 "
+        "lower than the one-class model's (95% interval 0.360 lower to 0.139 higher)."
     )
+
+
+def test_the_calibrated_sizes_around_a_fit():
+    """The sizes on either side of the fit's units, or one size at a calibrated size or outside them
+    (two features, two classes 4 SD apart: run at 51, 100, 217 and 450 units)."""
+    assert results.sizes_around("two_classes", 2, 75) == [51, 100]
+    assert results.sizes_around("two_classes", 2, 100) == [100]
+    assert results.sizes_around("two_classes", 2, 40) == [51]
+    assert results.sizes_around("two_classes", 2, 600) == [450]
+    adopted = pd.DataFrame({
+        "dimensions": [2, 2], "truth": ["two_classes", "two_classes"], "units": [51, 100],
+        "repeats_done": [300, 150], "repeats_planned": [300, 300], "two_classes": [84, 100],
+    })
+    assert results.rates_text(adopted, "detect_two_at_4_sd", 2, 75) == (
+        "28% of data sets at 51 units and an unknown share at 100 units"  # the cell at 100 has not finished
+    )
+
+
+def test_a_simulation_p_at_its_floor_says_so():
+    """1 / (1 + the data sets drawn) is the smallest p a test by simulation gives."""
+    assert results.simulation_p_text(0.001, 999) == "p 0.001 (none of the 999 simulated data sets reached the observed gain)"
+    assert results.simulation_p_text(0.002, 999) == "p 0.002"
+    assert results.simulation_p_text(0.0005, 1999) == "p < 0.001 (none of the 1999 simulated data sets reached the observed gain)"
+
+
+def test_the_sentence_where_bic_decides_against_a_rejecting_test():
+    """Only where reading 2 is "no third component shown", the test of two against three rejects at
+    the level and BIC chooses fewer than three classes."""
+    reading = {"level": 0.05}
+    rejecting = {"reading_2": "no third component shown", "p_two_three": 0.02, "bic_classes": 2.0}
+    assert results.bic_decided_text(rejecting, reading) == (
+        "That test rejects at the 0.05 level, but BIC chooses 2 classes, and the reading follows BIC."
+    )
+    assert results.bic_decided_text(dict(rejecting, p_two_three=0.2), reading) == ""
+    assert results.bic_decided_text(dict(rejecting, reading_2="not run"), reading) == ""
+    third = dict(rejecting, reading_2="a third component, not shown to be a class", bic_classes=3.0)
+    assert results.bic_decided_text(third, reading) == ""
+    assert results.bic_decided_text(dict(rejecting, p_two_three=np.nan), reading) == ""
 
 
 def test_the_lowest_reliability_is_that_of_the_analysis_features_in_the_area():
@@ -88,9 +126,14 @@ def test_the_results_of_two_made_up_sessions(tmp_path, monkeypatch):
         (differences.analysis == "two_feature") & (differences.area == "PFC") & (differences.variable == "rate_hz")
     ].iloc[0]
     assert f"Firing rate (Hz): median {rate.median_1:.2f} in the narrowest class and {rate.median_2:.2f} in the broadest" in text
-    assert 'two simulated classes 4 SD apart read "two classes" in 71% of data sets' in text  # 213 of 300 at 100 units
+    # 84 and 213 of 300 at 51 and 100 units, the calibrated sizes on either side of PFC's 90 units
+    assert 'two simulated classes 4 SD apart read "two classes" in 28% of data sets at 51 units and 71% at 100 units' in text
+    # made-up PFC: 20 + 16 narrow units near 0.25 ms and 30 + 24 broad units near 0.70 ms
+    assert "Class 1 holds 36 units (40%), 36 of them under 0.40 ms" in text
+    assert "Class 2 holds 54 units (60%), 0 of them under 0.40 ms" in text
     assert "No later session differs from red" in text
-    assert text.count("Per left-out neuron") == 4
+    assert results.HELD_OUT_NOTE in text
+    assert text.count("Per left-out unit") == 4
     assert "OFC, two features, leaving out blue: no row, because the other sessions have 15 units there and two classes need 33." in text
     assert "PFC, four features, leaving out red: no row, because the other sessions have 40 units there and two classes need 87." in text
     for word in ["replicated", "verdict", "passed", "failed", "significant"]:
