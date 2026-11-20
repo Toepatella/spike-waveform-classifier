@@ -21,8 +21,8 @@ from good_cells import contamination_from_pairs
 from load_data import OUTPUT_DIR, PROJECT_DIR, chain_steps, load_analyzer, load_broadband_provenance
 from sessions import SESSIONS
 
-# Copies of the tables as they were when the analysis was reviewed (commit 1c08acf)
-REVIEWED_DIR = PROJECT_DIR / "reference" / "reviewed_1c08acf"
+# Copies of the tables as they were when the analysis was reviewed (commit 5ac91a4)
+REVIEWED_DIR = PROJECT_DIR / "reference" / "reviewed_5ac91a4"
 FORMULA_TOLERANCE = 1e-12
 BOUND_TOLERANCE = 1e-9
 CLASS_TOLERANCE = 1e-8  # for probabilities, distances and scores recomputed from the saved model
