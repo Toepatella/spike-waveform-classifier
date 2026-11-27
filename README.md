@@ -231,7 +231,7 @@ units at 0.5 or above have no verdict and show as `pending`.
 Verdicts (`keep`, `exclude` or `unsure`, with an optional `note`) go in the `verdict` column and
 take effect on the next run. How verdicts are used was fixed before the review:
 
-- `exclude` removes a unit from every version (the main analysis and every check).
+- `exclude` removes a unit from every version (the main analysis and its strict check).
 - `keep` and `unsure` leave it in.
 - A review can never add a unit.
 

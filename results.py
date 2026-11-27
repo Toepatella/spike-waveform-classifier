@@ -299,7 +299,8 @@ def stretch_text(entry):
 
 def depth_sentence(outputs, analysis, area):
     """Where the narrowest and the broadest class sit along the probe, for each session and probe,
-    beside the area's stretch there; "" if the main fit has one class."""
+    beside the area's stretch there; "" where position is not compared: a main fit with one class,
+    or a fit of an analysis other than classes.COMPARED_ANALYSIS."""
     depth = outputs["depth"]
     rows = depth[(depth.analysis == analysis) & (depth.area == area)]
     if len(rows) == 0:
