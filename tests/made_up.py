@@ -7,13 +7,11 @@ import pandas as pd
 # Centres of the made-up narrow and broad groups, feature by feature
 NARROW = {
     "trough_to_peak_ms": 0.25, "half_width_ms": 0.12, "peak_trough_ratio": 0.35, "recovery_slope": -2.2,
-    "peak_decay_ms": 0.15, "falling_phase_ms": 0.07, "rising_phase_ms": 0.12, "fall_slope": -22.0,
-    "rise_slope": 12.0,
+    "peak_decay_ms": 0.15,
 }
 BROAD = {
     "trough_to_peak_ms": 0.70, "half_width_ms": 0.25, "peak_trough_ratio": 0.25, "recovery_slope": -0.9,
-    "peak_decay_ms": 0.35, "falling_phase_ms": 0.13, "rising_phase_ms": 0.30, "fall_slope": -11.0,
-    "rise_slope": 5.0,
+    "peak_decay_ms": 0.35,
 }
 
 # Two made-up sessions, in the order received (not alphabetical)
@@ -32,17 +30,17 @@ RED_AND_BLUE_UNITS = [
 def made_up_table(seed, narrow_units, broad_units):
     """A unit table of one area ("PFC") of a made-up session, "first", with a narrow and a broad
     group: each feature is its group's centre times 10 to a Gaussian of SD 0.05. Every unit is in
-    the main and SNR-only versions; the first two thirds are in the strict version. The units sit
-    10 um apart along the probe from 1000 um, the narrow group lowest."""
+    the main version, and every unit but each third one (2, 5, 8, ...) in the strict version. The
+    units sit 10 um apart along the probe from 1000 um, the narrow group lowest."""
     rng = np.random.default_rng(seed)
     units = narrow_units + broad_units
     table = pd.DataFrame({
         "session": "first", "probe": "PFC", "unit_id": np.arange(units),
         "phy_cluster_id": np.arange(units) + 1000, "area": "PFC", "depth_um": 1000.0 + 10.0 * np.arange(units),
         "analysed": True,
-        "main_analysis": True, "main_analysis_snr_only": True,
+        "main_analysis": True,
         "main_analysis_strict": np.arange(units) % 3 != 2,
-        "rp_contamination_lower": 0.0, "near_wm_limit": False, "bombcell_non_somatic": False,
+        "bombcell_non_somatic": False,
         "rate_hz": rng.uniform(0.5, 10, units), "lvr": rng.uniform(0.6, 1.5, units),
     })
     for name in NARROW:
@@ -70,7 +68,7 @@ def write_red_and_blue(folder):
         table["phy_cluster_id"] = np.arange(len(table)) + 1000
         unit_columns = [
             "session", "probe", "unit_id", "phy_cluster_id", "area", "depth_um", "main_analysis",
-            "main_analysis_strict", "main_analysis_snr_only", "rp_contamination_lower", "near_wm_limit", "snr",
+            "main_analysis_strict", "snr",
         ]
         table[unit_columns].to_csv(folder / f"good_cells_{session}.csv", index=False)
         feature_columns = ["session", "probe", "unit_id", "phy_cluster_id", "area", "bombcell_non_somatic"] + list(NARROW)

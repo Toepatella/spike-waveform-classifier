@@ -1,10 +1,10 @@
 """The held-out check of Objective 1. Each session listed in sessions.py is left out in turn. In each
-analysed area and for both analyses, a one-class and a two-class mixture are fitted to the main
-units of the other sessions and applied to the left-out session's main units. Each row gives the
-share of units in each of the two classes, fitted and left out, and the mean difference in
-log-density between the two-class and the one-class mixture over the left-out units (the gain),
-with its 95% interval. A row is left out where the other sessions have too few units to fit two
-classes or the left-out session has no such units."""
+analysed area, in the features of classes.COMPARED_ANALYSIS, a one-class and a two-class mixture
+are fitted to the main units of the other sessions and applied to the left-out session's main
+units. Each row gives the share of units in each of the two classes, fitted and left out, and the
+mean difference in log-density between the two-class and the one-class mixture over the left-out
+units (the gain), with its 95% interval. A row is left out where the other sessions have too few
+units to fit two classes or the left-out session has no such units."""
 
 import numpy as np
 import pandas as pd
@@ -114,12 +114,12 @@ def main(sessions):
         left_out_table = classes.load_table([left_out])
         scaling = classes.fit_scaling(fitted_table, members)
         fitted_areas = classes.analysed_areas(others)
-        for analysis in classes.ANALYSES:
-            for area in fitted_areas:
-                seed = classes.fit_seed(analysis, area, classes.MAIN, fitted_areas)
-                row = held_out_row(analysis, area, left_out, fitted_table, left_out_table, scaling, seed)
-                if row is not None:
-                    rows.append(row)
+        analysis = classes.COMPARED_ANALYSIS
+        for area in fitted_areas:
+            seed = classes.fit_seed(analysis, area, classes.MAIN, fitted_areas)
+            row = held_out_row(analysis, area, left_out, fitted_table, left_out_table, scaling, seed)
+            if row is not None:
+                rows.append(row)
     table = pd.DataFrame(rows, columns=COLUMNS)
     table.to_csv(OUTPUT_DIR / "held_out.csv", index=False)
     pd.set_option("display.width", 200)

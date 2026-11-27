@@ -1,10 +1,10 @@
-"""How the classes of each area differ, and how far the two analyses agree. Firing rate, LvR and
-SNR, which did not form the classes, are tested across the classes of the main fit. These three,
-each of the nine waveform features of WAVEFORM_FEATURES (those the fit was made on among them)
-and the position along the probe within each session and probe, beside the area's stretch there,
-are compared between its narrowest and its broadest class. In PFC, the share of each class that
-is axon-like. In each area where both analyses found two or more classes, how far they give the
-units the same class. The classes are those of outputs/class_units.csv; nothing is fitted here."""
+"""How the classes of each area differ, and how far the two analyses agree. In each main fit of
+classes.COMPARED_ANALYSIS, firing rate, which did not form the classes, is tested across the
+classes, and it and the position along the probe within each session and probe, beside the area's
+stretch there, are compared between the narrowest and the broadest class; the firing-rate tests of
+all those fits are adjusted together by Holm's method. In PFC, the share of each class that is
+axon-like. In each area where both analyses found two or more classes, how far they give the units
+the same class. The classes are those of outputs/class_units.csv; nothing is fitted here."""
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -17,24 +17,16 @@ from load_data import OUTPUT_DIR, load_analyzer, load_area_limits
 from sessions import SESSIONS
 
 BOOTSTRAP_RESAMPLES = 2000  # resamples behind the 95% interval of each AUC
-# Added to a fit's seed for the intervals of this file (rate, LvR and SNR from +0, the waveform
-# features from +100, depth from +200): apart from the seeds of the fits and the readings
+# Added to a fit's seed for the intervals of this file (rate from +0, depth from +200): apart from
+# the seeds of the fits and the readings
 SEED_OFFSET = 6000
 DECAY_LEVEL = np.exp(-1)  # footprint decay length: where the amplitude falls to 1/e of the feature channel's
 AXON_LIKE_BELOW_UM = 30.0  # a footprint decay length under this is called axon-like
 FOOTPRINT_AREAS = ["PFC"]  # the areas in which the footprint is read
-VARIABLES = ["rate_hz", "lvr", "snr"]
-WAVEFORM_FEATURES = [  # those of four_feature, then the other five
-    "trough_to_peak_ms", "half_width_ms", "peak_trough_ratio", "recovery_slope", "peak_decay_ms",
-    "falling_phase_ms", "rising_phase_ms", "fall_slope", "rise_slope",
-]
+VARIABLES = ["rate_hz"]  # tested across the classes
 DIFFERENCE_COLUMNS = [
-    "analysis", "area", "variable", "classes", "test", "p", "units_1", "units_2", "median_1", "median_2", "auc",
-    "auc_low", "auc_high",
-]
-FEATURE_COLUMNS = [
-    "analysis", "area", "feature", "fitted", "units_1", "units_2", "median_1", "median_2", "auc", "auc_low",
-    "auc_high",
+    "analysis", "area", "variable", "classes", "test", "p", "p_holm", "units_1", "units_2", "median_1", "median_2",
+    "auc", "auc_low", "auc_high",
 ]
 DEPTH_COLUMNS = [
     "analysis", "area", "session", "probe", "area_from_um", "area_to_um", "area_below", "area_above", "units_1",
@@ -118,6 +110,21 @@ def class_differences(values, labels, seed):
             result["p"] = float(stats.kruskal(*groups).pvalue)
     result.update(end_class_comparison(narrowest, broadest, seed))
     return result
+
+
+def holm(p_values):
+    """Holm's step-down adjustment of a family of p values: the k-th smallest of m is multiplied
+    by m - k + 1, capped at 1, and raised to the adjusted value of any smaller p."""
+    ordered = []  # (p, its place in the list)
+    for place, p in enumerate(p_values):
+        ordered.append((p, place))
+    ordered.sort()
+    adjusted = [0.0] * len(p_values)
+    largest = 0.0
+    for rank, (p, place) in enumerate(ordered):
+        largest = max(largest, min(1.0, (len(ordered) - rank) * p))
+        adjusted[place] = largest
+    return adjusted
 
 
 def decay_distance(distances, amplitudes, level):
@@ -204,18 +211,6 @@ def difference_rows(analysis, area, units, labels, seed):
     for place, variable in enumerate(VARIABLES):
         row = {"analysis": analysis, "area": area, "variable": variable}
         row.update(class_differences(units[variable].to_numpy(dtype=float), labels, seed + place))
-        rows.append(row)
-    return rows
-
-
-def feature_rows(analysis, area, units, labels, seed):
-    """One row per waveform feature: whether the fit was made on it, and the narrowest class
-    against the broadest (end_class_comparison)."""
-    rows = []
-    for place, feature in enumerate(WAVEFORM_FEATURES):
-        row = {"analysis": analysis, "area": area, "feature": feature, "fitted": feature in classes.ANALYSES[analysis]}
-        narrowest, broadest = end_classes(units[feature].to_numpy(dtype=float), labels)
-        row.update(end_class_comparison(narrowest, broadest, seed + place))
         rows.append(row)
     return rows
 
@@ -352,16 +347,15 @@ def plot_rate_and_lvr(main_classes):
 
 
 def main(sessions):
-    """Write the differences between the classes of every main fit with two or more classes in
-    rate, LvR and SNR, in each waveform feature and in position along the probe; the footprints of
-    the classes in the areas where they are read; the agreement between the analyses; and the
-    figure of LvR against rate."""
+    """Write the differences between the classes of every main fit of classes.COMPARED_ANALYSIS with
+    two or more classes in firing rate, with the Holm-adjusted p of each test over all of them, and
+    in position along the probe; the footprints of the classes of both analyses in the areas where
+    they are read; the agreement between the analyses; and the figure of LvR against rate."""
     class_units = pd.read_csv(OUTPUT_DIR / "class_units.csv")
     table = classes.load_table(sessions)
     table["footprint_decay_um"] = footprint_column(table)
     areas = classes.analysed_areas(sessions)
     differences = []
-    by_feature = []
     by_depth = []
     footprints = []
     main_classes = {}
@@ -371,15 +365,16 @@ def main(sessions):
             if len(units) == 0:
                 continue  # two classes are not eligible here
             main_classes[(analysis, area)] = (units, labels)
-            if labels.max() >= 1:
+            if analysis == classes.COMPARED_ANALYSIS and labels.max() >= 1:
                 seed = classes.fit_seed(analysis, area, classes.MAIN, areas) + SEED_OFFSET
                 differences = differences + difference_rows(analysis, area, units, labels, seed)
-                by_feature = by_feature + feature_rows(analysis, area, units, labels, seed + 100)
                 by_depth = by_depth + depth_rows(analysis, area, units, labels, sessions, seed + 200)
             if area in FOOTPRINT_AREAS:
                 footprints = footprints + footprint_rows(analysis, area, units, labels)
+    adjusted = holm([row["p"] for row in differences])
+    for row, p_holm in zip(differences, adjusted):
+        row["p_holm"] = p_holm
     pd.DataFrame(differences, columns=DIFFERENCE_COLUMNS).to_csv(OUTPUT_DIR / "class_differences.csv", index=False)
-    pd.DataFrame(by_feature, columns=FEATURE_COLUMNS).to_csv(OUTPUT_DIR / "class_features.csv", index=False)
     pd.DataFrame(by_depth, columns=DEPTH_COLUMNS).to_csv(OUTPUT_DIR / "class_depth.csv", index=False)
     pd.DataFrame(footprints, columns=FOOTPRINT_COLUMNS).to_csv(OUTPUT_DIR / "class_footprint.csv", index=False)
     agreement = agreement_rows(class_units, areas)

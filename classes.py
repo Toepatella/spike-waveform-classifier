@@ -1,8 +1,8 @@
 """Objective 1's classes, an exploratory analysis described in methods.md. For the sessions listed
 in sessions.py, each analysis is fitted in each analysed area, on the main units and on the strict
 units, and each fit is read by the rules of class_rules.py under the setting the calibration
-adopted. Writes the fits, the readings, each main unit's class, a summary of the classes, the
-fitted mixtures and the figures."""
+adopted. Writes the fits, the readings, each main unit's class, a summary of the classes, the dip
+test of each area's trough-to-peak, the fitted mixtures and the figures."""
 
 import json
 import os
@@ -12,11 +12,10 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from matplotlib.patches import Ellipse
-from scipy import stats
 from sklearn.decomposition import PCA
 from threadpoolctl import threadpool_limits
 
-from class_calibration import SETTINGS, adopted_settings, planned_sizes
+from class_calibration import adopted_settings, planned_sizes
 from class_rules import decide, statement
 from features import BOMBCELL_MAX_TROUGH_WIDTH_MS, NARROW_TTP_MS
 from load_data import OUTPUT_DIR
@@ -33,18 +32,19 @@ NEGATIVE_FEATURES = ["fall_slope", "recovery_slope"]  # downward slopes: the log
 MAIN = "main"
 STRICT = "strict check"
 VERSIONS = [MAIN, STRICT]  # the versions of report.py that are fitted
+# The analysis whose classes are compared in firing rate and position along the probe, and fitted
+# with each session left out
+COMPARED_ANALYSIS = "two_feature"
 UNCERTAIN_BELOW = 0.9  # a unit is uncertain if its probability of its class is under this
 TEST_REPEATS = 999  # simulated data sets per test
 SUBSETS = 200  # stability subsets
 PROCESSES = 6  # versions fitted at the same time
+MIN_DIP_UNITS = 4  # the dip test is not valid for 3 values or fewer
 CLASS_COLOURS = ["tab:blue", "tab:orange", "tab:green", "tab:red", "tab:purple"]
 # The calibration truths whose detection rates stand beside the readings: column -> (truth, the
 # calibration column that counts its detections)
 DETECTION_COLUMNS = {
-    "detect_two_at_3_sd": ("two_at_3.0", "two_classes"),
     "detect_two_at_4_sd": ("two_classes", "two_classes"),
-    "detect_two_at_5_sd": ("two_at_5.0", "two_classes"),
-    "detect_20_percent_third_at_3_sd": ("third_20_at_3", "more_than_two"),
     "detect_20_percent_third_at_4_sd": ("third_20_at_4", "more_than_two"),
 }
 FIT_COLUMNS = [
@@ -53,14 +53,14 @@ FIT_COLUMNS = [
 ]
 READING_COLUMNS = [
     "analysis", "area", "version", "level", "valley_limit", "units", "no_features", "eligible", "reading_1",
-    "reading_2", "failed_condition", "settings_two_classes", "bic_classes", "icl_classes", "two_eligible",
-    "three_eligible", "gain_one_two", "p_one_two", "drawn_one_two", "two_valley", "two_share", "two_overlap",
-    "gain_two_three", "p_two_three", "drawn_two_three", "claimed_classes", "many_valley", "many_share",
-    "many_overlap", "dip", "dip_p",
+    "reading_2", "failed_condition", "bic_classes", "icl_classes", "two_eligible", "three_eligible",
+    "gain_one_two", "p_one_two", "drawn_one_two", "two_valley", "two_share", "two_overlap", "gain_two_three",
+    "p_two_three", "drawn_two_three", "claimed_classes", "many_valley", "many_share", "many_overlap",
 ] + list(DETECTION_COLUMNS) + ["calibrated_units_two", "calibrated_units_third"]
 UNIT_COLUMNS = [
     "analysis", "session", "probe", "unit_id", "phy_cluster_id", "area", "class", "probability", "uncertain",
 ]
+DIP_COLUMNS = ["area", "units", "dip", "dip_p"]
 
 
 def load_table(sessions):
@@ -112,8 +112,8 @@ def features_used():
 def summary_columns():
     """The columns of the class summary, named so that a table without rows still has them."""
     columns = [
-        "analysis", "area", "class", "units", "share", "share_low", "share_high", "trough_to_peak_min_ms",
-        "trough_to_peak_max_ms", "uncertain_units", "narrow_units", "narrow_trough_units", "non_somatic_units",
+        "analysis", "area", "class", "units", "share", "trough_to_peak_min_ms", "trough_to_peak_max_ms",
+        "uncertain_units", "narrow_units", "narrow_trough_units", "non_somatic_units",
     ]
     for name in features_used():
         columns.append(f"median_{name}")
@@ -202,29 +202,17 @@ def version_input(table, masks, analysis, area, version, scaling, areas):
     }
 
 
-def settings_two_classes(numbers):
-    """How many of the calibration's settings give the reading "two classes" for these numbers."""
-    count = 0
-    for level, valley_limit in SETTINGS:
-        if statement(numbers, level, valley_limit, "pending")["reading_1"] == "two classes":
-            count += 1
-    return count
-
-
 def fit_and_read(points, width_ms, counts, seed, level, valley_limit):
     """Fit one version and read it under a setting. Returns (reading, score rows, fits): the
-    numbers of class_rules.decide with the two readings, the failed condition, the count of
-    settings giving two classes and the dip test on trough-to-peak; one row per number of classes
-    with its scores and whether BIC and ICL choose it; and the fitted mixtures by number of
-    classes, their classes in width order. A claimed third class reads as waiting for the
-    intermediate-class check."""
+    numbers of class_rules.decide with the two readings and the failed condition; one row per
+    number of classes with its scores and whether BIC and ICL choose it; and the fitted mixtures
+    by number of classes, their classes in width order (by `width_ms`, each unit's trough-to-peak).
+    A claimed third class reads as waiting for the intermediate-class check."""
     chosen, score_rows, fits = choose_class_count(points, counts, N_INIT, seed)
     # the rule code makes the same fits again from the same seed, and adds its tests to them
     numbers = decide(points, counts, seed, TEST_REPEATS, SUBSETS, None)[0]
     reading = dict(numbers)
     reading.update(statement(numbers, level, valley_limit, "pending"))
-    reading["settings_two_classes"] = settings_two_classes(numbers)
-    reading["dip"], reading["dip_p"] = dip_test(width_ms)
     rows = []
     for score_row in score_rows:
         row = dict(score_row)
@@ -349,19 +337,18 @@ def session_counts(members, sessions):
 
 
 def class_summary(analysis, area, units, assigned, sessions):
-    """One row per class of an area's main fit: its units and share with an exact 95% interval, its
-    members' trough-to-peak range, how many of them are uncertain, how many are under NARROW_TTP_MS,
-    how many have a trough half-width under BOMBCELL_MAX_TROUGH_WIDTH_MS (the only units Bombcell's
-    rule can flag) and how many have its non-somatic shape, the medians of each feature, of rate,
-    LvR and SNR, and its members by session (session_counts over the sessions fitted)."""
+    """One row per class of an area's main fit: its units and share, its members' trough-to-peak
+    range, how many of them are uncertain, how many are under NARROW_TTP_MS, how many have a trough
+    half-width under BOMBCELL_MAX_TROUGH_WIDTH_MS (the only units Bombcell's rule can flag) and how
+    many have its non-somatic shape, the medians of each feature, of rate, LvR and SNR, and its
+    members by session (session_counts over the sessions fitted)."""
     rows = []
     for label in sorted(assigned["class"].unique()):
         chosen = (assigned["class"] == label).to_numpy()
         members = units[chosen]
-        interval = stats.binomtest(len(members), len(units)).proportion_ci(method="exact")
         row = {
             "analysis": analysis, "area": area, "class": int(label), "units": len(members),
-            "share": len(members) / len(units), "share_low": float(interval.low), "share_high": float(interval.high),
+            "share": len(members) / len(units),
             "trough_to_peak_min_ms": float(members.trough_to_peak_ms.min()),
             "trough_to_peak_max_ms": float(members.trough_to_peak_ms.max()),
             "uncertain_units": int(assigned["uncertain"][chosen].sum()),
@@ -375,6 +362,21 @@ def class_summary(analysis, area, units, assigned, sessions):
         row["median_lvr"] = float(members.lvr.median())
         row["median_snr"] = float(members.snr.median())
         row["by_session"] = session_counts(members, sessions)
+        rows.append(row)
+    return rows
+
+
+def dip_rows(table, masks, areas):
+    """One row per analysed area: its main units with a trough-to-peak, and Hartigan's dip test of
+    one peak in their trough-to-peak (ms), whatever analysis fits them. The dip and its p are
+    empty where the area has fewer than MIN_DIP_UNITS such units."""
+    rows = []
+    for area in areas:
+        members = masks[MAIN] & in_area(table, area) & table.trough_to_peak_ms.notna()
+        widths = table.trough_to_peak_ms[members].to_numpy()
+        row = {"area": area, "units": len(widths), "dip": np.nan, "dip_p": np.nan}
+        if len(widths) >= MIN_DIP_UNITS:
+            row["dip"], row["dip_p"] = dip_test(widths)
         rows.append(row)
     return rows
 
@@ -542,9 +544,9 @@ def pca_labels(main_units, unit_table):
 
 def main(sessions):
     """Fit and read both analyses in every analysed area of the listed sessions, on the main and
-    the strict units, with the scaling taken over the main units of those areas. Writes the tables
-    and the model file first and the figures after them. Stops, after the figures, if a table had
-    to be written under another name."""
+    the strict units, with the scaling taken over the main units of those areas, and take the dip
+    test of each area's trough-to-peak. Writes the tables and the model file first and the figures
+    after them. Stops, after the figures, if a table had to be written under another name."""
     threadpool_limits(1)  # one thread, so that a fit gives the same numbers in every process
     settings, adopted = adopted_settings()
     table = load_table(sessions)
@@ -603,6 +605,7 @@ def main(sessions):
         (write_table(reading_rows, READING_COLUMNS, OUTPUT_DIR / "class_readings.csv"), "class_readings.csv"),
         (write_table(unit_table, UNIT_COLUMNS, OUTPUT_DIR / "class_units.csv"), "class_units.csv"),
         (write_table(summary_rows, summary_columns(), OUTPUT_DIR / "class_summary.csv"), "class_summary.csv"),
+        (write_table(dip_rows(table, masks, areas), DIP_COLUMNS, OUTPUT_DIR / "class_dip.csv"), "class_dip.csv"),
     ]
     with open(OUTPUT_DIR / "class_model.json", "w", encoding="utf-8") as f:
         json.dump(model, f, indent=1)

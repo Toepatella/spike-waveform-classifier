@@ -11,7 +11,7 @@ def made_up_halves(units, noise, seed):
     """The half-template features of `units` made-up units of the area "PFC": each feature's odd
     and even values are one value per unit plus noise of the given SD."""
     rng = np.random.default_rng(seed)
-    table = pd.DataFrame({"unit_id": np.arange(units), "area": "PFC", "trough_to_peak_ms": rng.uniform(0.2, 0.8, units)})
+    table = pd.DataFrame({"unit_id": np.arange(units), "area": "PFC"})
     for name in FEATURES:
         true_values = rng.normal(0.0, 1.0, units)
         table[name + "_odd"] = true_values + rng.normal(0.0, noise, units)
@@ -42,7 +42,6 @@ def test_an_area_without_units_gives_empty_rows(monkeypatch):
     assert len(rows) == 2 * len(FEATURES)
     assert (rows.units == 0).all()
     assert rows.reliability.isna().all()
-    assert rows.broad_peak_moved_share.isna().all()
     one_unit = made_up_halves(1, 0.1, 3)
     rows = pd.DataFrame(reliability.reliability_rows("made up", "PFC", one_unit))
     assert (rows.units == 1).all()

@@ -3,7 +3,6 @@
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from scipy import stats
 
 from load_data import CURATION_DIR, OUTPUT_DIR, area_of, load_analyzer, load_area_limits, load_metrics
 from sessions import SESSIONS, session_from_command_line
@@ -20,18 +19,6 @@ STRICT_CONTAMINATION = 0.1  # strict check (good_strict): at most this
 MIN_SPIKES = 500  # need more than this; the average waveforms use up to 500 random spikes
 MIN_SNR = 3  # spike clearly above the channel's noise...
 MIN_AMPLITUDE_UV = 30  # ...or bigger than this (uV), so big units on noisy channels still count
-
-# Lower bound of rp_contamination, not part of the rule: the lower end of its exact 95% interval.
-# For a unit below MAX_CONTAMINATION it can exceed 0.20 only with many spikes (from about 7,600 in
-# a 52-minute session).
-REFRACTORY_MS = 1.0  # rp_violations: spike pairs at most this far apart
-CENSOR_MS = 0.2  # spikes closer than this within a unit were removed as duplicates
-INTERVAL_LEVEL = 0.95  # exact (Garwood) Poisson interval on rp_violations
-
-# Near-limit sensitivity, not part of the rule: the area limits are estimates, so units just above
-# the top of the white matter may be white-matter units.
-NEAR_LIMIT_UM = 100
-WHITE_MATTER = "White Matter"
 
 # Duplicates: near-identical templates. One neuron split in two never fires twice within
 # ~1 ms, so their cross-correlogram has a gap at zero lag. Keep one unit per neuron.
@@ -76,41 +63,6 @@ def get_polarity(templates):
         else:
             polarity.append("positive")
     return polarity
-
-
-def contamination_from_pairs(num_pairs, num_spikes, total_samples, fs):
-    """Share of spikes from other neurons, c, implied by a number of refractory pairs (the count
-    itself, or an end of its confidence interval), by the rp_contamination formula
-    pairs = c (2 - c) N^2 (t_r - t_c) / (T - 2 N t_c), with N spikes, T samples in the recording,
-    and t_r and t_c the refractory and censored periods in samples."""
-    t_r = round(REFRACTORY_MS * fs / 1000)
-    t_c = round(CENSOR_MS * fs / 1000)
-    # the pairs expected if every spike came from other neurons (c = 1)
-    pairs_if_all_stray = num_spikes**2 * (t_r - t_c) / (total_samples - 2 * num_spikes * t_c)
-    ratio = num_pairs / pairs_if_all_stray
-    if ratio >= 1:
-        return 1.0
-    return 1 - np.sqrt(1 - ratio)  # c (2 - c) = ratio, solved for c
-
-
-def contamination_lower_bound(num_pairs, num_spikes, total_samples, fs):
-    """Lower end of the 95% confidence interval of rp_contamination: the lowest Poisson mean
-    consistent with the pair count, put through the same formula. 0 for a unit with no pairs."""
-    if num_pairs == 0:
-        return 0.0
-    # Garwood (1936): the lowest Poisson mean consistent with num_pairs at 95% is half the 2.5%
-    # point of a chi-square distribution with 2 x num_pairs degrees of freedom
-    lowest_mean_pairs = stats.chi2.ppf((1 - INTERVAL_LEVEL) / 2, 2 * num_pairs) / 2
-    return contamination_from_pairs(lowest_mean_pairs, num_spikes, total_samples, fs)
-
-
-def near_white_matter(depth_um, limits):
-    """True for a unit outside the white matter within NEAR_LIMIT_UM above its top. Always False on
-    a probe with no white-matter limit."""
-    if WHITE_MATTER not in limits:
-        return False
-    top = limits[WHITE_MATTER]
-    return top < depth_um <= top + NEAR_LIMIT_UM
 
 
 def refractory_gap(correlogram, lag_ms):
@@ -185,12 +137,12 @@ def choose_keeper(members, passes, passes_strict, num_spikes):
     return max(candidates, key=lambda k: num_spikes[k])
 
 
-def one_piece_per_neuron(groups, passes, passes_strict, num_spikes):
+def one_piece_per_neuron(groups, passes, num_spikes):
     """For one version of the rule: True for each unit that passes it, except that each split neuron
-    keeps only one piece, chosen by choose_keeper among the pieces that pass this version."""
+    keeps only one piece: of the pieces that pass this version, the one with the most spikes."""
     kept = list(passes)
     for members in groups:
-        keeper = choose_keeper(members, passes, passes_strict, num_spikes)
+        keeper = choose_keeper(members, passes, passes, num_spikes)
         for k in members:
             if k != keeper:
                 kept[k] = False
@@ -234,28 +186,12 @@ def build_unit_table(session, probe):
     metrics = load_metrics(session, probe).loc[analyzer.unit_ids]  # same unit order as the analyzer
     unit_ids = list(metrics.index)
     num_spikes = metrics.num_spikes.values
-    rp_violations = metrics.rp_violations.values
-    total_samples = analyzer.get_total_samples()
-    fs = analyzer.sampling_frequency
     depth = analyzer.get_extension("unit_locations").get_data()[:, 1]  # y: position along the probe (um)
     limits = load_area_limits(session, probe)
     templates = analyzer.get_extension("templates").get_data(operator="average")  # units x time x channels
     similarity = analyzer.get_extension("template_similarity").get_data()  # units x units
     ccgs, bins = analyzer.get_extension("correlograms").get_data()  # units x units x 1 ms bins
     lag_ms = (bins[:-1] + bins[1:]) / 2  # centre of each bin
-
-    # Each unit's own refractory gap, from its autocorrelogram (its correlogram with itself).
-    # Descriptive only, not part of the rule.
-    acg_gap = []
-    for k in range(len(unit_ids)):
-        gap, baseline = refractory_gap(ccgs[k, k], lag_ms)
-        acg_gap.append(gap)
-
-    # The lower end of each unit's contamination interval, from its refractory pairs
-    rp_contamination_lower = []
-    for k in range(len(unit_ids)):
-        bound = contamination_lower_bound(rp_violations[k], num_spikes[k], total_samples, fs)
-        rp_contamination_lower.append(bound)
 
     same_neuron_pairs, possible_duplicate_of = find_duplicate_pairs(
         similarity, ccgs, lag_ms, num_spikes, unit_ids
@@ -268,13 +204,10 @@ def build_unit_table(session, probe):
         "phy_cluster_id": analyzer.get_sorting_property("original_cluster_id"),
         "area": [area_of(d, limits) for d in depth],
         "depth_um": depth,
-        "near_wm_limit": [near_white_matter(d, limits) for d in depth],
         "num_spikes": num_spikes,
         "firing_rate": metrics.firing_rate.values,  # spikes per second over the session
         "rp_contamination": metrics.rp_contamination.values,
-        "rp_contamination_lower": rp_contamination_lower,  # lower end of its exact 95% interval; not in the rule
-        "rp_violations": rp_violations,  # spike pairs 0.2-1 ms apart
-        "acg_gap": acg_gap,
+        "rp_violations": metrics.rp_violations.values,  # spike pairs 0.2-1 ms apart
         "isi_violations_ratio": metrics.isi_violations_ratio.values,
         "snr": metrics.snr.values,
         "amplitude_median": metrics.amplitude_median.values,  # biggest deflection of the average spike (uV)
@@ -299,10 +232,6 @@ def build_unit_table(session, probe):
     passes_strict = (
         strict_contamination & passes.spikes & passes.snr_or_amplitude & passes.manual_review
     ).values
-    # SNR-only check: the same rule with SNR at least 3 alone, without the amplitude clause
-    passes_snr_only = (
-        passes.contamination & passes.spikes & (table.snr >= MIN_SNR) & passes.manual_review
-    ).values
 
     # Split neurons: keep one piece of each and mark the others as copies of it
     groups = group_split_neurons(same_neuron_pairs, len(table))
@@ -326,13 +255,7 @@ def build_unit_table(session, probe):
     table["fail_reason"] = fail_reason
     table["good"] = ~fails.any(axis=1)
     # Strict check: good at the 0.1 cut, with one piece per split neuron among the pieces that pass it
-    table["good_strict"] = one_piece_per_neuron(groups, passes_strict, passes_strict, num_spikes)
-    # SNR-only check: one piece per split neuron, chosen among the pieces that pass it. (The main
-    # keeper can pass only through the amplitude clause while other pieces pass this check, so the
-    # main keeper can't be reused here.)
-    table["good_snr_only"] = one_piece_per_neuron(
-        groups, passes_snr_only, passes_strict & passes_snr_only, num_spikes
-    )
+    table["good_strict"] = one_piece_per_neuron(groups, passes_strict, num_spikes)
     return table
 
 
@@ -372,16 +295,15 @@ def plot_histograms(units, session):
 
 def print_summary(units):
     """Per area: units, good units and main-analysis units (good and downward), the main analysis
-    under the strict and SNR-only checks, and the units the review file excluded."""
+    under the strict check, and the units the review file excluded."""
     for (probe, area), group in units.groupby(["probe", "area"]):
         good = group[group.good]
         main_units = group[group.main_analysis]
         strict = group[group.main_analysis_strict]
-        snr_only = group[group.main_analysis_snr_only]
         excluded = group[group.review_verdict == "exclude"]
         print(
             f"{probe} {area:13}  units {len(group):3}  good {len(good):3}  main analysis {len(main_units):3}  "
-            f"strict check {len(strict):3}  SNR only {len(snr_only):3}  excluded by review {len(excluded):2}"
+            f"strict check {len(strict):3}  excluded by review {len(excluded):2}"
         )
 
 
@@ -409,7 +331,6 @@ def main(session):
     # don't fit them. They stay in the table but out of the main analysis.
     units["main_analysis"] = units.good & (units.polarity == "negative")
     units["main_analysis_strict"] = units.good_strict & (units.polarity == "negative")
-    units["main_analysis_snr_only"] = units.good_snr_only & (units.polarity == "negative")
     units.to_csv(OUTPUT_DIR / f"good_cells_{session}.csv", index=False)
     plot_histograms(units, session)
     print_summary(units)

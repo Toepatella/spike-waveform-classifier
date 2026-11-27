@@ -67,8 +67,8 @@ def run_on_red_and_blue(tmp_path, monkeypatch, sessions):
 
 def test_each_session_is_left_out_where_the_others_can_fit_two_classes(tmp_path, monkeypatch):
     """Two features need 33 units. Fitted on red (PFC 50, CA3 35, DG 35; OFC 15 is too few) three
-    areas of blue are scored; fitted on blue only PFC (40) is, and four features need 87 anywhere.
-    A row holds the two groups' shares and the gain with its interval, and nothing else."""
+    areas of blue are scored; fitted on blue only PFC (40) is. A row holds the two groups' shares
+    and the gain with its interval, and nothing else."""
     write_red_and_blue(tmp_path)
     table = run_on_red_and_blue(tmp_path, monkeypatch, list(RED_AND_BLUE))
     assert list(table.columns) == held_out.COLUMNS

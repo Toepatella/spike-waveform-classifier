@@ -11,23 +11,21 @@ import sys
 
 import numpy as np
 import pandas as pd
-from scipy import optimize, stats
+from scipy import stats
 from sklearn.mixture import GaussianMixture
 from threadpoolctl import threadpool_limits
 
 from class_calibration import cells as planned_cells
 from features import FEATURES, waveform_features
-from good_cells import contamination_from_pairs
 from load_data import OUTPUT_DIR, PROJECT_DIR, chain_steps, load_analyzer, load_broadband_provenance
 from sessions import SESSIONS
 
 # Copies of the tables as they were when the analysis was reviewed (commit 5ac91a4)
 REVIEWED_DIR = PROJECT_DIR / "reference" / "reviewed_5ac91a4"
 FORMULA_TOLERANCE = 1e-12
-BOUND_TOLERANCE = 1e-9
 CLASS_TOLERANCE = 1e-8  # for probabilities, distances and scores recomputed from the saved model
 P_RELATIVE_TOLERANCE = 1e-6  # p-values are compared to six significant digits
-P_COLUMNS = ["p"]
+P_COLUMNS = ["p", "p_holm"]
 
 # The rules' numbers as the README and methods.md state them, written out here rather than
 # imported, so that a change to them in the code under test makes a check fail
@@ -36,15 +34,17 @@ STRICT_CONTAMINATION_CUT = 0.1
 MIN_SPIKES = 500
 MIN_SNR = 3
 MIN_AMPLITUDE_UV = 30
+REFRACTORY_MS = 1.0  # rp_violations: spike pairs at most this far apart...
+CENSOR_MS = 0.2  # ...and at least this far, closer spikes having been removed as duplicates
 NARROW_CUT_MS = 0.40
-LIKELY_CONTAMINATED_CUT = 0.20
 LVR_R_MS = 5.0
-PEAK_MOVE_MS = 0.1  # a broad unit's peak time has moved if its trough-to-peak differs by this between the halves
 
 ANALYSIS_FEATURES = {
     "two_feature": ["trough_to_peak_ms", "peak_decay_ms"],
     "four_feature": ["trough_to_peak_ms", "half_width_ms", "peak_trough_ratio", "recovery_slope"],
 }
+# The analysis whose classes are compared in firing rate and fitted with each session left out
+COMPARED_ANALYSIS = "two_feature"
 DOWNWARD_SLOPES = ["fall_slope", "recovery_slope"]  # their log is taken of their size
 TESTED_VERSIONS = ["main", "strict check"]  # the versions that are fitted
 UNCERTAIN_BELOW = 0.9  # a unit is uncertain if the probability of its class is under this
@@ -68,10 +68,7 @@ GATING_REPEATS = 300
 MAX_FALSE_CALLS = 21
 # statement column -> (calibration truth, the calibration column that counts its detections)
 DETECTION_TRUTHS = {
-    "detect_two_at_3_sd": ("two_at_3.0", "two_classes"),
     "detect_two_at_4_sd": ("two_classes", "two_classes"),
-    "detect_two_at_5_sd": ("two_at_5.0", "two_classes"),
-    "detect_20_percent_third_at_3_sd": ("third_20_at_3", "more_than_two"),
     "detect_20_percent_third_at_4_sd": ("third_20_at_4", "more_than_two"),
 }
 
@@ -140,32 +137,28 @@ def split_neurons(table):
 
 
 def check_good_cells(session):
-    """The good-cell decision and the three versions of the main analysis, recounted from the
+    """The good-cell decision and the two versions of the main analysis, recounted from the
     measures in the unit table. A unit passes with rp_contamination below 0.5 (at most 0.1 in the
     strict check), more than 500 spikes, SNR at least 3 or a largest template deflection
-    (amplitude_median) above 30 uV (SNR alone in the SNR-only check), and no "exclude" verdict; each split neuron keeps one piece; the main
-    analysis is the good units that go downward."""
+    (amplitude_median) above 30 uV, and no "exclude" verdict; each split neuron keeps one piece;
+    the main analysis is the good units that go downward."""
     name = "good cells"
     units = pd.read_csv(OUTPUT_DIR / f"good_cells_{session}.csv")
     problems = []
     for probe, table in units.groupby("probe", sort=False):
         common = (table.num_spikes > MIN_SPIKES) & (table.review_verdict != "exclude")
-        high_snr = table.snr >= MIN_SNR
-        snr_or_amplitude = high_snr | (table.amplitude_median > MIN_AMPLITUDE_UV)
+        snr_or_amplitude = (table.snr >= MIN_SNR) | (table.amplitude_median > MIN_AMPLITUDE_UV)
         below_cut = table.rp_contamination < MAIN_CONTAMINATION_CUT
         passes = (below_cut & common & snr_or_amplitude).to_numpy()
         passes_strict = ((table.rp_contamination <= STRICT_CONTAMINATION_CUT) & common & snr_or_amplitude).to_numpy()
-        passes_snr_only = (below_cut & common & high_snr).to_numpy()
         neurons = split_neurons(table)
         spikes = table.num_spikes.to_numpy()
         downward = (table.polarity == "negative").to_numpy()
         good = one_piece_each(passes, passes_strict, spikes, neurons)
         good_strict = one_piece_each(passes_strict, passes_strict, spikes, neurons)
-        good_snr_only = one_piece_each(passes_snr_only, passes_strict & passes_snr_only, spikes, neurons)
         expected = {
-            "good": good, "good_strict": good_strict, "good_snr_only": good_snr_only,
+            "good": good, "good_strict": good_strict,
             "main_analysis": good & downward, "main_analysis_strict": good_strict & downward,
-            "main_analysis_snr_only": good_snr_only & downward,
         }
         for column, values in expected.items():
             if marks(table[column]) != [bool(value) for value in values]:
@@ -173,44 +166,34 @@ def check_good_cells(session):
     return problems_result(name, problems, f"{len(units)} units recounted")
 
 
-def chance_above_count(mean, count):
-    """P(X >= count) for a Poisson count X with this mean, minus 2.5%."""
-    return stats.poisson.sf(count - 1, mean) - 0.025
+def contamination_from_pairs(num_pairs, num_spikes, total_samples, fs):
+    """The share of spikes from other neurons, c, that a unit's refractory pairs imply by the
+    rp_contamination formula pairs = c (2 - c) N^2 (t_r - t_c) / (T - 2 N t_c), with N spikes, T
+    samples in the recording, and t_r and t_c the refractory and censored periods in samples."""
+    t_r = round(REFRACTORY_MS * fs / 1000)
+    t_c = round(CENSOR_MS * fs / 1000)
+    pairs_if_all_stray = num_spikes**2 * (t_r - t_c) / (total_samples - 2 * num_spikes * t_c)
+    ratio = num_pairs / pairs_if_all_stray
+    if ratio >= 1:
+        return 1.0
+    return 1 - np.sqrt(1 - ratio)  # c (2 - c) = ratio, solved for c
 
 
-def garwood_lower_mean(count):
-    """The lowest Poisson mean consistent with a count at 95%: the mean at which a count this large
-    or larger has a 2.5% chance, found by root-finding rather than the chi-square formula used in
-    good_cells.py. 0 for a count of 0."""
-    if count == 0:
-        return 0.0
-    return optimize.brentq(chance_above_count, 1e-12, count, args=(count,))
-
-
-def check_lower_bound(session, analyzers):
-    """The rp_contamination formula reproduces the stored rp_contamination from each unit's pair
-    count, and rp_contamination_lower equals the formula applied to an independently found lower
-    end of the pair count's 95% interval."""
-    name = "contamination formula and lower bound"
+def check_contamination_formula(session, analyzers):
+    """The stored rp_contamination of every unit, which the good-cell rule cuts, follows from its
+    refractory pairs (rp_violations), its spikes and the recording's length by the formula with the
+    1 ms refractory and 0.2 ms censored periods that the README states."""
+    name = "contamination formula"
     units = pd.read_csv(OUTPUT_DIR / f"good_cells_{session}.csv")
-    # np.maximum carries a NaN through, so a missing value makes the check fail
-    formula_difference = 0.0
-    bound_difference = 0.0
+    largest = 0.0  # np.maximum carries a NaN through, so a missing value makes the check fail
     for unit in units.itertuples():
         analyzer = analyzers[unit.probe]
-        total_samples = analyzer.get_total_samples()
-        fs = analyzer.sampling_frequency
-        estimate = contamination_from_pairs(unit.rp_violations, unit.num_spikes, total_samples, fs)
-        formula_difference = np.maximum(formula_difference, abs(estimate - unit.rp_contamination))
-        lowest_mean = garwood_lower_mean(int(unit.rp_violations))
-        bound = contamination_from_pairs(lowest_mean, unit.num_spikes, total_samples, fs)
-        bound_difference = np.maximum(bound_difference, abs(bound - unit.rp_contamination_lower))
-    passed = formula_difference <= FORMULA_TOLERANCE and bound_difference <= BOUND_TOLERANCE
-    detail = (
-        f"largest difference from rp_contamination {formula_difference:.1e}; "
-        f"from the recomputed lower bound {bound_difference:.1e}"
-    )
-    return print_result(name, passed, detail)
+        estimate = contamination_from_pairs(
+            unit.rp_violations, unit.num_spikes, analyzer.get_total_samples(), analyzer.sampling_frequency
+        )
+        largest = np.maximum(largest, abs(estimate - unit.rp_contamination))
+    detail = f"largest difference from rp_contamination {largest:.1e}"
+    return print_result(name, largest <= FORMULA_TOLERANCE, detail)
 
 
 def check_features_table(session, analyzers):
@@ -352,9 +335,8 @@ def half_features(analyzer, unit_id, channel):
 def check_reliability(session, analyzers):
     """The split-half reliability table of one session, recounted from the stored
     spikes: one row per analysed area and feature, with the main units measured in both halves,
-    the Spearman correlation between the halves, that correlation corrected to a full template
-    (2r / (1 + r)), the area's broad units and the share of them whose trough-to-peak differs by
-    0.1 ms or more between the halves. Skipped if there is no table."""
+    the Spearman correlation between the halves and that correlation corrected to a full template
+    (2r / (1 + r)). Skipped if there is no table."""
     name = "feature reliability"
     path = OUTPUT_DIR / f"feature_reliability_{session}.csv"
     if not path.exists():
@@ -366,7 +348,7 @@ def check_reliability(session, analyzers):
     problems = []
     rows_expected = 0
     for probe, areas in SESSIONS[session]["probes"].items():
-        halves = {}  # area -> one (odd, even, trough-to-peak of the full template) per main unit
+        halves = {}  # area -> one (odd, even) per main unit
         for area in areas:
             halves[area] = []
         chosen = units.main_analysis & (units.probe == probe) & units.area.isin(areas)
@@ -374,14 +356,8 @@ def check_reliability(session, analyzers):
             unit = units.iloc[position]
             measured = features.iloc[position]  # the feature table's rows match the unit table's
             odd, even = half_features(analyzers[probe], unit.unit_id, int(measured.channel))
-            halves[unit.area].append((odd, even, measured.trough_to_peak_ms))
+            halves[unit.area].append((odd, even))
         for area in areas:
-            broad = [(odd, even) for odd, even, width in halves[area] if width >= NARROW_CUT_MS]
-            moved = np.nan
-            if len(broad) > 0:
-                moved = float(np.mean([
-                    abs(odd["trough_to_peak_ms"] - even["trough_to_peak_ms"]) >= PEAK_MOVE_MS for odd, even in broad
-                ]))
             for feature in FEATURES:
                 rows_expected += 1
                 label = f"{probe} {area} {feature}"
@@ -389,15 +365,14 @@ def check_reliability(session, analyzers):
                 if len(found) != 1:
                     problems.append(f"{label}: {len(found)} rows")
                     continue
-                pairs = [(odd[feature], even[feature]) for odd, even, width in halves[area]]
+                pairs = [(odd[feature], even[feature]) for odd, even in halves[area]]
                 pairs = [pair for pair in pairs if not (pd.isna(pair[0]) or pd.isna(pair[1]))]
                 correlation = np.nan
                 if len(pairs) >= 2:
                     correlation = stats.spearmanr([pair[0] for pair in pairs], [pair[1] for pair in pairs]).statistic
                 expected = {
                     "units": len(pairs), "halves_correlation": correlation,
-                    "reliability": 2 * correlation / (1 + correlation), "broad_units": len(broad),
-                    "broad_peak_moved_share": moved,
+                    "reliability": 2 * correlation / (1 + correlation),
                 }
                 for column in differing_cells(found.iloc[0].to_dict(), expected, 1e-9):
                     problems.append(f"{label}: {column}")
@@ -406,18 +381,12 @@ def check_reliability(session, analyzers):
     return problems_result(name, problems, f"{rows_expected} rows recounted from the stored spikes")
 
 
-def version_masks(units, features):
-    """The units of each reporting version, as name -> True/False per row of the unit table, whose
-    rows match the feature table's."""
-    in_main = units.main_analysis
+def version_masks(units):
+    """The units of each reporting version, as name -> True/False per row of the unit table: the
+    main analysis and its strict check."""
     return {
-        "main": in_main,
+        "main": units.main_analysis,
         "strict check": units.main_analysis_strict,
-        "SNR-only check": units.main_analysis_snr_only,
-        # a unit without a lower bound is not above the cut, so it stays
-        "main without likely contaminated": in_main & ~(units.rp_contamination_lower > LIKELY_CONTAMINATED_CUT),
-        "main without near white matter": in_main & ~units.near_wm_limit,
-        "main without Bombcell non-somatic": in_main & ~features.bombcell_non_somatic,
     }
 
 
@@ -428,7 +397,7 @@ def check_report(session):
     units = pd.read_csv(OUTPUT_DIR / f"good_cells_{session}.csv")
     features = pd.read_csv(OUTPUT_DIR / f"features_{session}.csv")
     shares = pd.read_csv(OUTPUT_DIR / f"narrow_shares_{session}.csv")
-    masks = version_masks(units, features)
+    masks = version_masks(units)
     rows_expected = 0
     mismatches = []
     for version, members in masks.items():
@@ -539,7 +508,7 @@ def load_tables(sessions):
     units = pd.concat(unit_tables, ignore_index=True)
     features = pd.concat(feature_tables, ignore_index=True)
     firing = pd.concat(firing_tables, ignore_index=True)
-    masks = version_masks(units, features)
+    masks = version_masks(units)
     keys = unit_keys(units)
     units.index = keys
     features.index = keys
@@ -1099,9 +1068,9 @@ def check_class_readings(sessions):
     fitted: its units and those lacking a feature; its numbers of classes by BIC and by ICL are
     those of the fits table; its valley ratios follow from its saved mixtures; its readings follow
     from its numbers under the adopted setting, a third class waiting for the intermediate-class
-    check; the count of settings that give two classes follows from the same numbers; and each
-    detection rate and calibrated size is the calibration's at the nearest planned size. The
-    p-values and the stability numbers are not recounted: that needs the simulations run again."""
+    check; and each detection rate and calibrated size is the calibration's at the nearest planned
+    size. The p-values and the stability numbers are not recounted: that needs the simulations run
+    again."""
     name = "class readings"
     readings = pd.read_csv(OUTPUT_DIR / "class_readings.csv")
     empty_text(readings, ["failed_condition"])
@@ -1160,12 +1129,6 @@ def check_class_readings(sessions):
                 reading_1, reading_2, failed = expected_readings(row, row.level, row.valley_limit, "pending")
                 if [row.reading_1, row.reading_2, row.failed_condition] != [reading_1, reading_2, failed]:
                     problems.append(f"{label}: readings")
-                two_classes = 0
-                for level, valley_limit in SETTINGS:
-                    if expected_readings(row, level, valley_limit, "pending")[0] == "two classes":
-                        two_classes += 1
-                if row.settings_two_classes != two_classes:
-                    problems.append(f"{label}: settings_two_classes")
     return problems_result(name, problems, f"{len(readings)} readings re-derived")
 
 
@@ -1235,10 +1198,25 @@ def difference_row_expected(values, labels):
     return expected
 
 
+def holm_adjusted(p_values):
+    """Holm's adjustment of a family of p values, written separately from class_outside.holm: in
+    the family's order from the smallest p, the k-th of m times m - k + 1, capped at 1; each p gets
+    the largest such value up to its own place."""
+    ordered = sorted(p_values)
+    stepped = []
+    for k, p in enumerate(ordered):
+        stepped.append(min(1.0, (len(ordered) - k) * p))
+    adjusted = []
+    for p in p_values:
+        adjusted.append(max(stepped[: ordered.index(p) + 1]))
+    return adjusted
+
+
 def check_class_differences(sessions):
-    """The differences between classes, recounted for rate, LvR and SNR in every main fit with two
-    or more classes, from each unit's class under the saved mixtures: number of classes, units,
-    medians, AUC (counted pair by pair) and the test across the classes."""
+    """The differences between classes, recounted for firing rate in every main fit of the compared
+    analysis with two or more classes, from each unit's class under the saved mixtures: number of
+    classes, units, medians, AUC (counted pair by pair), the test across the classes and its p
+    adjusted by Holm's method for all the tests of the table."""
     name = "class differences"
     differences = pd.read_csv(OUTPUT_DIR / "class_differences.csv")
     empty_text(differences, ["test"])
@@ -1246,30 +1224,29 @@ def check_class_differences(sessions):
     with open(OUTPUT_DIR / "class_model.json", encoding="utf-8") as f:
         model = json.load(f)
     units, features, firing, masks = load_tables(sessions)
-    sources = {"rate_hz": firing, "lvr": firing, "snr": units}
     problems = []
-    checked = 0
-    for analysis in ANALYSIS_FEATURES:
-        for area in analysed_areas(sessions):
-            found = version_classes(model, fits, units, features, masks, analysis, area, "main")
-            if found is None or found["chosen"] < 2:
-                continue
-            for variable, source in sources.items():
-                label = f"{analysis} {area} {variable}"
-                rows = differences[
-                    (differences.analysis == analysis) & (differences.area == area) & (differences.variable == variable)
-                ]
-                if len(rows) != 1:
-                    problems.append(f"{label}: {len(rows)} rows")
-                    continue
-                checked += 1
-                values = source[variable][found["keys"]].to_numpy(dtype=float)
-                expected = difference_row_expected(values, found["labels"])
-                for column in differing_cells(rows.iloc[0].to_dict(), expected, CLASS_TOLERANCE):
-                    problems.append(f"{label}: {column}")
-    if len(differences) != checked:
+    recounted = []  # (label, the table's row, its expected values) of each row found
+    for area in analysed_areas(sessions):
+        found = version_classes(model, fits, units, features, masks, COMPARED_ANALYSIS, area, "main")
+        if found is None or found["chosen"] < 2:
+            continue
+        label = f"{COMPARED_ANALYSIS} {area} rate_hz"
+        rows = differences[
+            (differences.analysis == COMPARED_ANALYSIS) & (differences.area == area) & (differences.variable == "rate_hz")
+        ]
+        if len(rows) != 1:
+            problems.append(f"{label}: {len(rows)} rows")
+            continue
+        values = firing.rate_hz[found["keys"]].to_numpy(dtype=float)
+        recounted.append((label, rows.iloc[0].to_dict(), difference_row_expected(values, found["labels"])))
+    adjusted = holm_adjusted([expected["p"] for label, row, expected in recounted])
+    for (label, row, expected), p_holm in zip(recounted, adjusted):
+        expected["p_holm"] = p_holm
+        for column in differing_cells(row, expected, CLASS_TOLERANCE):
+            problems.append(f"{label}: {column}")
+    if len(differences) != len(recounted):
         problems.append("the table holds other rows than those recounted")
-    return problems_result(name, problems, f"{checked} rows of rate, LvR and SNR recounted")
+    return problems_result(name, problems, f"{len(recounted)} rows of firing rate recounted")
 
 
 def narrower_first(numbers, points, width):
@@ -1315,9 +1292,9 @@ def held_out_expected(fitted_points, left_out_points, width, seed):
 
 def check_held_out(sessions):
     """The held-out table, recounted with this file's own fits. It holds a row for each listed
-    session, analysis and area of the other sessions where those sessions have enough main units
-    for two classes and the left-out session has main units with every feature, and no other row.
-    Each row's unit counts, class shares, mean gain and interval are recounted."""
+    session and area of the other sessions, in the compared analysis, where those sessions have
+    enough main units for two classes and the left-out session has main units with every feature,
+    and no other row. Each row's unit counts, class shares, mean gain and interval are recounted."""
     name = "held-out check"
     table = pd.read_csv(OUTPUT_DIR / "held_out.csv")
     problems = []
@@ -1332,30 +1309,30 @@ def check_held_out(sessions):
         left_out_tables = load_tables([left_out])
         scaling = scaling_recount(fitted[0], fitted[1], fitted[3])
         areas = analysed_areas(others)
-        for analysis_place, (analysis, names) in enumerate(ANALYSIS_FEATURES.items()):
-            for area_place, area in enumerate(areas):
-                label = f"{analysis} {area} without {left_out}"
-                rows = table[
-                    (table.analysis == analysis) & (table.area == area) & (table.left_out_session == left_out)
-                ]
-                fitted_keys = version_keys(fitted[0], fitted[1], fitted[3], analysis, area, "main")
-                left_out_keys = version_keys(left_out_tables[0], left_out_tables[1], left_out_tables[3], analysis, area, "main")
-                if 2 not in eligible_counts(len(fitted_keys), len(names)) or len(left_out_keys) == 0:
-                    if len(rows) != 0:
-                        problems.append(f"{label}: a row where none is due")
-                    continue
-                if len(rows) != 1:
-                    problems.append(f"{label}: {len(rows)} rows")
-                    continue
-                checked += 1
-                seed = 10_000_000 * (analysis_place + 1) + 100_000 * (area_place + 1)
-                expected = held_out_expected(
-                    scaled_points(fitted[1].loc[fitted_keys], names, scaling),
-                    scaled_points(left_out_tables[1].loc[left_out_keys], names, scaling),
-                    fitted[1].trough_to_peak_ms[fitted_keys].to_numpy(dtype=float), seed,
-                )
-                for column in differing_cells(rows.iloc[0].to_dict(), expected, CLASS_TOLERANCE):
-                    problems.append(f"{label}: {column}")
+        analysis = COMPARED_ANALYSIS
+        names = ANALYSIS_FEATURES[analysis]
+        analysis_place = list(ANALYSIS_FEATURES).index(analysis)
+        for area_place, area in enumerate(areas):
+            label = f"{analysis} {area} without {left_out}"
+            rows = table[(table.analysis == analysis) & (table.area == area) & (table.left_out_session == left_out)]
+            fitted_keys = version_keys(fitted[0], fitted[1], fitted[3], analysis, area, "main")
+            left_out_keys = version_keys(left_out_tables[0], left_out_tables[1], left_out_tables[3], analysis, area, "main")
+            if 2 not in eligible_counts(len(fitted_keys), len(names)) or len(left_out_keys) == 0:
+                if len(rows) != 0:
+                    problems.append(f"{label}: a row where none is due")
+                continue
+            if len(rows) != 1:
+                problems.append(f"{label}: {len(rows)} rows")
+                continue
+            checked += 1
+            seed = 10_000_000 * (analysis_place + 1) + 100_000 * (area_place + 1)
+            expected = held_out_expected(
+                scaled_points(fitted[1].loc[fitted_keys], names, scaling),
+                scaled_points(left_out_tables[1].loc[left_out_keys], names, scaling),
+                fitted[1].trough_to_peak_ms[fitted_keys].to_numpy(dtype=float), seed,
+            )
+            for column in differing_cells(rows.iloc[0].to_dict(), expected, CLASS_TOLERANCE):
+                problems.append(f"{label}: {column}")
     if len(table) != checked:
         problems.append("the table holds other rows than those recounted")
     return problems_result(name, problems, f"{checked} rows recounted")
@@ -1492,7 +1469,7 @@ def main():
     for session in sessions:
         analyzers = load_analyzers(session)
         results.append(run_check(check_good_cells, session))
-        results.append(run_check(check_lower_bound, session, analyzers))
+        results.append(run_check(check_contamination_formula, session, analyzers))
         results.append(run_check(check_features_table, session, analyzers))
         results.append(run_check(check_firing, session, analyzers))
         results.append(run_check(check_report, session))

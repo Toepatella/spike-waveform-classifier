@@ -20,8 +20,8 @@ step alone):
 Then, for the listed sessions together (`uv run <script>.py` runs one step alone):
 
 8. `chain_check.py`: the processing chain of each session listed after the first, against the first session's.
-9. `classes.py`: the fits, their readings, each unit's class, the model file and the figures.
-10. `class_outside.py`: how the classes differ in rate, LvR, SNR, the nine waveform features listed in `methods.md` and position along the probe; the axon-like units in PFC; how far the two analyses agree.
+9. `classes.py`: the fits, their readings, each unit's class, the dip test of each area, the model file and the figures.
+10. `class_outside.py`: how the classes of `two_feature` differ in firing rate and position along the probe; the axon-like units in PFC; how far the two analyses agree.
 11. `held_out.py`: each session left out in turn.
 12. `results.py`: the results as one table and in words.
 
@@ -55,34 +55,23 @@ expected if spikes from other neurons arrived at a steady rate, independent of t
 they rise and fall with the unit's own firing, the score reads high. The expected number grows
 with the square of the firing rate, so a unit below about 0.7 Hz passes only with no such pairs.
 
-`rp_contamination_lower` is the lower end of a 95% confidence interval for `rp_contamination`:
-the lowest Poisson mean of `rp_violations` consistent with the count (Garwood's exact interval),
-put through the same formula. It is not part of the rule; the narrow-share report uses it. A unit
-with `rp_contamination` below 0.5 can have `rp_contamination_lower` above 0.20 only with many spikes: about 7,600 or more (2.4 Hz) in
-the 52-minute 2026-07-21 session.
-
-`acg_gap` (pairs under 1 ms apart relative to 10–25 ms apart, from the autocorrelogram) and
-`nn_hit_rate` (separation from neighbouring units in PCA space, which falls with spike size) are
-in the table but not used in the rule.
+`nn_hit_rate` (separation from neighbouring units in PCA space, which falls with spike size) is in
+the table but not used in the rule.
 
 Positive-going (upward) spikes are likely axonal, so they stay in the table but are left out of
 the main analysis. Units with `presence_ratio` below 0.5 (`low_presence`: silent for long
 stretches, not just slow) are kept; no version uses the flag.
 
-`near_wm_limit` marks units outside the white matter within 100 µm above its top. The area limits
-are estimates, so these may be white-matter units. It is not part of the rule.
-
-The main analysis and two checks are columns in `outputs/good_cells_<session>.csv`:
+The main analysis and its strict check are columns in `outputs/good_cells_<session>.csv`:
 
 | Version | Units | Column |
 |---|---|---|
 | Main | good and downward | `main_analysis` |
 | Strict check | as main, but contamination at most 0.1 | `main_analysis_strict` |
-| SNR-only check | as main, but SNR at least 3, without the 30 µV clause | `main_analysis_snr_only` |
 
 Each version keeps one piece of each split neuron. The main version was fixed before the
-waveform-feature analysis. The narrow-share report gives every version; the class analysis fits the
-main and strict versions.
+waveform-feature analysis. The narrow-share report gives both versions, and the class analysis fits
+both.
 
 Figure titles show two IDs. `unit` is SpikeInterface's unit ID and `Phy` is the cluster ID
 in the Phy files. They differ for about half the units.
@@ -166,11 +155,9 @@ the main-analysis units.
 ## Narrow shares
 
 `report.py` gives the share of narrow units (trough-to-peak below 0.40 ms, provisional) per probe
-and area, among units with a trough-to-peak, for six versions: the main analysis, the strict
-check, the SNR-only check, and the main analysis without the units with `rp_contamination_lower`
-above 0.20, without the `near_wm_limit` units, and without the `bombcell_non_somatic` units.
-Columns: `units`, `no_ttp` (units without a trough-to-peak), `narrow`, and `narrow_share` (narrow
-over units with a trough-to-peak).
+and area, among units with a trough-to-peak, for the main analysis and the strict check. Columns:
+`units`, `no_ttp` (units without a trough-to-peak), `narrow`, and `narrow_share` (narrow over units
+with a trough-to-peak).
 
 ## Classes by spike shape
 
@@ -180,17 +167,17 @@ Its tables, in `outputs/`:
 | File | One row per | Holds |
 |---|---|---|
 | `class_fits.csv` | analysis, area, version and number of classes | units, units lacking a feature, parameters, log-likelihood, BIC, ICL, smallest class, whether the fit converged, and the numbers of classes BIC and ICL choose |
-| `class_readings.csv` | analysis, area and version (main or strict) | the two readings, the condition a third component did not meet, `settings_two_classes`, the numbers behind the readings, the dip test, the calibration's detection rates (`detect_...`) and the sizes they come from (`calibrated_units_...`) |
+| `class_readings.csv` | analysis, area and version (main or strict) | the two readings, the condition a third component did not meet, the numbers behind the readings, the calibration's detection rates (`detect_...`) and the sizes they come from (`calibrated_units_...`) |
 | `class_units.csv` | analysis and main unit | its class, the probability of that class, and `uncertain` (that probability is under 0.9) |
-| `class_summary.csv` | analysis, area and class | units, share with an exact 95% interval, trough-to-peak range, units marked `uncertain` (`uncertain_units`), units under 0.40 ms (`narrow_units`), units with a trough half-width under 0.2 ms (`narrow_trough_units`, the only ones Bombcell's non-somatic rule can flag) and units with that shape (`non_somatic_units`), medians of the features, rate, LvR and SNR, and members by session |
+| `class_dip.csv` | analysed area | its main units with a trough-to-peak, and Hartigan's dip test of one peak in their trough-to-peak (ms): the dip and its p, empty with 3 units or fewer |
+| `class_summary.csv` | analysis, area and class | units, share, trough-to-peak range, units marked `uncertain` (`uncertain_units`), units under 0.40 ms (`narrow_units`), units with a trough half-width under 0.2 ms (`narrow_trough_units`, the only ones Bombcell's non-somatic rule can flag) and units with that shape (`non_somatic_units`), medians of the features, rate, LvR and SNR, and members by session |
 | `class_model.json` | | the sessions, the scaling and every fitted mixture of the main and strict versions |
-| `class_differences.csv` | analysis, area and variable | rate, LvR or SNR: the fit's number of classes, the test across them (Mann-Whitney with two, Kruskal-Wallis with more) and its p; narrowest against broadest class: units, medians, AUC with its 95% interval |
-| `class_features.csv` | analysis, area and waveform feature | whether the fit was made on the feature; narrowest against broadest class: units, medians, AUC with its 95% interval |
-| `class_depth.csv` | analysis, area, session and probe | the area's stretch on that probe in that session, from its limits (`area_from_um`, the upper limit of the area below, empty for the lowest area; `area_to_um`, the area's upper limit), and the areas the limits put below and above it (`area_below`, `area_above`, empty where they name none); the units' estimated position along the probe (`depth_um` in `good_cells_<session>.csv`, µm: the y coordinate of the sorting's `unit_locations`, larger further from the tip and so shallower), narrowest against broadest class among the units of that session and probe: units, medians, AUC with its 95% interval, and each class's 25th and 75th percentiles (`low_quartile_1`, `high_quartile_1`, `low_quartile_2`, `high_quartile_2`, empty where that class has no unit there; the medians, the AUC and its interval are empty where either class has none) |
+| `class_differences.csv` | main fit of `two_feature` with two or more classes, and variable (`rate_hz`) | the fit's number of classes, the test across them (Mann-Whitney with two, Kruskal-Wallis with more), its p and its p adjusted by Holm's method for every test of the table (`p_holm`); narrowest against broadest class: units, medians, AUC with its 95% interval |
+| `class_depth.csv` | main fit of `two_feature` with two or more classes, session and probe | the area's stretch on that probe in that session, from its limits (`area_from_um`, the upper limit of the area below, empty for the lowest area; `area_to_um`, the area's upper limit), and the areas the limits put below and above it (`area_below`, `area_above`, empty where they name none); the units' estimated position along the probe (`depth_um` in `good_cells_<session>.csv`, µm: the y coordinate of the sorting's `unit_locations`, larger further from the tip and so shallower), narrowest against broadest class among the units of that session and probe: units, medians, AUC with its 95% interval, and each class's 25th and 75th percentiles (`low_quartile_1`, `high_quartile_1`, `low_quartile_2`, `high_quartile_2`, empty where that class has no unit there; the medians, the AUC and its interval are empty where either class has none) |
 | `class_footprint.csv` | analysis and class, in PFC | units, footprints measured, median decay length, axon-like units and their share |
 | `class_agreement.csv` | area where both analyses found two or more classes | units in both fits, each fit's number of classes, units given the same class (where the numbers are equal; classes paired by their number from the narrowest), adjusted Rand index |
-| `held_out.csv` | analysis, area and left-out session | units and class shares, fitted and left out; the two-over-one gain with its 95% interval |
-| `objective1_results.csv` | analysis and area | the readings, class sizes and shares, differences in rate, LvR and SNR, and axon-like shares above, side by side, with the lowest feature reliability |
+| `held_out.csv` | area and left-out session, in `two_feature` | units and class shares, fitted and left out; the two-over-one gain with its 95% interval |
+| `objective1_results.csv` | analysis and area | the readings, class sizes and shares, the difference in firing rate, and axon-like shares above, side by side, with the lowest feature reliability |
 | `objective1_results.md` | | the results in words |
 
 Figures: `class_map_<analysis>_<area>.png` (features, classes, BIC and ICL, waveforms),

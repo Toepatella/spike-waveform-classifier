@@ -1,6 +1,6 @@
-"""Tests of the differences between classes: the AUC, the test across classes, the footprint decay
-length on made-up footprints, the rows written for a made-up table with a narrow and a broad
-group, depth within each session, and the agreement between the analyses."""
+"""Tests of the differences between classes: the AUC, the test across classes, Holm's adjustment,
+the footprint decay length on made-up footprints, the rows written for a made-up table with a
+narrow and a broad group, depth within each session, and the agreement between the analyses."""
 
 import numpy as np
 import pandas as pd
@@ -19,13 +19,12 @@ def one_column_template(amplitudes):
 
 def classed_table():
     """The made-up unit table (30 narrow and 45 broad units of one area, "PFC") with what the
-    comparisons read: the narrow units fire faster and have short footprints; one unit has no LvR
-    and one broad unit no footprint. Returns the table and each unit's class, from 0."""
+    comparisons read: the narrow units fire faster and have short footprints, and one broad unit
+    has no footprint. Returns the table and each unit's class, from 0."""
     table = made_up_table(1, 30, 45)
     rng = np.random.default_rng(101)
     narrow = np.arange(len(table)) < 30
     table["rate_hz"] = np.where(narrow, rng.uniform(8, 20, len(table)), rng.uniform(0.5, 4, len(table)))
-    table.loc[0, "lvr"] = np.nan
     table["footprint_decay_um"] = np.where(narrow, 29.0, 31.0)  # either side of the 30 um cut
     table.loc[74, "footprint_decay_um"] = np.nan
     return table, np.where(narrow, 0, 1)
@@ -85,6 +84,15 @@ def test_class_differences():
     assert none["test"] == ""
 
 
+def test_holm():
+    """The k-th smallest of m p values is multiplied by m - k + 1, and none falls below the
+    adjusted value of a smaller p."""
+    assert class_outside.holm([0.051, 0.007, 0.049]) == pytest.approx([0.098, 0.021, 0.098])  # 0.051 is raised to 0.098
+    assert class_outside.holm([0.2, 0.6, 0.01, 0.6]) == pytest.approx([0.6, 1.0, 0.04, 1.0])  # tied p values alike
+    assert class_outside.holm([0.4, 0.5]) == [0.8, 0.8]
+    assert class_outside.holm([0.6, 0.7]) == [1.0, 1.0]  # capped at 1
+
+
 def test_footprint_decay_um():
     """Sites 20 um apart in one column, the feature channel in the middle. The amplitude falls to
     1/e (36.8 of 100) between the first and second site upwards and between the second and third
@@ -122,38 +130,24 @@ def test_classed_units_follow_the_order_of_the_class_table():
 
 
 def test_the_rows_of_the_differences_and_the_footprints():
-    """Rate, LvR and SNR each get a row, narrowest class against broadest; the footprint rows count
-    the units with a footprint and those that are axon-like."""
+    """Firing rate gets a row, narrowest class against broadest, with every column of the table
+    but the Holm-adjusted p, which main adds over all the rows; the footprint rows count the units
+    with a footprint and those that are axon-like."""
     table, labels = classed_table()
     rows = class_outside.difference_rows("two_feature", "PFC", table, labels, 0)
-    assert list(rows[0]) == class_outside.DIFFERENCE_COLUMNS
-    by_variable = {row["variable"]: row for row in rows}
-    assert list(by_variable) == ["rate_hz", "lvr", "snr"]
-    assert by_variable["rate_hz"]["test"] == "Mann-Whitney"
-    assert by_variable["rate_hz"]["auc"] == 1.0
-    assert by_variable["rate_hz"]["units_1"] == 30
-    assert by_variable["rate_hz"]["units_2"] == 45
-    assert by_variable["lvr"]["units_1"] == 29  # one narrow unit has no LvR
-    assert 0.0 <= by_variable["snr"]["p"] <= 1.0
+    assert len(rows) == 1
+    rate = rows[0]
+    assert set(rate) == set(class_outside.DIFFERENCE_COLUMNS) - {"p_holm"}
+    assert rate["variable"] == "rate_hz"
+    assert rate["test"] == "Mann-Whitney"
+    assert rate["auc"] == 1.0
+    assert rate["units_1"] == 30
+    assert rate["units_2"] == 45
     footprints = class_outside.footprint_rows("two_feature", "PFC", table, labels)
     assert list(footprints[0]) == class_outside.FOOTPRINT_COLUMNS
     assert (footprints[0]["units"], footprints[0]["axon_like_units"], footprints[0]["axon_like_share"]) == (30, 30, 1.0)
     assert (footprints[1]["units"], footprints[1]["footprint_units"], footprints[1]["axon_like_units"]) == (45, 44, 0)
     assert footprints[1]["median_footprint_um"] == 31.0
-
-
-def test_the_rows_of_the_waveform_features():
-    """A unit without a value is left out of its feature's row."""
-    table, labels = classed_table()
-    table.loc[2, "rise_slope"] = np.nan
-    rows = class_outside.feature_rows("two_feature", "PFC", table, labels, 0)
-    by_feature = {row["feature"]: row for row in rows}
-    assert (by_feature["rise_slope"]["units_1"], by_feature["rise_slope"]["units_2"]) == (29, 45)
-    narrow = labels == 0
-    for name in class_outside.WAVEFORM_FEATURES:
-        values = table[name].to_numpy(dtype=float)
-        measured = ~np.isnan(values)
-        assert by_feature[name]["median_1"] == np.median(values[narrow & measured])
 
 
 def test_the_stretch_of_an_area():

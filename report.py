@@ -1,4 +1,5 @@
-"""Task 2: the share of narrow spikes in each analysed area, for every reporting version."""
+"""Task 2: the share of narrow spikes in each analysed area, for the main analysis and its strict
+check."""
 
 import pandas as pd
 
@@ -6,20 +7,13 @@ from features import NARROW_TTP_MS
 from load_data import OUTPUT_DIR
 from sessions import SESSIONS, session_from_command_line
 
-LIKELY_CONTAMINATED = 0.20  # rp_contamination_lower above this: the 95% interval lies above 20% stray spikes
-
 
 def versions(table):
-    """The units in each reporting version, as name -> True/False per row: the main analysis, its
-    strict and SNR-only checks, and the main analysis without the units each sensitivity marks."""
-    in_main = table.main_analysis
+    """The units in each reporting version, as name -> True/False per row: the main analysis and
+    its strict check."""
     return {
-        "main": in_main,
+        "main": table.main_analysis,
         "strict check": table.main_analysis_strict,
-        "SNR-only check": table.main_analysis_snr_only,
-        "main without likely contaminated": in_main & ~(table.rp_contamination_lower > LIKELY_CONTAMINATED),
-        "main without near white matter": in_main & ~table.near_wm_limit,
-        "main without Bombcell non-somatic": in_main & ~table.bombcell_non_somatic,
     }
 
 
@@ -53,7 +47,7 @@ def main(session):
     """Write and print the narrow shares of every version, from the unit and feature tables."""
     units = pd.read_csv(OUTPUT_DIR / f"good_cells_{session}.csv")
     features = pd.read_csv(OUTPUT_DIR / f"features_{session}.csv")
-    feature_columns = features[["session", "probe", "unit_id", "trough_to_peak_ms", "bombcell_non_somatic"]]
+    feature_columns = features[["session", "probe", "unit_id", "trough_to_peak_ms"]]
     table = units.merge(feature_columns, on=["session", "probe", "unit_id"])
     shares = narrow_shares(table, SESSIONS[session]["probes"])
     shares.to_csv(OUTPUT_DIR / f"narrow_shares_{session}.csv", index=False)

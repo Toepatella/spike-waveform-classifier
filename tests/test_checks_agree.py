@@ -97,6 +97,15 @@ def test_auc_agrees():
         assert abs(class_outside.auc(first, second) - checks.pair_share(first, second)) <= 1e-12
 
 
+def test_holm_agrees():
+    """Holm's adjustment is the same from the checks as from class_outside.py, with tied p values
+    and p values whose product with their multiplier passes 1."""
+    rng = np.random.default_rng(12)
+    for trial in range(200):
+        p_values = list(rng.choice([0.001, 0.01, 0.02, 0.04, 0.3, 0.9], rng.integers(1, 8)))
+        assert checks.holm_adjusted(p_values) == class_outside.holm(p_values), p_values
+
+
 def plain_numbers(fit):
     """A fitted mixture as the model file holds it: nested lists."""
     return json.loads(json.dumps(classes.plain(fit)))
@@ -142,14 +151,14 @@ def test_the_kept_piece_of_a_split_neuron_agrees():
         for members in neurons:
             by_code = good_cells.choose_keeper(members, passes, preferred, spikes)
             assert checks.kept_piece(members, passes, preferred, spikes) == by_code
-        by_code = good_cells.one_piece_per_neuron(neurons, passes, preferred, spikes)
-        assert list(checks.one_piece_each(passes, preferred, spikes, neurons)) == list(by_code)
+        by_code = good_cells.one_piece_per_neuron(neurons, passes, spikes)
+        assert list(checks.one_piece_each(passes, passes, spikes, neurons)) == list(by_code)
 
 
 def varied_red_and_blue(tmp_path, monkeypatch):
     """The sessions of red_and_blue with units that the rules treat differently: labels of areas
-    that a session does not analyse on that probe, random versions, a main unit without a lower
-    bound and one without a peak decay, and narrow units that fire faster. Returns the outputs."""
+    that a session does not analyse on that probe, random versions, a main unit without a peak
+    decay, and narrow units that fire faster. Returns the outputs."""
     outputs = red_and_blue(tmp_path, monkeypatch)
     rng = np.random.default_rng(8)
     for session in RED_AND_BLUE:
@@ -158,14 +167,9 @@ def varied_red_and_blue(tmp_path, monkeypatch):
         for table in [units, features]:
             table.loc[[0, 1, 2], "area"] = "OFC"  # on the PFC probe: only red analyses it
             table.loc[table.index[-3:], "area"] = "PFC"  # on the HPC probe, where no session analyses it
-        for column, share in [
-            ("main_analysis", 0.8), ("main_analysis_strict", 0.5), ("main_analysis_snr_only", 0.7), ("near_wm_limit", 0.2),
-        ]:
+        for column, share in [("main_analysis", 0.8), ("main_analysis_strict", 0.5)]:
             units[column] = rng.random(len(units)) < share
-        features["bombcell_non_somatic"] = rng.random(len(units)) < 0.2
-        units["rp_contamination_lower"] = rng.uniform(0.0, 0.4, len(units))
-        units.loc[[3, 4], "main_analysis"] = True
-        units.loc[3, "rp_contamination_lower"] = np.nan
+        units.loc[4, "main_analysis"] = True
         features.loc[4, "peak_decay_ms"] = np.nan
         firing = pd.read_csv(outputs / f"firing_{session}.csv")
         firing.loc[features.trough_to_peak_ms < 0.4, "rate_hz"] *= 1.5
@@ -177,8 +181,7 @@ def varied_red_and_blue(tmp_path, monkeypatch):
 
 def test_the_units_of_each_area_and_version_agree(tmp_path, monkeypatch):
     """The units of each area and reporting version are the same from the checks as from the
-    scripts: an area holds a unit only if its own session analyses that area on its probe, and a
-    unit without a lower bound counts as not contaminated."""
+    scripts: an area holds a unit only if its own session analyses that area on its probe."""
     varied_red_and_blue(tmp_path, monkeypatch)
     sessions = list(RED_AND_BLUE)
     table = classes.load_table(sessions)
@@ -194,7 +197,6 @@ def test_the_units_of_each_area_and_version_agree(tmp_path, monkeypatch):
     assert list(masks) == list(by_report)
     for version in masks:
         assert list(masks[version]) == list(by_report[version]), version
-    assert masks["main without likely contaminated"].iloc[3]  # red's unit without a lower bound
 
 
 def test_detection_rates_agree():
@@ -280,45 +282,44 @@ def test_reading_numbers_follow_the_rule(monkeypatch):
 
 
 # probe, unit, spikes, rp_contamination, SNR, amplitude_median (uV), review verdict, polarity, the
-# piece of a split neuron it copies, and whether the main rule, the strict check and the SNR-only
-# check keep the unit
+# piece of a split neuron it copies, and whether the main rule and the strict check keep the unit
 GOOD_CELL_UNITS = [
-    ("PFC", 0, 1000, 0.05, 5.0, 50.0, "", "negative", None, True, True, True),
-    ("PFC", 1, 1000, 0.30, 5.0, 50.0, "keep", "negative", None, True, False, True),  # above the strict cut
-    ("PFC", 2, 1000, 0.30, 2.0, 40.0, "", "negative", None, True, False, False),  # passes by its amplitude alone
-    ("PFC", 3, 1000, 0.50, 5.0, 50.0, "", "negative", None, False, False, False),  # at the cut, which it must be below
-    ("PFC", 4, 500, 0.05, 5.0, 50.0, "", "negative", None, False, False, False),  # needs more than 500 spikes
-    ("PFC", 5, 1000, 0.05, 2.0, 30.0, "", "negative", None, False, False, False),  # amplitude not above 30 uV
-    ("PFC", 6, 1000, 0.05, 5.0, 50.0, "exclude", "negative", None, False, False, False),
-    ("PFC", 7, 1000, 0.10, 3.0, 20.0, "", "positive", None, True, True, True),  # upward: good, not in the main analysis
-    # a split neuron: the main rule and the strict check keep unit 9, the SNR-only check unit 10
-    ("PFC", 8, 3000, 0.30, 2.0, 40.0, "", "negative", 9, False, False, False),
-    ("PFC", 9, 2000, 0.05, 2.0, 40.0, "", "negative", None, True, True, False),
-    ("PFC", 10, 1000, 0.30, 5.0, 50.0, "", "negative", 9, False, False, True),
+    ("PFC", 0, 1000, 0.05, 5.0, 50.0, "", "negative", None, True, True),
+    ("PFC", 1, 1000, 0.30, 5.0, 50.0, "keep", "negative", None, True, False),  # above the strict cut
+    ("PFC", 2, 1000, 0.30, 2.0, 40.0, "", "negative", None, True, False),  # passes by its amplitude alone
+    ("PFC", 3, 1000, 0.50, 5.0, 50.0, "", "negative", None, False, False),  # at the cut, which it must be below
+    ("PFC", 4, 500, 0.05, 5.0, 50.0, "", "negative", None, False, False),  # needs more than 500 spikes
+    ("PFC", 5, 1000, 0.05, 2.0, 30.0, "", "negative", None, False, False),  # amplitude not above 30 uV
+    ("PFC", 6, 1000, 0.05, 5.0, 50.0, "exclude", "negative", None, False, False),
+    ("PFC", 7, 1000, 0.10, 3.0, 20.0, "", "positive", None, True, True),  # upward: good, not in the main analysis
+    # a split neuron whose three pieces pass the main rule: both versions keep unit 9, the only one
+    # that also passes the strict cut, though unit 8 has more spikes
+    ("PFC", 8, 3000, 0.30, 2.0, 40.0, "", "negative", 9, False, False),
+    ("PFC", 9, 2000, 0.05, 2.0, 40.0, "", "negative", None, True, True),
+    ("PFC", 10, 1000, 0.30, 5.0, 50.0, "", "negative", 9, False, False),
     # a split neuron on the other probe, with unit IDs that the first probe uses too: most spikes decide
-    ("HPC", 0, 1000, 0.05, 5.0, 50.0, "", "negative", 1, False, False, False),
-    ("HPC", 1, 2000, 0.05, 5.0, 50.0, "", "negative", None, True, True, True),
+    ("HPC", 0, 1000, 0.05, 5.0, 50.0, "", "negative", 1, False, False),
+    ("HPC", 1, 2000, 0.05, 5.0, 50.0, "", "negative", None, True, True),
 ]
 
 
 def test_the_good_cell_check(tmp_path, monkeypatch):
     """check_good_cells passes a made-up unit table whose marks follow the rule, with the edges of
-    each cut and a split neuron whose kept piece differs between versions, and fails it with any
-    one version's mark of a piece changed."""
+    each cut and a split neuron whose kept piece is not the one with most spikes, and fails it with
+    any one version's mark of a piece changed."""
     monkeypatch.setattr(checks, "OUTPUT_DIR", tmp_path)
     table = pd.DataFrame(GOOD_CELL_UNITS, columns=[
         "probe", "unit_id", "num_spikes", "rp_contamination", "snr", "amplitude_median", "review_verdict", "polarity",
-        "same_neuron_as", "good", "good_strict", "good_snr_only",
+        "same_neuron_as", "good", "good_strict",
     ])
     downward = table.polarity == "negative"
     table["main_analysis"] = table.good & downward
     table["main_analysis_strict"] = table.good_strict & downward
-    table["main_analysis_snr_only"] = table.good_snr_only & downward
     path = tmp_path / "good_cells_made_up.csv"
     table.to_csv(path, index=False)
     assert checks.check_good_cells("made_up")
-    for column in ["good", "good_strict", "good_snr_only", "main_analysis", "main_analysis_strict", "main_analysis_snr_only"]:
-        for place in [9, 10]:  # the two pieces that the versions choose between
+    for column in ["good", "good_strict", "main_analysis", "main_analysis_strict"]:
+        for place in [8, 9, 10]:  # every piece of the split neuron: 8 has the most spikes, both versions keep 9
             changed = table.copy()
             changed.loc[place, column] = not changed.loc[place, column]
             changed.to_csv(path, index=False)
@@ -413,7 +414,6 @@ def test_the_class_checks_pass_what_the_class_scripts_write(tmp_path, monkeypatc
     assert fails_with_cell("fits", "parameters", 0, checks.check_class_fits)
     assert fails_with_cell("fits", "converged", False, checks.check_class_fits)
     assert fails_with_cell("readings", "failed_condition", "not stable over subsets", checks.check_class_readings)
-    assert fails_with_cell("readings", "settings_two_classes", 0, checks.check_class_readings)
     assert fails_with_cell("differences", "auc", 0.0, checks.check_class_differences)
     model_path = outputs / "class_model.json"
     model = json.loads(model_path.read_text(encoding="utf-8"))

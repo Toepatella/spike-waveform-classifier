@@ -127,8 +127,6 @@ def test_a_narrow_and_a_broad_group_read_as_two_classes(monkeypatch):
     reading, rows, fits = classes.fit_and_read(entry["points"], width_ms, entry["counts"], entry["seed"], 0.05, 1.0)
     assert reading["bic_classes"] == 2
     assert reading["reading_1"] == "two classes"
-    assert reading["settings_two_classes"] == 3  # 19 simulated data sets: p is 0.05 at best, so level 0.05 only
-    assert reading["dip_p"] < 0.05  # two groups of trough-to-peak, far apart
     assert [row["classes"] for row in rows] == [1, 2, 3, 4]
     assert [row["chosen"] for row in rows] == [False, True, False, False]
     assert [row["chosen_by_icl"] for row in rows] == [False, True, False, False]
@@ -146,18 +144,20 @@ def test_a_narrow_and_a_broad_group_read_as_two_classes(monkeypatch):
     assert 2 not in four["counts"]
 
 
-def test_settings_that_give_two_classes():
-    """A setting gives two classes if the test rejects at its level and the valley is under its
-    limit; the rules' other numbers are the same under every setting."""
-    numbers = {
-        "two_eligible": True, "three_eligible": False, "bic_classes": 2, "icl_classes": 2, "p_one_two": 0.001,
-        "two_valley": 0.5, "two_share": 1.0, "two_overlap": 1.0,
-    }
-    assert classes.settings_two_classes(numbers) == 5
-    assert classes.settings_two_classes(dict(numbers, two_valley=0.85)) == 2  # limits 1.0 and 0.9
-    assert classes.settings_two_classes(dict(numbers, two_valley=0.95)) == 1
-    assert classes.settings_two_classes(dict(numbers, p_one_two=0.03)) == 3  # the three settings at level 0.05
-    assert classes.settings_two_classes(dict(numbers, two_share=0.5)) == 0
+def test_the_dip_test_of_each_area():
+    """The dip test of an area takes its main units of the sessions that analyse it, those without
+    a trough-to-peak left out; an area with too few units is not tested."""
+    table = made_up_table(1, 30, 45)
+    table.loc[0, "trough_to_peak_ms"] = np.nan
+    table.loc[1, "main_analysis"] = False
+    table.loc[2, "analysed"] = False
+    table.loc[3:5, "area"] = "OFC"
+    rows = classes.dip_rows(table, versions(table), ["PFC", "OFC"])
+    assert [(row["area"], row["units"]) for row in rows] == [("PFC", 69), ("OFC", 3)]
+    widths = table.trough_to_peak_ms[6:].to_numpy()
+    assert (rows[0]["dip"], rows[0]["dip_p"]) == mixture.dip_test(widths)
+    assert rows[0]["dip_p"] < 0.05  # two groups of trough-to-peak, far apart
+    assert np.isnan(rows[1]["dip_p"])  # three units
 
 
 def test_a_version_without_two_classes_eligible_reads_not_testable():
@@ -225,9 +225,8 @@ def test_an_area_holds_the_units_of_the_sessions_that_analyse_it():
 
 def made_up_two_sessions():
     """Two made-up sessions whose values differ, "later" and "first": every feature of "later" is
-    drawn 1.6 times as large, and only "later" analyses OFC. Every fifth unit is in OFC, the next
-    is an analysed unit outside the main analysis, and the next a main unit near the white-matter
-    limit."""
+    drawn 1.6 times as large, and only "later" analyses OFC. Every fifth unit is in OFC, and the
+    next is an analysed unit outside the main analysis."""
     first = made_up_table(3, 15, 25)
     later = made_up_table(4, 15, 25)
     later["session"] = "later"
@@ -237,7 +236,6 @@ def made_up_two_sessions():
     table.loc[table.index % 5 == 0, "area"] = "OFC"
     table.loc[(table.index % 5 == 0) & (table.session == "first"), "analysed"] = False
     table.loc[table.index % 5 == 1, "main_analysis"] = False
-    table.loc[table.index % 5 == 2, "near_wm_limit"] = True
     return table
 
 
@@ -290,22 +288,21 @@ def test_detection_rates():
     at, for its number of features; a truth whose cell at that size has not been run, or has not
     finished its repeats, gives NaN, whatever its other sizes have."""
     adopted = pd.DataFrame({
-        "dimensions": [2, 2, 2, 4, 2],
-        "truth": ["two_classes", "two_classes", "two_at_5.0", "two_classes", "third_20_at_3"],
-        "units": [51, 100, 51, 100, 51],
-        "two_classes": [75, 70, 300, 10, 20],
-        "more_than_two": [0, 0, 0, 0, 3],
-        "repeats_done": [300, 100, 300, 100, 40],
-        "repeats_planned": [300, 100, 300, 100, 100],
+        "dimensions": [2, 2, 2, 2, 4],
+        "truth": ["two_classes", "two_classes", "third_20_at_4", "third_20_at_4", "two_classes"],
+        "units": [51, 100, 51, 100, 100],
+        "two_classes": [75, 70, 0, 0, 10],
+        "more_than_two": [0, 0, 12, 3, 0],
+        "repeats_done": [300, 100, 100, 40, 100],
+        "repeats_planned": [300, 100, 100, 100, 100],
     })
     rates = classes.detection_rates(adopted, 2, 60)
     assert rates["detect_two_at_4_sd"] == pytest.approx(0.25)
-    assert rates["detect_two_at_5_sd"] == pytest.approx(1.0)
-    assert np.isnan(rates["detect_two_at_3_sd"])
-    assert np.isnan(rates["detect_20_percent_third_at_3_sd"])  # 40 of its 100 repeats done
+    assert rates["detect_20_percent_third_at_4_sd"] == pytest.approx(0.12)
     assert classes.detection_rates(adopted, 2, 90)["detect_two_at_4_sd"] == pytest.approx(0.70)
-    # at 90 units the nearest size is 100: the truth at 5 SD has finished at 51 only, so it has no rate yet
-    assert np.isnan(classes.detection_rates(adopted, 2, 90)["detect_two_at_5_sd"])
+    # at 90 units the nearest size is 100, where the third-class truth has done 40 of its 100 repeats
+    assert np.isnan(classes.detection_rates(adopted, 2, 90)["detect_20_percent_third_at_4_sd"])
+    assert np.isnan(classes.detection_rates(adopted, 4, 60)["detect_20_percent_third_at_4_sd"])  # never run
     assert classes.detection_rates(adopted, 4, 90)["detect_two_at_4_sd"] == pytest.approx(0.10)
 
 

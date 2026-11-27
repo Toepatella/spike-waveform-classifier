@@ -19,9 +19,10 @@ in `class_rules.py` and `class_calibration.py` still cite) and the intermediate-
   most 0.1. One refractory-period pair gives a slow unit a contamination of 0.5 or more (below about
   0.7 Hz in a 52-minute recording, at lower rates in longer ones), so a slow main unit has no pair
   and is strict too: the strict units are slower as well as cleaner. The README gives the details.
-- **Two analyses** are run and reported in full: `two_feature` (`trough_to_peak_ms`,
-  `peak_decay_ms`) and `four_feature` (`trough_to_peak_ms`, `half_width_ms`, `peak_trough_ratio`,
-  `recovery_slope`).
+- **Two analyses** are fitted and read on the main and the strict units: `two_feature`
+  (`trough_to_peak_ms`, `peak_decay_ms`) and `four_feature` (`trough_to_peak_ms`, `half_width_ms`,
+  `peak_trough_ratio`, `recovery_slope`). Only the classes of `two_feature` are compared in firing
+  rate and position along the probe, and only its features are fitted with each session left out.
 - Each feature enters as the log10 of its size, then as a z-score with the mean and SD of the main
   units of the analysed areas of all listed sessions. A unit lacking a feature of an analysis is left
   out of that analysis and counted.
@@ -66,8 +67,10 @@ in `class_rules.py` and `class_calibration.py` still cite) and the intermediate-
   conditions, in this order, that it does not meet. A candidate reads `more than two classes
   (candidate), intermediate-class check pending`: the check at commit `837b5b1` is brought back
   before any third class is claimed.
-- **Dip test**: Hartigan's test of one peak in trough-to-peak, in ms (not its log10, on which the
-  classes are fitted), reported beside the readings. No reading uses it.
+- **Dip test**: Hartigan's test of one peak against more than one in the trough-to-peak, in ms (not
+  its log10, on which the classes are fitted), of each area's main units with a trough-to-peak, once
+  per area whatever the analysis. It is not run where 3 or fewer such units remain, for which it is
+  not valid. No reading uses it.
 
 ## Calibration
 
@@ -76,11 +79,8 @@ in `class_rules.py` and `class_calibration.py` still cite) and the intermediate-
 A setting is a test level and a valley limit; the five listed settings are (0.05, 1.0), (0.05, 0.9),
 (0.05, 0.8), (0.02, 0.8) and (0.01, 0.8). The first under which every gating cell gave at most 21
 false calls in 300 simulated sets was adopted: level 0.05, valley limit 1.0, so that any dip counts.
-All five passed, so `settings_two_classes` reports how many of them give "two classes". Where the
-test of one class against two rejects at 0.01, the five differ only in their valley limit: a fit
-that meets the other conditions then gives 5 with a valley ratio under 0.8, 2 with one from 0.8 to
-under 0.9, and 1 with one from 0.9 to under 1.0. The calibration used 99 simulated data sets per
-test, stopping once 5 reached the observed gain, and 50 subsets; the recorded units use 999 and 200.
+All five passed. The calibration used 99 simulated data sets per test, stopping once 5 reached the
+observed gain, and 50 subsets; the recorded units use 999 and 200.
 
 Under the adopted setting the gating cells (the cases without an extra class at the two smallest
 sizes of each analysis) made 5 false calls in 7,200 data sets (0.07%), where the gate allowed up to
@@ -92,14 +92,17 @@ four. With two features no size between 217 and 450 units was run, so the size f
 class is shown in most data sets lies between them; with four features no size run shows it in more
 than 3 of 100. A third class 3 SD from its neighbours is shown in 1 of 100 data sets at 450 units
 and 3 of 50 at 900 with two features, and in none of 100 with four. The classes of these simulated
-truths are round and equal in spread. `objective1_results.md` gives these rates at the calibrated
-sizes on either side of each fit's units; the tables give them at the nearest calibrated size.
+truths are round and equal in spread. `objective1_results.md` gives the two rates at 4 SD at the
+calibrated sizes on either side of each fit's units, and `class_readings.csv` gives them at the
+nearest calibrated size (`detect_two_at_4_sd`, `detect_20_percent_third_at_4_sd`); the other rates
+are in `outputs/class_calibration.csv` only.
 
 ## Sessions left out
 
-Each listed session is left out in turn. In each area, for both analyses, one-class and two-class
-mixtures are fitted to the main units of the other sessions, scaled by the main units of all analysed
-areas of those sessions, and applied to the left-out session's main units. `held_out.csv` reports the
+Each listed session is left out in turn. In each area, in the features of `two_feature` (the
+analysis whose classes are compared), one-class and two-class mixtures are fitted to the main units
+of the other sessions, scaled by the main units of all analysed areas of those sessions, and applied
+to the left-out session's main units. `held_out.csv` reports the
 share of units in each class, fitted and left out, and the mean difference in log-density between the
 two-class and the one-class mixture over the left-out units (the gain), with a 95% interval from 9,999
 resamples of those units. A row is omitted where the other sessions have too few units to fit two
@@ -113,37 +116,27 @@ These rows depend on the fit's start where two solutions are close. Checked on 2
 kinds of start: for DG fitted on 2026-07-20, a two-class fit about 0.2 higher in log-likelihood moves
 class 1 from 71% to 84% of the fitted units and from 51% to 92% of the left-out units, and the gain
 from +0.14 to -0.10. For CA3 fitted on 2026-07-21, a fit about 1.7 higher moves the gain from -0.10 to
--0.12. In the other four rows the gain changes by 0.002 or less.
+-0.12. In the other three rows the gain changes by 0.002 or less.
 
 ## What the classes differ in
 
-Firing rate, LvR and SNR are compared in each main fit with two or more classes. The p comes from a
-test across the classes (Mann-Whitney with two classes, Kruskal-Wallis with more), and the p values
-are not adjusted for the number of tests, three in each such fit. The narrowest and the broadest
-class are those with the lowest and the highest mean trough-to-peak; a class can hold units on both
-sides of the usual 0.40 ms cut, and the results give how many of each class's units are under it.
-The AUC is the chance that a unit of the narrowest class has a higher value than a unit of the
-broadest, with a 95% interval from 2,000 resamples of each class's units, the classes held fixed:
-the interval leaves out the uncertainty of the classes, has no width where the two classes do not
-overlap, and its ends change slightly with the resampling seed, which differs from fit to fit. SNR
-is included because `recovery_slope` follows the noise left in a template: the lower the SNR, the
-steeper (more negative) it reads.
-
-The same AUC, with its interval and without a test, compares the narrowest and the broadest class
-in each of nine waveform features defined in the README ("Waveform features"): the four of
-`four_feature`, and `peak_decay_ms`, `falling_phase_ms`, `rising_phase_ms`, `fall_slope` and
-`rise_slope`. The features a fit was made on separate its classes partly because the classes were
-formed from them, and the other features are measured on the same templates, so some of them follow
-the fitted ones. Two of the other features are measured on the same rise from the trough to the
-peak as trough-to-peak: `rising_phase_ms`, the time from the trough until the trace is back to 10%
-of the trough depth, and `rise_slope`, the steepest slope of that rise. In `two_feature`, where
-`half_width_ms` is not fitted, the part of the half-width after the trough lies on that rise too.
-In `four_feature`, where `half_width_ms` is fitted, its part before the trough lies on the fall into
-the trough, on which `falling_phase_ms` (from 10% of the trough depth down to the trough) and
-`fall_slope` (the steepest descent in the 0.5 ms before the trough) are measured, so those two
-follow it in part. The three slopes are in trough depths per ms, on the template scaled so that
-its baseline is 0 and its trough −1; the two downward ones, `fall_slope` and `recovery_slope`, are
-negative, so for them a higher value is a shallower descent.
+Only the classes of `two_feature` are compared in firing rate and position along the probe: with
+2026-07-21 and 2026-07-20 listed, where both analyses found two classes, `four_feature` gave most
+units the same class as `two_feature` (160 of 178 in CA3, 113 of 116 in DG). In each main fit of
+`two_feature` with two or more classes, firing rate is tested across the classes (Mann-Whitney with
+two classes, Kruskal-Wallis with more). These are the only tests of what the classes differ in: one
+per such fit, given as they are and adjusted together by Holm's method (the k-th smallest of m p
+values multiplied by m - k + 1, capped at 1, and none below the adjusted value of a smaller p). The
+narrowest and the broadest class are those with the lowest and the highest mean trough-to-peak; a
+class can hold units on both sides of the usual 0.40 ms cut, and the results give how many of each
+class's units are under it. The AUC is the chance that a unit of the narrowest class has a higher
+rate than a unit of the broadest, with a 95% interval from 2,000 resamples of each class's units,
+the classes held fixed: the interval leaves out the uncertainty of the classes, has no width where
+the two classes do not overlap, and its ends change slightly with the resampling seed, which
+differs from fit to fit. LvR and SNR in every fit, and firing rate in the fits of `four_feature`,
+are given only as the medians of the narrowest and the broadest class. SNR is given because
+`recovery_slope` follows the noise left in a template: the lower the SNR, the steeper (more
+negative) it reads.
 
 Position along the probe (`depth_um`: the y coordinate, in µm in the probe's frame, of the unit's
 position as estimated by SpikeInterface's `unit_locations` and saved with the session's sorting;
@@ -154,7 +147,7 @@ assigned from these positions and the recording lab's estimated limits, each the
 The results give the medians and quartiles of the narrowest and the broadest class's positions
 beside the area's stretch on that probe and the areas its limits put below and above it: a class
 gathered near a limit may hold units of the neighbouring area, and its other differences may then
-come from where it was recorded. Only rate, LvR and SNR get a test across the classes, and no AUC
+come from where it was recorded. Only firing rate gets a test across the classes, and no AUC
 interval is adjusted for the number of comparisons.
 
 In PFC, units whose footprint decay length is under 30 µm, a round number chosen for this project
@@ -186,21 +179,20 @@ classes independently.
 ## What is reported and does not stop the analysis
 
 Each result shows the units lacking a feature, the lowest split-half reliability in any session of
-the analysis's features (and, beside their AUCs, of the other waveform features), and the
-calibrated sizes used. A feature's split-half reliability in an area and session is the Spearman
-correlation, across the area's main units, between the feature measured on the average of each
-unit's odd-numbered stored spikes and on the average of its even-numbered ones, corrected to a
-template of all of them as 2r / (1 + r). SpikeInterface keeps the stored spikes in time order, so
-the two halves alternate through the recording, and a change of the spike over the recording
-affects both alike and does not show in the reliability. Nor does a bias that follows the unit's
-noise, which both halves carry alike: `recovery_slope` reads steeper the lower the SNR, so the
-agreement of its halves partly follows the units' SNR. `chain_check.py` compares the processing
-chain of each session listed after the first in `sessions.py` with that of the first; sessions are
-listed in the order they were received, which need not be the order they were recorded. A session
-with a difference that makes it a different chain (README, "Processing chain") stays in the
-analysis; the difference is printed and stated with the results, and `checks.py` fails on it.
-Other differences, such as the gain or a step that neither filters nor re-references, are only
-listed in `chain_check.py`'s table.
+the analysis's features, and the calibrated sizes used. A feature's split-half reliability in an
+area and session is the Spearman correlation, across the area's main units, between the feature
+measured on the average of each unit's odd-numbered stored spikes and on the average of its
+even-numbered ones, corrected to a template of all of them as 2r / (1 + r). SpikeInterface keeps
+the stored spikes in time order, so the two halves alternate through the recording, and a change of
+the spike over the recording affects both alike and does not show in the reliability. Nor does a
+bias that follows the unit's noise, which both halves carry alike: `recovery_slope` reads steeper
+the lower the SNR, so the agreement of its halves partly follows the units' SNR. `chain_check.py`
+compares the processing chain of each session listed after the first in `sessions.py` with that of
+the first; sessions are listed in the order they were received, which need not be the order they
+were recorded. A session with a difference that makes it a different chain (README, "Processing
+chain") stays in the analysis; the difference is printed and stated with the results, and
+`checks.py` fails on it. Other differences, such as the gain or a step that neither filters nor
+re-references, are only listed in `chain_check.py`'s table.
 
 A result is about units of the animals that the listed sessions come from (`animal` in
 `sessions.py`); 2026-07-21 and 2026-07-20 come from one animal. The units of sessions whose probes

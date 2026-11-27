@@ -98,36 +98,43 @@ def test_the_results_of_two_made_up_sessions(tmp_path, monkeypatch):
     assert text.count("36 of its 36 measured footprints are axon-like.") == 2
     assert text.count("Per left-out unit") == 4
     assert "OFC, two features, leaving out blue: no row, because the other sessions have 15 units there and two classes need 33." in text
-    assert "PFC, four features, leaving out red: no row, because the other sessions have 40 units there and two classes need 87." in text
     for word in ["replicated", "verdict", "passed", "failed", "significant"]:
         assert word not in text.lower(), word
 
 
 def test_a_difference_names_the_test_it_comes_from():
     """With three classes the p belongs to the test across all of them; a very small p is written as
-    a bound."""
+    a bound; the Holm-adjusted p names how many tests it allows for."""
     row = {
         "bic_classes": 3.0, "rate_hz_auc": 0.6, "rate_hz_median_1": 2.0, "rate_hz_median_2": 1.0, "rate_hz_auc_low": 0.5,
-        "rate_hz_auc_high": 0.7, "rate_hz_test": "Kruskal-Wallis", "rate_hz_p": 0.0004, "lvr_auc": np.nan,
-        "snr_auc": np.nan,
+        "rate_hz_auc_high": 0.7, "rate_hz_test": "Kruskal-Wallis", "rate_hz_p": 0.0004, "rate_hz_p_holm": 0.0012,
     }
-    assert results.difference_sentences(row) == [
+    assert results.difference_sentences(row, 3) == [
         "Firing rate (Hz): median 2.00 in the narrowest class and 1.00 in the broadest; AUC 0.60 (95% interval 0.50 to "
-        "0.70); Kruskal-Wallis across the 3 classes, p < 0.001."
+        "0.70); Kruskal-Wallis across the 3 classes, p < 0.001; Holm-adjusted for the 3 tests across classes, p 0.001."
     ]
+    assert results.difference_sentences(dict(row, rate_hz_auc=np.nan), 3) == []  # not compared
 
 
-def test_the_waveform_features_and_depth_in_words():
-    """The fitted features come first, in the table's order; the others follow from the AUC farthest
-    from 0.5 to the nearest, a feature without an AUC last, with the lowest reliability of those
-    others in the area. Each part names its session and probe, the area's stretch and the areas
-    the limits put on either side; a session whose broadest class has no unit is not compared."""
-    features = pd.DataFrame({
-        "analysis": "two_feature", "area": "CA3",
-        "feature": ["trough_to_peak_ms", "half_width_ms", "peak_decay_ms", "rise_slope", "fall_slope"],
-        "fitted": [True, False, True, False, False], "auc": [0.02, 0.45, 0.1, 0.8, np.nan],
-        "auc_low": [0.0, 0.3, 0.05, 0.7, np.nan], "auc_high": [0.05, 0.6, 0.2, 0.9, np.nan],
+def test_the_medians_without_a_test():
+    """The medians of the narrowest and the broadest class, from the class summary, of each of rate,
+    LvR and SNR that has no sentence of its own; nothing for a fit with one class."""
+    summary = pd.DataFrame({
+        "analysis": "four_feature", "area": "CA3", "class": [2, 1], "median_rate_hz": [3.65, 1.93],
+        "median_lvr": [1.2, 1.07], "median_snr": [5.06, 4.51],
     })
+    outputs = {"summary": summary}
+    row = {"analysis": "four_feature", "area": "CA3", "rate_hz_auc": np.nan}
+    assert "firing rate (Hz) 1.93 and 3.65" in results.median_sentence(row, outputs)  # class 1, the narrowest, first
+    compared = results.median_sentence(dict(row, rate_hz_auc=0.4), outputs)
+    assert "firing rate" not in compared
+    assert "SNR 4.51 and 5.06" in compared
+    assert results.median_sentence(row, {"summary": summary.iloc[:1]}) == ""
+
+
+def test_depth_in_words():
+    """Each part names its session and probe, the area's stretch and the areas the limits put on
+    either side; a session whose broadest class has no unit is not compared."""
     depth = pd.DataFrame({
         "analysis": "two_feature", "area": "CA3", "session": ["first", "second"], "probe": "HPC",
         "area_from_um": [1650.0, np.nan], "area_to_um": [3850.0, 3500.0], "area_below": ["DG", np.nan],
@@ -136,21 +143,7 @@ def test_the_waveform_features_and_depth_in_words():
         "low_quartile_1": [2400.0, 2800.0], "high_quartile_1": [3300.0, 3000.0], "low_quartile_2": [2100.0, np.nan],
         "high_quartile_2": [2600.0, np.nan],
     })
-    # only the other features of the area count: not a fitted one (peak decay), another area or an empty value
-    reliability = pd.DataFrame({
-        "area": ["CA3", "CA3", "CA3", "CA3", "DG", "CA3"],
-        "feature": ["half_width_ms", "rise_slope", "fall_slope", "peak_decay_ms", "rise_slope", "fall_slope"],
-        "reliability": [0.95, 0.90, 0.70, 0.10, 0.20, np.nan],
-    })
-    outputs = {"features": features, "depth": depth, "reliability": reliability}
-    assert results.feature_sentences(outputs, "two_feature", "CA3") == [
-        "Waveform features the fit was made on, narrowest against broadest class (AUC with its 95% interval): "
-        "trough-to-peak 0.02 (0.00 to 0.05), peak decay 0.10 (0.05 to 0.20).",
-        "The other waveform features, ordered by how far their AUC is from 0.5 (the order is not tested): rise slope "
-        "0.80 (0.70 to 0.90), half-width 0.45 (0.30 to 0.60), fall slope not compared (a class has no value); their "
-        "lowest split-half reliability in any session: 0.70.",
-    ]
-    assert results.feature_sentences(outputs, "two_feature", "DG") == []
+    outputs = {"depth": depth}
     assert results.depth_sentence(outputs, "two_feature", "CA3") == (
         "Position along the probe (µm; larger is further from the tip), narrowest against broadest class within each "
         "session and probe, beside the area's estimated stretch there: first, HPC probe, CA3 from 1650 µm (DG below) "
