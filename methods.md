@@ -84,18 +84,21 @@ observed gain, and 50 subsets; the recorded units use 999 and 200.
 
 Under the adopted setting the gating cells (the cases without an extra class at the two smallest
 sizes of each analysis) made 5 false calls in 7,200 data sets (0.07%), where the gate allowed up to
-21 in each cell of 300. The price is power: with two features, two classes 4 SD apart read "two
-classes" in 28% of data sets at 51 units and 71% at 100. A third class holding a fifth of the units,
-4 SD from its neighbours, reads "more than two classes" in 0 of 100 data sets at 51 units, 2 at 100,
-41 at 217 and 97 at 450 with two features, and in 0, 0 and 3 of 100 at 100, 217 and 450 units with
-four. With two features no size between 217 and 450 units was run, so the size from which such a
-class is shown in most data sets lies between them; with four features no size run shows it in more
-than 3 of 100. A third class 3 SD from its neighbours is shown in 1 of 100 data sets at 450 units
-and 3 of 50 at 900 with two features, and in none of 100 with four. The classes of these simulated
-truths are round and equal in spread. `objective1_results.md` gives the two rates at 4 SD at the
-calibrated sizes on either side of each fit's units, and `class_readings.csv` gives them at the
-nearest calibrated size (`detect_two_at_4_sd`, `detect_20_percent_third_at_4_sd`); the other rates
-are in `outputs/class_calibration.csv` only.
+21 in each cell of 300. In 3 of those cells (the truths with two classes, with four features at 100
+units) no false call can occur: there a false call reads "more than two classes", and three classes
+need 132 units with four features, so the 5 false calls came from the other 6,300 data sets. The
+price is power: with two features, two classes 4 SD apart read "two classes" in 28% of data sets at
+51 units and 71% at 100. A third class holding a fifth of the units, 4 SD from its neighbours, reads
+"more than two classes" in 0 of 100 data sets at 51 units, 2 at 100, 41 at 217 and 97 at 450 with
+two features, and in 0, 0 and 3 of 100 at 100, 217 and 450 units with four. With two features no
+size between 217 and 450 units was run, so the size from which such a class is shown in most data
+sets lies between them; with four features no size run shows it in more than 3 of 100. A third class
+3 SD from its neighbours is shown in 1 of 100 data sets at 450 units and 3 of 50 at 900 with two
+features, and in none of 100 with four. The classes of these simulated truths are round and equal in
+spread. `objective1_results.md` gives the two rates at 4 SD at the calibrated sizes on either side
+of each fit's units, and `class_readings.csv` gives them at the nearest calibrated size
+(`detect_two_at_4_sd`, `detect_20_percent_third_at_4_sd`); the other rates are in
+`outputs/class_calibration.csv` only.
 
 ## Sessions left out
 
