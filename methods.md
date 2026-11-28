@@ -90,15 +90,17 @@ need 132 units with four features, so the 5 false calls came from the other 6,30
 price is power: with two features, two classes 4 SD apart read "two classes" in 28% of data sets at
 51 units and 71% at 100. A third class holding a fifth of the units, 4 SD from its neighbours, reads
 "more than two classes" in 0 of 100 data sets at 51 units, 2 at 100, 41 at 217 and 97 at 450 with
-two features, and in 0, 0 and 3 of 100 at 100, 217 and 450 units with four. With two features no
-size between 217 and 450 units was run, so the size from which such a class is shown in most data
-sets lies between them; with four features no size run shows it in more than 3 of 100. A third class
-3 SD from its neighbours is shown in 1 of 100 data sets at 450 units and 3 of 50 at 900 with two
-features, and in none of 100 with four. The classes of these simulated truths are round and equal in
-spread. `objective1_results.md` gives the two rates at 4 SD at the calibrated sizes on either side
-of each fit's units, and `class_readings.csv` gives them at the nearest calibrated size
+two features, and in 0 and 3 of 100 at 217 and 450 units with four; at 100 units with four features
+no third class can be read, since three classes need 132 units. With two features no size between
+217 and 450 units was run, so the size from which such a class is shown in most data sets lies
+between them; with four features no size run shows it in more than 3 of 100. A third class 3 SD from
+its neighbours is shown in 1 of 100 data sets at 450 units and 3 of 50 at 900 with two features, and
+in none of 100 at 217 or 450 units with four. The classes of these simulated truths are round and
+equal in spread. `objective1_results.md` gives the two rates at 4 SD at the calibrated sizes on
+either side of each fit's units, and `class_readings.csv` gives them at the nearest calibrated size
 (`detect_two_at_4_sd`, `detect_20_percent_third_at_4_sd`); the other rates are in
-`outputs/class_calibration.csv` only.
+`outputs/class_calibration.csv` only. Where that size is too small for three classes (100 units with
+four features), the rate of a third class is 0 by construction, and `objective1_results.md` says so.
 
 ## Sessions left out
 

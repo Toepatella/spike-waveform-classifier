@@ -20,6 +20,7 @@ ANALYSIS_NAMES = {"two_feature": "two features", "four_feature": "four features"
 VARIABLE_NAMES = {"rate_hz": "Firing rate (Hz)"}  # the names of VARIABLES, starting a sentence
 MEDIAN_NAMES = {"rate_hz": "firing rate (Hz)", "lvr": "LvR", "snr": "SNR"}  # medians of the class summary
 COMPARED = ANALYSIS_NAMES[classes.COMPARED_ANALYSIS]
+CLASS_WORDS = {2: "two", 3: "three"}
 COPIED_COLUMNS = [
     "units", "no_features", "reading_1", "reading_2", "failed_condition", "bic_classes", "icl_classes",
     "two_valley", "two_share", "two_overlap", "p_one_two", "p_two_three",
@@ -117,15 +118,24 @@ def sizes_around(truth, dimensions, units):
 
 
 def rates_text(adopted, detection_column, dimensions, units):
-    """The detection rate of one calibration truth at the calibrated sizes on either side of `units`, in words."""
+    """The detection rate of one calibration truth at the calibrated sizes on either side of `units`, in
+    words. At a size too small to fit the classes that the truth's reading needs, the rate is 0 by
+    construction, and the words say so."""
     truth, counted = classes.DETECTION_COLUMNS[detection_column]
+    classes_read = 2  # "two classes"
+    if counted == "more_than_two":
+        classes_read = 3
+    needed = UNITS_PER_PARAMETER * parameter_count(classes_read, dimensions)
     parts = []
     for size in sizes_around(truth, dimensions, units):
         rate = percent(rate_at(adopted, truth, counted, dimensions, size))
         if len(parts) == 0:
-            parts.append(f"{rate} of data sets at {size} units")
+            part = f"{rate} of data sets at {size} units"
         else:
-            parts.append(f"{rate} at {size} units")
+            part = f"{rate} at {size} units"
+        if size < needed:
+            part = part + f" (by construction: {CLASS_WORDS[classes_read]} classes need {needed} units)"
+        parts.append(part)
     return " and ".join(parts)
 
 
