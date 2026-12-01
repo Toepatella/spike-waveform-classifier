@@ -23,8 +23,8 @@ def inside_windows(spikes, starts, stops):
 
 def window_seconds(starts, stops, fs):
     """Total time inside the windows (s), both ends of each included. The windows are assumed not
-    to overlap (in the first session the closest are 65 ms apart); the firing check in checks.py,
-    which counts the covered samples one by one, fails if they do."""
+    to overlap (in the first session the closest are 65 ms apart; in both sessions listed on
+    2026-12-01 a count of the covered samples one by one gave the same time)."""
     return float(np.sum(stops - starts + 1)) / fs
 
 

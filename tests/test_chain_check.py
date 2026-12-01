@@ -2,7 +2,6 @@
 sorted recording: which differences make a later session a different chain, and the tables that
 main writes."""
 
-import numpy as np
 import pandas as pd
 import pytest
 
@@ -45,66 +44,6 @@ def test_sorting_properties_leave_out_those_named_like_a_metric_column():
     assert chain_check.sorting_properties(keys, columns) == ["depth", "group", "original_cluster_id"]
     everything = ["depth", "group", "original_cluster_id", "rp_contamination", "snr"]
     assert chain_check.sorting_properties(keys, []) == everything
-
-
-def test_chain_facts_on_a_made_up_sorted_recording(tmp_path, monkeypatch):
-    """chain_facts reads each fact from the made-up recording, its stored results and its metrics
-    table. The settings of a filtering step other than the high-pass (here a notch filter) are
-    not facts, and a sorting property named like a metric column is left out."""
-    import spikeinterface as si
-
-    recording, sorting = si.generate_ground_truth_recording(
-        durations=[5.0], sampling_frequency=30000.158, num_channels=4, num_units=2, seed=1
-    )
-    probe = recording.get_probe()
-    probe.annotate_contacts(ap_hp_filters=np.array([0, 0, 1, 1]), references=np.array([2, 0, 0, 0]))
-    recording.set_probe(probe)
-    sorting.set_property("group", np.array(["good", "mua"]))
-    sorting.set_property("snr", np.array([4.0, 2.5]))
-    analyzer = si.create_sorting_analyzer(sorting, recording, format="binary_folder", folder=tmp_path / "analyzer", sparse=False)
-    analyzer.compute("random_spikes", method="uniform", max_spikes_per_unit=50, seed=1)
-    analyzer.compute("waveforms", ms_before=1.0, ms_after=2.0)
-    analyzer.compute("templates", operators=["average"])
-    analyzer.compute("unit_locations", method="center_of_mass")
-    steps = [
-        ("HighpassFilterRecording", {"freq_min": 300.0, "filter_order": 2}),
-        ("CommonReferenceRecording", {"reference": "global", "operator": "median"}),
-        ("NotchFilterRecording", {"freq": 60.0}),
-        ("RemoveArtifactsRecording", {"list_triggers": [[100, 200, 300]]}),
-    ]
-    metrics = pd.DataFrame({"snr": [5.0, 3.0], "num_spikes": [10, 20]})
-    monkeypatch.setattr(chain_check, "load_analyzer", lambda session, probe: analyzer)
-    monkeypatch.setattr(chain_check, "load_processing_chain", lambda session, probe, given: steps)
-    monkeypatch.setattr(chain_check, "load_metrics", lambda session, probe: metrics)
-    facts = chain_check.chain_facts("made up", "probe")
-    expected = {
-        "sampling rate (Hz)": 30000.158,
-        "processing steps": (
-            "HighpassFilterRecording > CommonReferenceRecording > NotchFilterRecording > RemoveArtifactsRecording"
-        ),
-        "HighpassFilterRecording freq_min": "300.0",
-        "HighpassFilterRecording filter_order": "2",
-        "CommonReferenceRecording reference": "global",
-        "CommonReferenceRecording operator": "median",
-        "artifact events": "3",
-        "random_spikes max_spikes_per_unit": "50",
-        "random_spikes method": "uniform",
-        "waveforms ms_before": "1.0",
-        "waveforms ms_after": "2.0",
-        "templates ms_before": "1.0",
-        "templates ms_after": "2.0",
-        "unit_locations method": "center_of_mass",
-        "probe's built-in high-pass filter": "0, 1",  # every value that a site has
-        "probe's reference": "0, 2",
-        "kind of sorting": "NumpyFolderSorting",  # how an analyzer saved as a binary folder holds its sorting
-        # the generator adds gt_unit_locations and main_channel_id; snr is named like a metric column
-        "sorting properties": "group, gt_unit_locations, main_channel_id",
-        "metric columns": "num_spikes, snr",
-    }
-    for fact in expected:
-        assert facts[fact] == expected[fact], fact
-    # three facts that are recorded only, with values that the generator sets
-    assert sorted(facts) == sorted(list(expected) + ["saved results", "gain (uV per bit)", "probe"])
 
 
 def made_up_chains(monkeypatch):

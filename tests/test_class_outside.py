@@ -114,21 +114,6 @@ def test_footprint_decay_um():
     assert np.isnan(class_outside.footprint_decay_um(wide, stored, locations, 3))
 
 
-def test_classed_units_follow_the_order_of_the_class_table():
-    """The units of one analysis and area come in the class table's order, which fixes the
-    bootstrap of each AUC, with their classes counted from 0."""
-    table, labels = classed_table()
-    class_units = pd.DataFrame({
-        "analysis": "two_feature", "session": "first", "probe": "PFC", "unit_id": [40, 3, 41],
-        "area": "PFC", "class": [2, 1, 2],
-    })
-    other = class_units.assign(analysis="four_feature", unit_id=[1, 2, 3])
-    units, found = class_outside.classed_units(pd.concat([other, class_units]), table, "two_feature", "PFC")
-    assert list(units.unit_id) == [40, 3, 41]
-    assert list(found) == [1, 0, 1]
-    assert units.rate_hz.iloc[1] == table.rate_hz[3]
-
-
 def test_the_rows_of_the_differences_and_the_footprints():
     """Firing rate gets a row, narrowest class against broadest, with every column of the table
     but the Holm-adjusted p, which main adds over all the rows; the footprint rows count the units

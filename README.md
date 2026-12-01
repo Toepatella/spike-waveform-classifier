@@ -26,8 +26,12 @@ Then, for the listed sessions together (`uv run <script>.py` runs one step alone
 12. `results.py`: the results as one table and in words.
 
 `methods.md` gives the rules of the class analysis. `uv run pytest` runs the tests in `tests/` on
-synthetic waveforms, spike trains and units; they need no recordings and take a few minutes.
-`uv run checks.py` compares the outputs with the reviewed copies and recounts them independently,
+synthetic waveforms, spike trains and units: each checks a calculation against an answer known
+beforehand, or a rule at its edges and in cases the recorded sessions do not reach. They need no
+recordings and take a few minutes. `uv run checks.py` checks that every reviewed table is unchanged
+in `outputs/`, that no later session is a different processing chain, and that each unit's stored
+`rp_contamination` follows from its refractory pairs with the 1 ms and 0.2 ms windows that
+"Good-cell rule" states,
 printing PASS, FAIL or SKIP for each check.
 
 `outputs/` and `reference/` are not tracked by git, except `outputs/class_calibration.csv` and the cell
@@ -137,8 +141,6 @@ stretches differently, and "repolarization" is used for two different stretches:
 ms. The other sources fit a line over a window on the voltage (Ye et al.: 0.3 ms from the trough
 and from the peak; SpikeInterface: from the trough to the first sample at or above zero, and
 0.7 ms from the peak), so their values are not comparable with these.
-`uv run slope_names.py <session>` draws the three stretches on one broad unit of the first
-analysed area (`outputs/slope_names_<session>.png`).
 
 ## Firing statistics
 

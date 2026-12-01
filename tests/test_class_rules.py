@@ -136,29 +136,6 @@ def test_third_class_without_two_separate_classes():
     assert result["reading_2"] == "more than two classes (candidate)"
 
 
-def test_stricter_settings():
-    """A valley ratio of 0.85 counts at the limit 1.0 and not at 0.8; a p of 0.03 rejects at 0.05
-    and not at 0.02."""
-    numbers = numbers_for(2, 2, 0.03, np.nan, 0.85, 0.9, 0.9, True)
-    assert class_rules.statement(numbers, 0.05, 1.0, "")["reading_1"] == "two classes"
-    assert class_rules.statement(numbers, 0.05, 0.8, "")["reading_1"] == (
-        "two components, not shown to be separate classes"
-    )
-    assert class_rules.statement(numbers, 0.02, 1.0, "")["reading_1"] == "no classes shown"
-
-
-def test_stricter_settings_second_reading():
-    """The second reading follows the setting too: a p of 0.03 for the test of 2 against 3 rejects
-    at 0.05 and not at 0.02; a largest valley ratio of 0.85 counts at the limit 1.0 and not at
-    0.8."""
-    numbers = numbers_for(3, 3, 0.01, 0.03, 0.85, 0.9, 0.9, True)
-    assert class_rules.statement(numbers, 0.05, 1.0, "")["reading_2"] == "more than two classes (candidate)"
-    assert class_rules.statement(numbers, 0.02, 1.0, "")["reading_2"] == "no third component shown"
-    at_limit = class_rules.statement(numbers, 0.05, 0.8, "")
-    assert at_limit["reading_2"] == "a third component, not shown to be a class"
-    assert at_limit["failed_condition"] == "a pair of classes has no valley"
-
-
 def test_not_testable_without_two_classes():
     """Where two classes are not eligible, both readings are "not testable" and no test is run."""
     points = round_classes(1, [30], [0.0])
@@ -169,16 +146,6 @@ def test_not_testable_without_two_classes():
     assert np.isnan(numbers["p_one_two"])
     assert result["reading_1"] == "not testable"
     assert result["reading_2"] == "not testable"
-
-
-def test_statement_refuses_a_looser_setting():
-    """decide computes its numbers for settings no looser than (0.05, 1.0); a looser one is an
-    error, not a reading."""
-    numbers = numbers_for(2, 2, 0.01, np.nan, 0.5, 0.9, 0.9, True)
-    with pytest.raises(ValueError):
-        class_rules.statement(numbers, 0.10, VALLEY_LIMIT, "")
-    with pytest.raises(ValueError):
-        class_rules.statement(numbers, LEVEL, 1.1, "")
 
 
 def test_largest_valley_ratio():

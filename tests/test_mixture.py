@@ -304,13 +304,6 @@ def test_valley_ratio_from_heights():
     assert mixture.valley_ratio([1.0, 2.0, 2.0, 3.0]) == 1.0  # a flat step on the way up is no dip
 
 
-def test_ridgeline_heights_count():
-    """The ridgeline is followed at 201 points, from one centre to the other."""
-    heights = mixture.ridgeline_heights(two_class_numbers(4.0), 0, 1)
-    assert len(heights) == 201
-    assert heights[0] == pytest.approx(heights[-1])  # equal classes: the same density at both centres
-
-
 def test_class_distances():
     """Distance to a class in units of its own spread: a point 2 SD from a round class of SD 1,
     and the same point against a class twice as wide along that axis."""

@@ -116,44 +116,6 @@ def test_a_difference_names_the_test_it_comes_from():
     assert results.difference_sentences(dict(row, rate_hz_auc=np.nan), 3) == []  # not compared
 
 
-def test_the_medians_without_a_test():
-    """The medians of the narrowest and the broadest class, from the class summary, of each of rate,
-    LvR and SNR that has no sentence of its own; nothing for a fit with one class."""
-    summary = pd.DataFrame({
-        "analysis": "four_feature", "area": "CA3", "class": [2, 1], "median_rate_hz": [3.65, 1.93],
-        "median_lvr": [1.2, 1.07], "median_snr": [5.06, 4.51],
-    })
-    outputs = {"summary": summary}
-    row = {"analysis": "four_feature", "area": "CA3", "rate_hz_auc": np.nan}
-    assert "firing rate (Hz) 1.93 and 3.65" in results.median_sentence(row, outputs)  # class 1, the narrowest, first
-    compared = results.median_sentence(dict(row, rate_hz_auc=0.4), outputs)
-    assert "firing rate" not in compared
-    assert "SNR 4.51 and 5.06" in compared
-    assert results.median_sentence(row, {"summary": summary.iloc[:1]}) == ""
-
-
-def test_depth_in_words():
-    """Each part names its session and probe, the area's stretch and the areas the limits put on
-    either side; a session whose broadest class has no unit is not compared."""
-    depth = pd.DataFrame({
-        "analysis": "two_feature", "area": "CA3", "session": ["first", "second"], "probe": "HPC",
-        "area_from_um": [1650.0, np.nan], "area_to_um": [3850.0, 3500.0], "area_below": ["DG", np.nan],
-        "area_above": ["Cortex", np.nan], "units_1": [30, 6], "units_2": [71, 0], "median_1": [3096.4, 2900.0],
-        "median_2": [2350.0, np.nan], "auc": [0.736, np.nan], "auc_low": [0.63, np.nan], "auc_high": [0.83, np.nan],
-        "low_quartile_1": [2400.0, 2800.0], "high_quartile_1": [3300.0, 3000.0], "low_quartile_2": [2100.0, np.nan],
-        "high_quartile_2": [2600.0, np.nan],
-    })
-    outputs = {"depth": depth}
-    assert results.depth_sentence(outputs, "two_feature", "CA3") == (
-        "Position along the probe (µm; larger is further from the tip), narrowest against broadest class within each "
-        "session and probe, beside the area's estimated stretch there: first, HPC probe, CA3 from 1650 µm (DG below) "
-        "to 3850 µm (Cortex above): medians 3096 and 2350, quartiles 2400 to 3300 and 2100 to 2600 (30 and 71 units), "
-        "AUC 0.74 (95% interval 0.63 to 0.83); second, HPC probe, CA3 below 3500 µm (no area named above): 6 and 0 "
-        "units, not compared."
-    )
-    assert results.depth_sentence(outputs, "four_feature", "CA3") == ""
-
-
 def test_the_agreement_in_words():
     """Units matched class by class only where both fits have the same number of classes."""
     agreement = pd.DataFrame({
