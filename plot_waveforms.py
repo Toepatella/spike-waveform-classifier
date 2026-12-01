@@ -27,8 +27,6 @@ def note(unit):
         notes.append(f"same neuron as {unit.same_neuron_as:.0f}")
     if pd.notna(unit.possible_duplicate_of):
         notes.append(f"possible duplicate of {unit.possible_duplicate_of:.0f}")
-    if unit.low_presence:
-        notes.append(f"presence {unit.presence_ratio:.2f}")
     return ", ".join(notes)
 
 
@@ -100,15 +98,18 @@ def plot_area(analyzer, probe_units, area, session):
         analyzer, pick_rejected_examples(rejected),
         f"{area}: rejected units, up to 2 per reason", OUTPUT_DIR / f"{prefix}_rejected.png",
     )
-    # Duplicate pairs side by side, then low-presence units
+    # Duplicate pairs side by side
     flagged_rows = with_partners(in_area[in_area.same_neuron_as.notna()], "same_neuron_as", probe_units)
     flagged_rows = flagged_rows + with_partners(
         in_area[in_area.possible_duplicate_of.notna()], "possible_duplicate_of", probe_units
     )
-    flagged_rows.append(good[good.low_presence].head(UNITS_PER_FIGURE))
+    if len(flagged_rows) == 0:
+        flagged = in_area.iloc[0:0]  # no rows: plot_units then removes any figure left from an earlier run
+    else:
+        flagged = pd.concat(flagged_rows)
     plot_units(
-        analyzer, pd.concat(flagged_rows),
-        f"{area}: flagged units (duplicate pairs side by side, then low presence)",
+        analyzer, flagged,
+        f"{area}: flagged units (duplicate pairs side by side)",
         OUTPUT_DIR / f"{prefix}_flagged.png",
     )
 

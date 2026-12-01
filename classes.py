@@ -28,7 +28,7 @@ ANALYSES = {
     "two_feature": ["trough_to_peak_ms", "peak_decay_ms"],
     "four_feature": ["trough_to_peak_ms", "half_width_ms", "peak_trough_ratio", "recovery_slope"],
 }
-NEGATIVE_FEATURES = ["fall_slope", "recovery_slope"]  # downward slopes: the log is taken of their size
+NEGATIVE_FEATURES = ["recovery_slope"]  # a downward slope: the log is taken of its size
 MAIN = "main"
 STRICT = "strict check"
 VERSIONS = [MAIN, STRICT]  # the versions of report.py that are fitted

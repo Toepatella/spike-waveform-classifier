@@ -59,12 +59,8 @@ expected if spikes from other neurons arrived at a steady rate, independent of t
 they rise and fall with the unit's own firing, the score reads high. The expected number grows
 with the square of the firing rate, so a unit below about 0.7 Hz passes only with no such pairs.
 
-`nn_hit_rate` (separation from neighbouring units in PCA space, which falls with spike size) is in
-the table but not used in the rule.
-
 Positive-going (upward) spikes are likely axonal, so they stay in the table but are left out of
-the main analysis. Units with `presence_ratio` below 0.5 (`low_presence`: silent for long
-stretches, not just slow) are kept; no version uses the flag.
+the main analysis.
 
 The main analysis and its strict check are columns in `outputs/good_cells_<session>.csv`:
 
@@ -221,24 +217,6 @@ session's) and `blocking`. A table without rows says that nothing differs.
 - The sorter and the state of curation are judged from the recording lab's statements, recorded in
   `sessions.py`. The stored sorting keeps part of its own history (which of Phy's cluster labels were
   left out, the removal of duplicate spikes); that history is not compared.
-
-## Manual review
-
-`curation/manual_review_<session>.csv` holds verdicts on listed units. There is no routine review;
-the file records one-off exclusions. The 2026-07-21 list holds the units that an earlier rule
-(contamination at most 0.1, or a clean autocorrelogram) kept only because of their autocorrelogram.
-Its 20 `keep` verdicts apply the rule that units below 0.5 are good, without a check by eye; the 5
-units at 0.5 or above have no verdict and show as `pending`.
-
-Verdicts (`keep`, `exclude` or `unsure`, with an optional `note`) go in the `verdict` column and
-take effect on the next run. How verdicts are used was fixed before the review:
-
-- `exclude` removes a unit from every version (the main analysis and its strict check).
-- `keep` and `unsure` leave it in.
-- A review can never add a unit.
-
-The file uses Phy IDs, and each one is checked against its unit ID, so a mixed-up ID
-stops the run instead of excluding the wrong unit.
 
 ## Data provenance
 

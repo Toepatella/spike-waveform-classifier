@@ -16,7 +16,6 @@ DATA_DIR = Path(os.environ.get("SPIKE_DATA_DIR", r"C:\Users\tonyt\spike-data"))
 # The project's own folders, found from this file's location rather than the working folder
 PROJECT_DIR = Path(__file__).resolve().parent
 OUTPUT_DIR = PROJECT_DIR / "outputs"
-CURATION_DIR = PROJECT_DIR / "curation"
 
 
 def load_analyzer(session, probe):

@@ -4,7 +4,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from load_data import CURATION_DIR, OUTPUT_DIR, area_of, load_analyzer, load_area_limits, load_metrics
+from load_data import OUTPUT_DIR, area_of, load_analyzer, load_area_limits, load_metrics
 from sessions import SESSIONS, session_from_command_line
 
 # Good-cell rule: a clean average waveform from one neuron. All cuts were recommended with the
@@ -27,20 +27,6 @@ SAME_NEURON_GAP = 0.3  # refractory_gap of the pair's cross-correlogram
 NEAR_ZERO_MS = 1.0  # refractory_gap: the mean count at lags within this of 0...
 BASELINE_FROM_MS = 10.0  # ...over the mean count at lags beyond this (to the correlograms' 25 ms edge)
 MIN_BASELINE = 2  # spikes per 1 ms bin needed to judge the gap
-
-# Flag only, used by no version: low-presence units fire unevenly across the session (silent for
-# long stretches), not just slowly
-LOW_PRESENCE = 0.5
-
-# Manual review (rule fixed on 2026-11-03, before any Task 2 results): the session's review file
-# can exclude single units. "exclude" removes a unit from every version; "keep" and "unsure" leave
-# it in, and a blank verdict reads as pending. The review can only remove units, never add them.
-REVIEW_VERDICTS = ["keep", "exclude", "unsure"]
-
-
-def review_file(session):
-    """The session's manual review file."""
-    return CURATION_DIR / f"manual_review_{session}.csv"
 
 
 def largest_channel(template):
@@ -149,37 +135,6 @@ def one_piece_per_neuron(groups, passes, num_spikes):
     return kept
 
 
-def load_review_verdicts(session, probe, table):
-    """Each unit's status in the manual review file, in table order.
-
-    "" means not listed for review, "pending" means listed but not reviewed yet, and otherwise
-    it's the verdict typed into the file. A listed unit whose Phy ID and unit ID don't match the
-    table, or an unknown verdict, stops the run, so a mixed-up ID can't exclude the wrong unit.
-    """
-    path = review_file(session)
-    status = [""] * len(table)
-    if not path.exists():
-        return status
-    review = pd.read_csv(path, dtype={"verdict": str, "note": str})
-    for row in review.itertuples():
-        if row.probe != probe:
-            continue
-        positions = list(table.index[table.phy_cluster_id == row.phy_cluster_id])
-        if len(positions) != 1 or table.unit_id[positions[0]] != row.unit_id:
-            raise ValueError(
-                f"{path}: no unit on the {probe} probe has Phy ID {row.phy_cluster_id} "
-                f"and unit ID {row.unit_id}"
-            )
-        if pd.isna(row.verdict) or row.verdict.strip() == "":
-            verdict = "pending"
-        else:
-            verdict = row.verdict.strip().lower()
-        if verdict != "pending" and verdict not in REVIEW_VERDICTS:
-            raise ValueError(f"{path}: unknown verdict '{row.verdict}' for Phy {row.phy_cluster_id}")
-        status[positions[0]] = verdict
-    return status
-
-
 def build_unit_table(session, probe):
     """One row per unit of one probe: its measures, flags and the good-cell decision."""
     analyzer = load_analyzer(session, probe)
@@ -208,30 +163,22 @@ def build_unit_table(session, probe):
         "firing_rate": metrics.firing_rate.values,  # spikes per second over the session
         "rp_contamination": metrics.rp_contamination.values,
         "rp_violations": metrics.rp_violations.values,  # spike pairs 0.2-1 ms apart
-        "isi_violations_ratio": metrics.isi_violations_ratio.values,
         "snr": metrics.snr.values,
         "amplitude_median": metrics.amplitude_median.values,  # biggest deflection of the average spike (uV)
-        # separation from neighbouring units by waveform alone; falls with spike size, not used in the rule
-        "nn_hit_rate": metrics.nn_hit_rate.values,
-        "presence_ratio": metrics.presence_ratio.values,
         "polarity": get_polarity(templates),
         "possible_duplicate_of": possible_duplicate_of,
     })
-    table["review_verdict"] = load_review_verdicts(session, probe, table)
 
     # The rule, one column per criterion. Written as "passes" so a missing value counts as a fail.
     passes = pd.DataFrame({
         "contamination": table.rp_contamination < MAX_CONTAMINATION,
         "spikes": table.num_spikes > MIN_SPIKES,
         "snr_or_amplitude": (table.snr >= MIN_SNR) | (table.amplitude_median > MIN_AMPLITUDE_UV),
-        "manual_review": table.review_verdict != "exclude",
     })
     passes_all = passes.all(axis=1).values
     # Strict check: the same rule with contamination at most 0.1
     strict_contamination = table.rp_contamination <= STRICT_CONTAMINATION
-    passes_strict = (
-        strict_contamination & passes.spikes & passes.snr_or_amplitude & passes.manual_review
-    ).values
+    passes_strict = (strict_contamination & passes.spikes & passes.snr_or_amplitude).values
 
     # Split neurons: keep one piece of each and mark the others as copies of it
     groups = group_split_neurons(same_neuron_pairs, len(table))
@@ -270,11 +217,10 @@ def plot_histograms(units, session):
         ("num_spikes", MIN_SPIKES, np.logspace(1, 5, 50)),
         ("snr", MIN_SNR, np.linspace(0, 15, 50)),
         ("amplitude_median", MIN_AMPLITUDE_UV, np.linspace(0, 200, 50)),
-        ("presence_ratio", LOW_PRESENCE, np.linspace(0, 1, 50)),
     ]
     for probe in SESSIONS[session]["probes"]:
         probe_units = units[units.probe == probe]
-        fig, axes = plt.subplots(1, len(panels), figsize=(20, 3.5))
+        fig, axes = plt.subplots(1, len(panels), figsize=(16, 3.5))
         for ax, (column, cutoff, bins) in zip(axes, panels):
             # clip so values past the axis pile up at the edge instead of vanishing
             ax.hist(probe_units[column].clip(bins[0], bins[-1]), bins=bins, color="gray")
@@ -294,16 +240,15 @@ def plot_histograms(units, session):
 
 
 def print_summary(units):
-    """Per area: units, good units and main-analysis units (good and downward), the main analysis
-    under the strict check, and the units the review file excluded."""
+    """Per area: units, good units and main-analysis units (good and downward), and the main
+    analysis under the strict check."""
     for (probe, area), group in units.groupby(["probe", "area"]):
         good = group[group.good]
         main_units = group[group.main_analysis]
         strict = group[group.main_analysis_strict]
-        excluded = group[group.review_verdict == "exclude"]
         print(
             f"{probe} {area:13}  units {len(group):3}  good {len(good):3}  main analysis {len(main_units):3}  "
-            f"strict check {len(strict):3}  excluded by review {len(excluded):2}"
+            f"strict check {len(strict):3}"
         )
 
 
@@ -326,7 +271,6 @@ def main(session):
         tables.append(build_unit_table(session, probe))
     units = pd.concat(tables, ignore_index=True)
     check_areas_found(units, session)
-    units["low_presence"] = units.presence_ratio < LOW_PRESENCE
     # Upward spikes are likely axons, not cell bodies, and trough-based features
     # don't fit them. They stay in the table but out of the main analysis.
     units["main_analysis"] = units.good & (units.polarity == "negative")
