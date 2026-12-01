@@ -7,8 +7,8 @@ it. `uv run main.py` runs the analysis on every session listed in `sessions.py`,
 
 The analysis is exploratory. These rules, the held-out check among them, were settled with the
 results of 2026-07-21 and 2026-07-20 known. An earlier design, with rules frozen before each new
-session, is kept at commit `837b5b1`, with its `analysis_plan.md` (which comments
-in `class_rules.py` and `class_calibration.py` still cite) and the intermediate-class check.
+session, is kept at commit `837b5b1`, with its `analysis_plan.md` (which a comment
+in `class_rules.py` still cites) and the intermediate-class check.
 `models/` holds the analysis of 2026-07-21 frozen under that design. No code reads it.
 
 ## Units and features

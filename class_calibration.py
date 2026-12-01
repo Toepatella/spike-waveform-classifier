@@ -1,6 +1,5 @@
-"""The calibration of Objective 1's rules on simulated units (analysis_plan.md, Objective 1,
-rule 11): how often the rules call classes that are not there, and how often they find classes
-that are.
+"""The calibration of Objective 1's rules on simulated units (methods.md, "Calibration"): how
+often the rules call classes that are not there, and how often they find classes that are.
 
 `class_calibration.py <truth> <units> <features>` runs one cell (one truth at one size) and adds
 one row per repeat to outputs/class_calibration/<truth>_<features>d_<units>.csv, skipping repeats
@@ -73,8 +72,8 @@ FOUR_CLASS_CORRELATIONS = [0.4, 0.0, 0.5, 0.45]
 SMALLEST_MS = 0.001  # simulated durations are kept above this before the log
 
 # Sizes by number of features: the gating sizes of the no-extra-class truths, and the other sizes
-GATING_SIZES = {2: [51, 100], 4: [100, 217], 9: [350, 500]}
-OTHER_SIZES = {2: [217, 450], 4: [450], 9: [900]}
+GATING_SIZES = {2: [51, 100], 4: [100, 217]}
+OTHER_SIZES = {2: [217, 450], 4: [450]}
 LARGE_SIZE = 900  # two features only: the third-class and four-class truths, 50 repeats
 LARGE_REPEATS = 50
 FOUR_CLASS_FULL_SIZE = 2207  # two features only: the four-class truth at that paper's sample size
@@ -162,7 +161,8 @@ def true_valley_ratio(truth, dimensions):
     """The largest valley ratio over the pairs of classes of a truth's own density: 1.0 means some
     pair of its classes has no valley, at any sample size. NaN for one class, and for skewed or
     scattered truths, whose density is not a Gaussian mixture. For the four-class truth it is the
-    ratio of the density in ms, before the log of rule 3."""
+    ratio of the density in ms, before the log10 that each feature enters with (methods.md, "Units
+    and features")."""
     if truth == FOUR_CLASS:
         return largest_valley_ratio(four_class_numbers())
     spec = TRUTHS[truth]
@@ -407,22 +407,6 @@ def adopted_settings():
     for dimensions, rows in adopted.groupby("dimensions"):
         settings[int(dimensions)] = (float(rows.level.iloc[0]), float(rows.valley_limit.iloc[0]))
     return settings, adopted
-
-
-def largest_calibrated_size(adopted, dimensions):
-    """The largest number of units at which every truth without an extra class has finished its
-    repeats, for one number of features (0 if none has). `adopted` holds the summary table's rows
-    under the adopted settings."""
-    largest = 0
-    for units in GATING_SIZES[dimensions] + OTHER_SIZES[dimensions]:
-        finished = 0
-        for truth in ONE_CLASS_TRUTHS + TWO_CLASS_TRUTHS:
-            cell = adopted[(adopted.dimensions == dimensions) & (adopted.truth == truth) & (adopted.units == units)]
-            if len(cell) == 1 and cell.repeats_done.iloc[0] == cell.repeats_planned.iloc[0]:
-                finished += 1
-        if finished == len(ONE_CLASS_TRUTHS + TWO_CLASS_TRUTHS):
-            largest = max(largest, units)
-    return largest
 
 
 def units_for_detection(adopted_rows, truth):

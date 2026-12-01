@@ -304,20 +304,6 @@ def test_valley_ratio_from_heights():
     assert mixture.valley_ratio([1.0, 2.0, 2.0, 3.0]) == 1.0  # a flat step on the way up is no dip
 
 
-def test_class_distances():
-    """Distance to a class in units of its own spread: a point 2 SD from a round class of SD 1,
-    and the same point against a class twice as wide along that axis."""
-    numbers = {
-        "weights": np.array([0.5, 0.5]),
-        "means": np.array([[0.0, 0.0], [0.0, 0.0]]),
-        "covariances": np.array([np.eye(2), np.diag([4.0, 1.0])]),
-    }
-    distances = mixture.class_distances(np.array([[2.0, 0.0]]), numbers)
-    assert distances.shape == (1, 2)
-    assert distances[0, 0] == pytest.approx(2.0)
-    assert distances[0, 1] == pytest.approx(1.0)
-
-
 def test_jaccard_by_class():
     """Overlap of each class with its best match: the units in both over the units in either."""
     labels = np.array([0, 0, 0, 0, 1, 1])

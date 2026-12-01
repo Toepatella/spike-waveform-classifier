@@ -1,9 +1,7 @@
-"""Tests of the chain check on made-up facts and a made-up
-sorted recording: which differences make a later session a different chain, and the tables that
-main writes."""
+"""Tests of the chain check on made-up facts: which differences make a later session a different
+chain, and the tables that main writes."""
 
 import pandas as pd
-import pytest
 
 import chain_check
 

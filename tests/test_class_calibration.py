@@ -52,5 +52,4 @@ def test_planned_sizes():
     assert cal.planned_sizes("third_20_at_3", 2) == [51, 100, 217, 450, 900]
     assert cal.planned_sizes("four_class", 2) == [51, 100, 217, 450, 900, 2207]
     assert cal.planned_sizes("two_classes", 4) == [100, 217, 450]
-    assert cal.planned_sizes("third_20_at_3", 9) == [350, 500, 900]
     assert cal.planned_sizes("four_class", 4) == []

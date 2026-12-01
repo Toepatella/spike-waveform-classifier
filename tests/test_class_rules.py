@@ -2,7 +2,6 @@
 decide and the stability on synthetic points with known classes."""
 
 import numpy as np
-import pytest
 
 import class_rules
 from mixture import eligible_class_counts, fit_mixture
