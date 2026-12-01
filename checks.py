@@ -11,8 +11,8 @@ import pandas as pd
 from load_data import OUTPUT_DIR, PROJECT_DIR, load_analyzer
 from sessions import SESSIONS
 
-# Copies of the tables as they were when the analysis was reviewed (commit beaf8e9)
-REVIEWED_DIR = PROJECT_DIR / "reference" / "reviewed_beaf8e9"
+# Copies of the tables as they were when the analysis was reviewed (commit 1cd036a)
+REVIEWED_DIR = PROJECT_DIR / "reference" / "reviewed_1cd036a"
 FORMULA_TOLERANCE = 1e-12
 REFRACTORY_MS = 1.0  # rp_violations: spike pairs at most this far apart...
 CENSOR_MS = 0.2  # ...and at least this far, closer spikes having been removed as duplicates
