@@ -28,7 +28,7 @@ Then, for the listed sessions together (`uv run <script>.py` runs one step alone
 `methods.md` gives the rules of the class analysis. `uv run pytest` runs the tests in `tests/` on
 synthetic waveforms, spike trains and units: each checks a calculation against an answer known
 beforehand, or a rule at its edges and in cases the recorded sessions do not reach. They need no
-recordings and take a few minutes. `uv run checks.py` checks that every reviewed table is unchanged
+recordings and take about half a minute. `uv run checks.py` checks that every reviewed table is unchanged
 in `outputs/`, that no later session is a different processing chain, and that each unit's stored
 `rp_contamination` follows from its refractory pairs with the 1 ms and 0.2 ms windows that
 "Good-cell rule" states,

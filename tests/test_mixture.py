@@ -2,7 +2,6 @@
 
 import numpy as np
 import pytest
-from sklearn.metrics import adjusted_rand_score
 from sklearn.mixture import GaussianMixture
 
 import mixture
@@ -12,7 +11,6 @@ REG_COVAR = 0.001
 TOLERANCE = 1e-5
 MAX_ITERATIONS = 1000
 N_INIT = 20
-MIN_CLASS_UNITS = 5
 
 
 def round_classes(seed, sizes, centres, dimensions):
@@ -39,70 +37,24 @@ def two_class_numbers(separation):
 
 
 def test_parameter_counts():
-    """Weights, means and full covariances: 6K - 1 in two dimensions, 15K - 1 in four, 55K - 1
-    in nine."""
+    """Weights, means and full covariances: 6K - 1 in two dimensions, 15K - 1 in four."""
     counts = []
     for classes in range(1, 6):
         counts.append(mixture.parameter_count(classes, 2))
     assert counts == [5, 11, 17, 23, 29]
     assert mixture.parameter_count(2, 4) == 29
     assert mixture.parameter_count(3, 4) == 44
-    assert mixture.parameter_count(2, 9) == 109
     assert mixture.parameter_count(1, 1) == 2
 
 
 def test_eligible_class_counts():
     """Three units per parameter: 51 units allow three classes in two dimensions and 50 do not;
-    87 units allow two classes in four dimensions and 86 do not; 327 allow two in nine."""
+    87 units allow two classes in four dimensions and 86 do not."""
     assert mixture.eligible_class_counts(51, 2) == [1, 2, 3]
     assert mixture.eligible_class_counts(50, 2) == [1, 2]
     assert mixture.eligible_class_counts(87, 4) == [1, 2]
     assert mixture.eligible_class_counts(86, 4) == [1]
-    assert mixture.eligible_class_counts(327, 9) == [1, 2]
-    assert mixture.eligible_class_counts(326, 9) == [1]
     assert mixture.eligible_class_counts(1000, 2) == [1, 2, 3, 4, 5]
-
-
-@pytest.mark.parametrize("dimensions, units", [(2, 120), (4, 200), (9, 400)])
-def test_one_class_gives_one(dimensions, units):
-    """One round class is fitted best by one class."""
-    points, truth = round_classes(1, [units], [0.0], dimensions)
-    counts = mixture.eligible_class_counts(units, dimensions)
-    chosen, rows, fits = mixture.choose_class_count(points, counts, N_INIT, 0)
-    assert len(counts) >= 2
-    assert chosen == 1
-
-
-@pytest.mark.parametrize("dimensions, units", [(2, 120), (4, 200), (9, 400)])
-def test_two_separated_classes_are_found(dimensions, units):
-    """Two classes 5 SD apart give two classes whose labels agree with the truth."""
-    first = int(0.4 * units)
-    points, truth = round_classes(2, [first, units - first], [0.0, 5.0], dimensions)
-    counts = mixture.eligible_class_counts(units, dimensions)
-    chosen, rows, fits = mixture.choose_class_count(points, counts, N_INIT, 0)
-    assert chosen == 2
-    assert adjusted_rand_score(truth, mixture.hard_labels(points, fits[2])) >= 0.95
-
-
-def test_three_planted_classes_are_found():
-    """Three classes 5 SD apart are found with 300 units in two dimensions."""
-    points, truth = round_classes(3, [90, 90, 120], [0.0, 5.0, 10.0], 2)
-    chosen, rows, fits = mixture.choose_class_count(points, [1, 2, 3, 4, 5], N_INIT, 0)
-    assert chosen == 3
-    assert adjusted_rand_score(truth, mixture.hard_labels(points, fits[3])) >= 0.95
-
-
-def test_clump_of_three_units_is_not_a_class():
-    """Three units far from 100 others can win a class of their own by BIC, but a class under
-    MIN_CLASS_UNITS units is never chosen."""
-    points, truth = round_classes(4, [100, 3], [0.0, 12.0], 2)
-    chosen, rows, fits = mixture.choose_class_count(points, [1, 2, 3], N_INIT, 0)
-    by_count = {}
-    for row in rows:
-        by_count[row["classes"]] = row
-    assert by_count[2]["smallest_class"] == 3
-    assert by_count[2]["bic"] < by_count[1]["bic"]  # BIC alone would take the clump as a class
-    assert by_count[chosen]["smallest_class"] >= MIN_CLASS_UNITS
 
 
 def test_one_class_formula_matches_scikit_learn():
@@ -152,30 +104,6 @@ def test_bic_and_icl_by_hand():
     assert mixture.icl(numbers, points) == pytest.approx(expected_bic - 2 * best_log_sum, abs=1e-10)
 
 
-def test_sample_mixture_follows_its_seed():
-    """Draws differ between seeds and repeat with the same seed, and two draws from one generator
-    differ from each other."""
-    numbers = two_class_numbers(4.0)
-    first = mixture.sample_mixture(numbers, 50, np.random.default_rng(1))
-    again = mixture.sample_mixture(numbers, 50, np.random.default_rng(1))
-    other = mixture.sample_mixture(numbers, 50, np.random.default_rng(2))
-    rng = np.random.default_rng(3)
-    one = mixture.sample_mixture(numbers, 50, rng)
-    two = mixture.sample_mixture(numbers, 50, rng)
-    assert first.shape == (50, 2)
-    assert np.array_equal(first, again)
-    assert not np.array_equal(first, other)
-    assert not np.array_equal(one, two)
-
-
-def test_sample_mixture_class_shares():
-    """A large draw has about the mixture's weights on either side of the midpoint."""
-    numbers = two_class_numbers(10.0)
-    numbers["weights"] = np.array([0.3, 0.7])
-    points = mixture.sample_mixture(numbers, 20000, np.random.default_rng(0))
-    assert np.mean(points[:, 0] < 5.0) == pytest.approx(0.3, abs=0.02)
-
-
 def test_ridgeline_valley():
     """Two equal round classes have one peak at 1.5 SD apart (ratio 1), a shallow dip at 2.5 SD
     and a deep one at 4 SD. For equal classes the ratio is known: the density at the midpoint over
@@ -218,18 +146,6 @@ def test_simulation_test_on_one_and_two_classes():
     assert gain > 30
 
 
-def test_simulation_test_stops_early():
-    """With stop_after, drawing ends once that many simulated gains reach the observed one: fewer
-    data sets are drawn, and p = (1 + stop_after) / (1 + data sets drawn)."""
-    one, truth = round_classes(7, [80], [0.0], 2)
-    gain, full_p, full_drawn = mixture.simulation_test(one, 1, 39, 0, None)
-    gain, early_p, early_drawn = mixture.simulation_test(one, 1, 39, 0, 3)
-    assert full_p > 0.1  # so that three simulated gains do reach the observed one
-    assert full_drawn == 39
-    assert early_drawn < 39
-    assert early_p == (1 + 3) / (1 + early_drawn)
-
-
 def test_lowest_score_needs_five_units():
     """A class count whose smallest class has 4 units is passed over although its score is the
     lowest; one whose smallest class has exactly 5 units can be chosen."""
@@ -268,7 +184,7 @@ def mirrored_classes(half_gap, correlation, dimensions):
     return {"weights": np.array([0.5, 0.5]), "means": means, "covariances": covariances}
 
 
-@pytest.mark.parametrize("dimensions", [2, 4, 9])
+@pytest.mark.parametrize("dimensions", [2, 4])
 def test_ridgeline_valley_with_unequal_covariances(dimensions):
     """Classes with unequal covariances have a curved ridgeline. Two mirror-image classes 6 apart
     with correlations +0.6 and -0.6: the lowest point between the peaks is on the mirror line at

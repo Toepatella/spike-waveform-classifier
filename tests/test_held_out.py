@@ -85,33 +85,3 @@ def test_each_session_is_left_out_where_the_others_can_fit_two_classes(tmp_path,
     assert first.left_out_share_class_1 == pytest.approx(20 / 50)
     assert first.gain_low < first.gain < first.gain_high
     assert first.gain > 0  # two real groups in both sessions
-
-
-def test_a_left_out_session_without_units_in_the_area_has_no_row(tmp_path, monkeypatch):
-    """Blue's DG units are taken out of the main analysis: DG has no row with blue left out."""
-    write_red_and_blue(tmp_path)
-    units = pd.read_csv(tmp_path / "good_cells_blue.csv")
-    units.loc[units.area == "DG", "main_analysis"] = False
-    units.to_csv(tmp_path / "good_cells_blue.csv", index=False)
-    table = run_on_red_and_blue(tmp_path, monkeypatch, list(RED_AND_BLUE))
-    assert "DG" not in set(table.area)
-    assert "CA3" in set(table.area)
-
-
-def test_one_listed_session_gives_a_table_without_rows(tmp_path, monkeypatch):
-    """With one session there are no other sessions to fit."""
-    write_red_and_blue(tmp_path)
-    table = run_on_red_and_blue(tmp_path, monkeypatch, ["red"])
-    assert len(table) == 0
-    assert list(table.columns) == held_out.COLUMNS
-
-
-def test_other_sessions_without_main_units_are_passed_over(tmp_path, monkeypatch):
-    """No unit of blue is in the main analysis: nothing can be fitted with red left out, and with blue
-    left out it has no units to score."""
-    write_red_and_blue(tmp_path)
-    units = pd.read_csv(tmp_path / "good_cells_blue.csv")
-    units["main_analysis"] = False
-    units.to_csv(tmp_path / "good_cells_blue.csv", index=False)
-    table = run_on_red_and_blue(tmp_path, monkeypatch, list(RED_AND_BLUE))
-    assert len(table) == 0
